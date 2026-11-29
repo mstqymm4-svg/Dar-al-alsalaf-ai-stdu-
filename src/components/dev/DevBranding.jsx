@@ -50,6 +50,7 @@ export default function DevBranding() {
   };
 
   const handleSave = async () => {
+    if (saving) return;
     setSaving(true);
     try {
       isEditingRef.current = false;
@@ -67,8 +68,10 @@ export default function DevBranding() {
         setTimeout(() => setSaved(false), 2000);
         toast.success("تم حفظ الهوية البصرية ✓");
       } else {
-        toast.error("تعذر الحفظ السحابي — سيتم الحفظ عند توفر الاتصال");
+        toast.error("فشل حفظ الهوية البصرية في الخادم — حاول مرة أخرى");
       }
+    } catch (err) {
+      toast.error(err?.message || "فشل حفظ الهوية البصرية");
     } finally {
       setSaving(false);
     }
@@ -106,8 +109,8 @@ export default function DevBranding() {
                   : <><Upload className="w-4 h-4 text-muted-foreground" /><span className="text-sm text-muted-foreground">رفع شعار جديد</span></>}
               </div>
             </label>
-            <Input value={logoUrl} onChange={e=>{ isEditingRef.current = true; setLogoUrl(e.target.value); }} onBlur={()=>{ isEditingRef.current = false; setSetting("logo_url",logoUrl); flushAllPendingSettings().catch(()=>{}); }} placeholder="أو أدخل رابط الصورة" className="text-xs h-9" dir="ltr" />
-            {logoUrl && <button onClick={async ()=>{ isEditingRef.current = false; setLogoUrl(""); setSetting("logo_url",""); await flushAllPendingSettings().catch(()=>{}); toast.success("تم حذف الشعار ✓"); }} className="text-xs text-destructive hover:underline">حذف الشعار</button>}
+            <Input value={logoUrl} onChange={e=>{ isEditingRef.current = true; setLogoUrl(e.target.value); }} placeholder="أو أدخل رابط الصورة" className="text-xs h-9" dir="ltr" />
+            {logoUrl && <button onClick={async ()=>{ isEditingRef.current = false; setLogoUrl(""); setSetting("logo_url",""); const res = await flushAllPendingSettings().catch(()=>({ ok: false })); if (res.ok) toast.success("تم حذف الشعار ✓"); else toast.error("تعذر حذف الشعار من الخادم"); }} className="text-xs text-destructive hover:underline">حذف الشعار</button>}
           </div>
         </div>
       </div>
@@ -119,8 +122,7 @@ export default function DevBranding() {
           <Label className="text-xs">الاسم الرئيسي</Label>
           <Input
             value={appName}
-            onChange={e => { isEditingRef.current = true; setAppName(e.target.value); setSetting("app_name", e.target.value); }}
-            onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
+            onChange={e => { isEditingRef.current = true; setAppName(e.target.value); }}
             className="mt-1.5"
             placeholder="المكتبة الدينية"
           />
@@ -129,8 +131,7 @@ export default function DevBranding() {
           <Label className="text-xs">الوصف الفرعي</Label>
           <Input
             value={appSubtitle}
-            onChange={e => { isEditingRef.current = true; setAppSubtitle(e.target.value); setSetting("app_subtitle", e.target.value); }}
-            onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
+            onChange={e => { isEditingRef.current = true; setAppSubtitle(e.target.value); }}
             className="mt-1.5"
             placeholder="نور العلم والمعرفة"
           />
@@ -151,8 +152,7 @@ export default function DevBranding() {
             <Youtube className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-red-500" />
             <Input
               value={youtubeUrl}
-              onChange={e => { isEditingRef.current = true; setYoutubeUrl(e.target.value); setSetting("youtube_url", e.target.value); }}
-              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
+              onChange={e => { isEditingRef.current = true; setYoutubeUrl(e.target.value); }}
               className="pr-9"
               placeholder="https://youtube.com/@channel"
               dir="ltr"
@@ -164,8 +164,7 @@ export default function DevBranding() {
             <Label className="text-xs">نص العنوان</Label>
             <Input
               value={youtubeLabel}
-              onChange={e => { isEditingRef.current = true; setYoutubeLabel(e.target.value); setSetting("youtube_label", e.target.value); }}
-              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
+              onChange={e => { isEditingRef.current = true; setYoutubeLabel(e.target.value); }}
               className="mt-1.5"
             />
           </div>
@@ -173,8 +172,7 @@ export default function DevBranding() {
             <Label className="text-xs">نص الوصف</Label>
             <Input
               value={youtubeSub}
-              onChange={e => { isEditingRef.current = true; setYoutubeSub(e.target.value); setSetting("youtube_sub", e.target.value); }}
-              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
+              onChange={e => { isEditingRef.current = true; setYoutubeSub(e.target.value); }}
               className="mt-1.5"
             />
           </div>

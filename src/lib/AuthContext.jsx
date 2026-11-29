@@ -1,4 +1,4 @@
-import React, { createContext, useState, useContext, useEffect } from "react";
+import React, { createContext, useState, useContext, useEffect, useRef, useCallback } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { base44, auth } from "@/api/base44Client";
 
@@ -10,33 +10,57 @@ export const AuthProvider = ({ children }) => {
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [isLoadingPublicSettings, setIsLoadingPublicSettings] = useState(false);
   const [authError, setAuthError] = useState(null);
-  const [appPublicSettings, setAppPublicSettings] = useState({
+  const [appPublicSettings] = useState({
     id: "dar-al-uloom",
     public_settings: {},
   });
+  const hasInitializedRef = useRef(false);
+  const inFlightRef = useRef(null);
 
-  const checkAppState = async () => {
-    try {
-      setIsLoadingAuth(true);
-      setAuthError(null);
-      const currentUser = await base44.auth.me();
-      if (currentUser) {
-        setUser(currentUser);
-        setIsAuthenticated(true);
-      } else {
-        setUser(null);
+  const checkAppState = useCallback(async ({ silent = false } = {}) => {
+    if (inFlightRef.current) return inFlightRef.current;
+
+    const run = (async () => {
+      try {
+        if (!hasInitializedRef.current && !silent) {
+          setIsLoadingAuth(true);
+        }
+        setAuthError(null);
+        const currentUser = await base44.auth.me();
+        if (currentUser) {
+          setUser((prev) => {
+            if (
+              prev &&
+              prev.email === currentUser.email &&
+              prev.uid === currentUser.uid &&
+              prev.role === currentUser.role &&
+              prev.full_name === currentUser.full_name
+            ) {
+              return prev;
+            }
+            return currentUser;
+          });
+          setIsAuthenticated(true);
+        } else {
+          setUser(null);
+          setIsAuthenticated(false);
+        }
+      } catch (error) {
+        console.error("Auth check error:", error);
         setIsAuthenticated(false);
+      } finally {
+        hasInitializedRef.current = true;
+        setIsLoadingPublicSettings(false);
+        setIsLoadingAuth(false);
+        inFlightRef.current = null;
       }
-    } catch (error) {
-      console.error("Auth check error:", error);
-      setIsAuthenticated(false);
-    } finally {
-      setIsLoadingPublicSettings(false);
-      setIsLoadingAuth(false);
-    }
-  };
+    })();
 
-  const logout = (shouldRedirect = true) => {
+    inFlightRef.current = run;
+    return run;
+  }, []);
+
+  const logout = useCallback((shouldRedirect = true) => {
     setUser(null);
     setIsAuthenticated(false);
     if (shouldRedirect) {
@@ -44,19 +68,19 @@ export const AuthProvider = ({ children }) => {
     } else {
       base44.auth.logout();
     }
-  };
+  }, []);
 
-  const navigateToLogin = () => {
+  const navigateToLogin = useCallback(() => {
     base44.auth.redirectToLogin();
-  };
+  }, []);
 
   useEffect(() => {
-    checkAppState();
+    checkAppState({ silent: false });
     const unsubscribe = onAuthStateChanged(auth, () => {
-      checkAppState();
+      checkAppState({ silent: true });
     });
     return () => unsubscribe();
-  }, []);
+  }, [checkAppState]);
 
   return (
     <AuthContext.Provider

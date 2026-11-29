@@ -3,29 +3,86 @@
  *
  * Overlays synchronized per-line sentence and word highlights directly over the PDF page
  * without altering the original PDF canvas layout.
- * Allows the user to hover and tap/click any individual word or sentence region
- * anywhere on the page to start reading accurately from that exact word.
+ * Subscribes locally to intelligentAudioEngine so high-frequency word ticks ONLY re-render
+ * this lightweight overlay — NEVER the PDF canvas, annotation layer, or viewer root!
  */
 
-import React from "react";
+import React, { useState, useEffect, useMemo } from "react";
+import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
 import { getHighlightColorConfig } from "@/lib/intelligentReader/readerSettings";
 
-export default function SmartWordHighlightLayer({
+function readHighlightState(snap, pageNumber, isAudioOpen) {
+  const isAudioRunning =
+    snap.playerState === "playing" ||
+    snap.playerState === "paused" ||
+    snap.playerState === "loading";
+  const isThisPage =
+    Boolean(isAudioOpen) &&
+    isAudioRunning &&
+    Number(snap.pageNumber) === Number(pageNumber);
+
+  return {
+    isActive: isThisPage,
+    sentenceIndex: isThisPage ? Number(snap.sentenceIndex ?? -1) : -1,
+    wordIndex: isThisPage ? Number(snap.wordIndex ?? -1) : -1,
+  };
+}
+
+function SmartWordHighlightLayer({
   pageData,
-  activeSentenceIndex = 0,
-  activeWordIndex = 0,
-  isPlayingOrPaused = false,
+  pageNumber,
+  isAudioOpen = false,
   wordHighlightEnabled = true,
   sentenceHighlightEnabled = true,
   highlightColorId = "cyan",
   isAnnotationActive = false,
   onSelectSentenceOrWord,
 }) {
-  if (!pageData || !Array.isArray(pageData.sentences) || pageData.sentences.length === 0) {
+  const resolvedPageNum = Number(pageNumber || pageData?.pageNumber || 0);
+
+  const [hlState, setHlState] = useState(() =>
+    readHighlightState(
+      intelligentAudioEngine.getSnapshot(),
+      resolvedPageNum,
+      isAudioOpen
+    )
+  );
+
+  useEffect(() => {
+    const sync = (snap) => {
+      const next = readHighlightState(snap, resolvedPageNum, isAudioOpen);
+      setHlState((prev) =>
+        prev.isActive === next.isActive &&
+        prev.sentenceIndex === next.sentenceIndex &&
+        prev.wordIndex === next.wordIndex
+          ? prev
+          : next
+      );
+    };
+
+    sync(intelligentAudioEngine.getSnapshot());
+    if (!isAudioOpen) return undefined;
+    return intelligentAudioEngine.subscribe(sync);
+  }, [resolvedPageNum, isAudioOpen]);
+
+  const colorCfg = useMemo(
+    () => getHighlightColorConfig(highlightColorId),
+    [highlightColorId]
+  );
+
+  if (
+    !pageData ||
+    !Array.isArray(pageData.sentences) ||
+    pageData.sentences.length === 0
+  ) {
     return null;
   }
 
-  const colorCfg = getHighlightColorConfig(highlightColorId);
+  const {
+    isActive: isPlayingOrPaused,
+    sentenceIndex: activeSentenceIndex,
+    wordIndex: activeWordIndex,
+  } = hlState;
 
   return (
     <div
@@ -36,9 +93,14 @@ export default function SmartWordHighlightLayer({
       }}
     >
       {pageData.sentences.map((sent, sIdx) => {
-        const isCurrentSentence = isPlayingOrPaused && sIdx === activeSentenceIndex;
-        const hasLineBoxes = Array.isArray(sent.lineBoxes) && sent.lineBoxes.length > 0;
-        const fallbackBox = Array.isArray(sent.box2d) && sent.box2d.length >= 4 ? sent.box2d : null;
+        const isCurrentSentence =
+          isPlayingOrPaused && sIdx === activeSentenceIndex;
+        const hasLineBoxes =
+          Array.isArray(sent.lineBoxes) && sent.lineBoxes.length > 0;
+        const fallbackBox =
+          Array.isArray(sent.box2d) && sent.box2d.length >= 4
+            ? sent.box2d
+            : null;
 
         const lineRects = hasLineBoxes
           ? sent.lineBoxes
@@ -47,8 +109,14 @@ export default function SmartWordHighlightLayer({
               {
                 topPct: Math.max(0, Math.min(98, fallbackBox[0] / 10)),
                 leftPct: Math.max(0, Math.min(98, fallbackBox[1] / 10)),
-                widthPct: Math.max(2, Math.min(98, (fallbackBox[3] - fallbackBox[1]) / 10)),
-                heightPct: Math.max(1.8, Math.min(45, (fallbackBox[2] - fallbackBox[0]) / 10)),
+                widthPct: Math.max(
+                  2,
+                  Math.min(98, (fallbackBox[3] - fallbackBox[1]) / 10)
+                ),
+                heightPct: Math.max(
+                  1.8,
+                  Math.min(45, (fallbackBox[2] - fallbackBox[0]) / 10)
+                ),
               },
             ]
           : [];
@@ -62,10 +130,10 @@ export default function SmartWordHighlightLayer({
                 onClick={(e) => {
                   if (isAnnotationActive) return;
                   e.stopPropagation();
-                  onSelectSentenceOrWord?.(sIdx, 0, pageData.pageNumber);
+                  onSelectSentenceOrWord?.(sIdx, 0, resolvedPageNum, pageData);
                 }}
                 title="اضغط لبدء القراءة الصوتية من هذه الجملة"
-                className="absolute transition-all duration-100 rounded-md cursor-pointer group"
+                className="absolute transition-colors duration-100 rounded-md cursor-pointer group"
                 style={{
                   top: `${rect.topPct}%`,
                   left: `${rect.leftPct}%`,
@@ -81,7 +149,7 @@ export default function SmartWordHighlightLayer({
                       : "1px solid transparent",
                   boxShadow:
                     isCurrentSentence && sentenceHighlightEnabled
-                      ? `0 0 10px ${colorCfg.sentenceBg}`
+                      ? `0 0 8px ${colorCfg.sentenceBg}`
                       : "none",
                   zIndex: 12,
                 }}
@@ -92,12 +160,14 @@ export default function SmartWordHighlightLayer({
               </div>
             ))}
 
-            {/* Individual Word Boxes (Clickable on ALL sentences so user can tap any exact word with pinpoint accuracy) */}
+            {/* Individual Word Boxes */}
             {Array.isArray(sent.words) &&
               sent.words.map((wObj, wIdx) => {
                 if (!wObj?.rect) return null;
                 const isCurrentWord =
-                  isCurrentSentence && wordHighlightEnabled && wIdx === activeWordIndex;
+                  isCurrentSentence &&
+                  wordHighlightEnabled &&
+                  wIdx === activeWordIndex;
 
                 return (
                   <div
@@ -105,12 +175,21 @@ export default function SmartWordHighlightLayer({
                     onClick={(e) => {
                       if (isAnnotationActive) return;
                       e.stopPropagation();
-                      onSelectSentenceOrWord?.(sIdx, wIdx, pageData.pageNumber);
+                      onSelectSentenceOrWord?.(
+                        sIdx,
+                        wIdx,
+                        resolvedPageNum,
+                        pageData
+                      );
                     }}
-                    title={wObj.word ? `اقرأ من: ${wObj.word}` : "اضغط للقراءة من هذه الكلمة"}
-                    className={`absolute transition-all duration-75 rounded-[4px] cursor-pointer ${
+                    title={
+                      wObj.word
+                        ? `اقرأ من: ${wObj.word}`
+                        : "اضغط للقراءة من هذه الكلمة"
+                    }
+                    className={`absolute rounded-[4px] cursor-pointer ${
                       !isCurrentWord && !isAnnotationActive
-                        ? "hover:bg-[#0891B2]/25 hover:ring-1 hover:ring-[#0891B2] hover:border-b-2 hover:border-[#0891B2]"
+                        ? "hover:bg-[#0891B2]/25 hover:ring-1 hover:ring-[#0891B2]"
                         : ""
                     }`}
                     style={{
@@ -118,14 +197,16 @@ export default function SmartWordHighlightLayer({
                       left: `${wObj.rect.leftPct}%`,
                       width: `${wObj.rect.widthPct}%`,
                       height: `${wObj.rect.heightPct}%`,
-                      backgroundColor: isCurrentWord ? colorCfg.wordBg : undefined,
+                      backgroundColor: isCurrentWord
+                        ? colorCfg.wordBg
+                        : undefined,
                       borderBottom: isCurrentWord
                         ? `3px solid ${colorCfg.wordBorder}`
                         : undefined,
                       boxShadow: isCurrentWord
-                        ? `0 2px 8px ${colorCfg.wordBg}`
+                        ? `0 2px 6px ${colorCfg.wordBg}`
                         : undefined,
-                      transform: isCurrentWord ? "scale(1.06)" : "none",
+                      transform: isCurrentWord ? "scale(1.04)" : undefined,
                       zIndex: isCurrentWord ? 18 : 15,
                     }}
                   />
@@ -137,3 +218,5 @@ export default function SmartWordHighlightLayer({
     </div>
   );
 }
+
+export default React.memo(SmartWordHighlightLayer);

@@ -1,91 +1,105 @@
 import { useRef, useState, useCallback } from "react";
 
 const PULL_THRESHOLD = 70;
-const MAX_PULL = 100;
+const MAX_PULL = 96;
 
 /**
- * Basic pull-to-refresh wrapper.
- * Activates only when the page is scrolled to the top (scrollY === 0).
- * Calls onRefresh (which should return a promise) when the user pulls down
- * past the threshold.
+ * High-performance pull-to-refresh wrapper.
+ * Updates DOM transform directly via refs during touchmove so the page
+ * never re-renders on every touch pixel, and clears transform completely
+ * when idle so position:fixed children (modals/players) remain anchored.
  */
 export default function PullToRefresh({ onRefresh, children }) {
-  const [pullDistance, setPullDistance] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const startY = useRef(0);
-  const pulling = useRef(false);
+  const startYRef = useRef(0);
+  const pullingRef = useRef(false);
+  const distanceRef = useRef(0);
+  const contentRef = useRef(null);
+  const indicatorRef = useRef(null);
+
+  const applyPullStyles = (dist, animate = false) => {
+    const contentEl = contentRef.current;
+    const indEl = indicatorRef.current;
+    if (contentEl) {
+      contentEl.style.transition = animate ? "transform 0.2s ease-out" : "none";
+      contentEl.style.transform = dist > 0 ? `translate3d(0, ${dist}px, 0)` : "";
+    }
+    if (indEl) {
+      indEl.style.transition = animate ? "height 0.2s ease-out, opacity 0.2s ease-out" : "none";
+      indEl.style.height = `${dist}px`;
+      indEl.style.opacity = dist > 6 ? "1" : "0";
+    }
+  };
 
   const onTouchStart = useCallback(
     (e) => {
-      if (window.scrollY > 0 || refreshing) return;
-      startY.current = e.touches[0].clientY;
-      pulling.current = true;
+      if (window.scrollY > 2 || refreshing || e.touches.length !== 1) return;
+      startYRef.current = e.touches[0].clientY;
+      pullingRef.current = true;
+      distanceRef.current = 0;
     },
     [refreshing]
   );
 
   const onTouchMove = useCallback(
     (e) => {
-      if (!pulling.current || refreshing) return;
-      if (window.scrollY > 0) {
-        pulling.current = false;
-        setPullDistance((prev) => (prev !== 0 ? 0 : prev));
+      if (!pullingRef.current || refreshing || e.touches.length !== 1) return;
+      if (window.scrollY > 2) {
+        pullingRef.current = false;
+        if (distanceRef.current > 0) {
+          distanceRef.current = 0;
+          applyPullStyles(0, true);
+        }
         return;
       }
-      const diff = e.touches[0].clientY - startY.current;
-      if (diff <= 24) {
-        setPullDistance((prev) => (prev !== 0 ? 0 : prev));
+      const diff = e.touches[0].clientY - startYRef.current;
+      if (diff <= 28) {
+        if (distanceRef.current > 0) {
+          distanceRef.current = 0;
+          applyPullStyles(0, false);
+        }
         return;
       }
-      const resisted = Math.min((diff - 24) * 0.4, MAX_PULL);
-      setPullDistance(resisted);
+      const resisted = Math.min((diff - 28) * 0.4, MAX_PULL);
+      distanceRef.current = resisted;
+      applyPullStyles(resisted, false);
     },
     [refreshing]
   );
 
   const onTouchEnd = useCallback(async () => {
-    if (!pulling.current) return;
-    pulling.current = false;
+    if (!pullingRef.current) return;
+    pullingRef.current = false;
+    const finalDist = distanceRef.current;
+    distanceRef.current = 0;
+    applyPullStyles(0, true);
 
-    if (pullDistance >= PULL_THRESHOLD) {
+    if (finalDist >= PULL_THRESHOLD) {
       setRefreshing(true);
-      setPullDistance(0);
       try {
-        await onRefresh();
-      } catch (e) {
-        /* ignore */
+        await onRefresh?.();
+      } catch {
+        // ignore refresh errors
+      } finally {
+        setRefreshing(false);
       }
-      setRefreshing(false);
-    } else {
-      setPullDistance(0);
     }
-  }, [pullDistance, onRefresh, refreshing]);
-
-  const showIndicator = pullDistance > 0 || refreshing;
-  const indicatorHeight = refreshing ? PULL_THRESHOLD : pullDistance;
+  }, [onRefresh]);
 
   return (
-    <div onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
-      {showIndicator && (
-        <div
-          className="flex items-center justify-center overflow-hidden"
-          style={{ height: indicatorHeight }}
-        >
-          <div
-            className={`w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full ${
-              refreshing ? "animate-spin" : ""
-            }`}
-          />
-        </div>
-      )}
+    <div onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}>
       <div
-        style={{
-          transform: pullDistance > 0 ? `translateY(${pullDistance}px)` : undefined,
-          transition: pulling.current ? "none" : "transform 0.2s ease-out",
-        }}
+        ref={indicatorRef}
+        className="flex items-center justify-center overflow-hidden pointer-events-none"
+        style={{ height: refreshing ? PULL_THRESHOLD : 0, opacity: refreshing ? 1 : 0 }}
       >
-        {children}
+        <div
+          className={`w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full ${
+            refreshing ? "animate-spin" : ""
+          }`}
+        />
       </div>
+      <div ref={contentRef}>{children}</div>
     </div>
   );
 }

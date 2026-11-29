@@ -20,13 +20,15 @@ import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
 export default function FloatingBackgroundAudioBar() {
   const location = useLocation();
   const navigate = useNavigate();
+  const isInsideReader = location.pathname.startsWith("/read");
   const [snap, setSnap] = useState(() => intelligentAudioEngine.getSnapshot());
 
   useEffect(() => {
+    if (isInsideReader) return undefined;
+    setSnap(intelligentAudioEngine.getSnapshot());
     return intelligentAudioEngine.subscribe(setSnap);
-  }, []);
+  }, [isInsideReader]);
 
-  const isInsideReader = location.pathname.startsWith("/read");
   const isActive =
     snap.playerState === "playing" ||
     snap.playerState === "paused" ||

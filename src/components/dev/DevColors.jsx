@@ -110,7 +110,12 @@ export default function DevColors() {
   const handleExport = () => {
     const data = JSON.stringify(colors, null, 2);
     const blob = new Blob([data], { type: "application/json" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "theme.json"; a.click();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "theme.json";
+    a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 2000);
     toast.success("تم تصدير الثيم ✓");
   };
 

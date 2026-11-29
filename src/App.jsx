@@ -2,13 +2,13 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as SonnerToaster } from "@/components/ui/sonner";
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClientInstance } from '@/lib/query-client';
-import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
+import { BrowserRouter as Router, Route, Routes, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import Layout from './components/Layout';
 import SaveStatusIndicator from './components/SaveStatusIndicator';
-import { useEffect, lazy, Suspense, useState } from 'react';
+import { Component, useEffect, lazy, Suspense, useState } from 'react';
 import { loadSettings } from '@/lib/settingsStore';
 import { initThemeEngine } from '@/lib/themeEngine';
 import { base44 } from '@/api/base44Client';
@@ -57,6 +57,65 @@ const PageLoader = () => (
     <PageSpinner />
   </div>
 );
+
+class AppErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, info) {
+    console.error("[AppErrorBoundary] Uncaught render error:", error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div dir="rtl" className="min-h-screen flex items-center justify-center bg-background text-foreground p-6">
+          <div className="max-w-md w-full bg-card border border-border rounded-2xl p-6 text-center space-y-4 shadow-lg">
+            <h2 className="text-xl font-bold">حدث خطأ غير متوقع في الصفحة</h2>
+            <p className="text-sm text-muted-foreground">
+              {this.state.error?.message || "تعذر عرض المحتوى بشكل مؤقت."}
+            </p>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, error: null });
+                  window.location.href = "/";
+                }}
+                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold"
+              >
+                العودة للرئيسية
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-xl border border-border text-sm font-semibold"
+              >
+                إعادة تحميل
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    } catch {
+      window.scrollTo(0, 0);
+    }
+  }, [pathname]);
+  return null;
+}
 
 
 const AuthenticatedApp = () => {
@@ -120,6 +179,7 @@ const AuthenticatedApp = () => {
 
   return (
     <>
+    <ScrollToTop />
     <SaveStatusIndicator />
     <SyncStatusBadge />
     <InstallPrompt />
@@ -152,15 +212,17 @@ const AuthenticatedApp = () => {
 
 function App() {
   return (
-    <AuthProvider>
-      <QueryClientProvider client={queryClientInstance}>
-        <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <AuthenticatedApp />
-        </Router>
-        <Toaster />
-        <SonnerToaster />
-      </QueryClientProvider>
-    </AuthProvider>);
+    <AppErrorBoundary>
+      <AuthProvider>
+        <QueryClientProvider client={queryClientInstance}>
+          <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <AuthenticatedApp />
+          </Router>
+          <Toaster />
+          <SonnerToaster />
+        </QueryClientProvider>
+      </AuthProvider>
+    </AppErrorBoundary>);
 
 }
 

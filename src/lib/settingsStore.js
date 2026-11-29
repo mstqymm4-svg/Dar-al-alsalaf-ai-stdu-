@@ -603,7 +603,7 @@ function flushSave(key) {
   return run;
 }
 
-/** Immediately flush every pending debounced setting and dirty key, awaiting all cloud saves */
+/** Immediately flush every pending debounced setting and dirty key, awaiting all persistent saves */
 export async function flushAllPendingSettings() {
   const dirty = readDirtyMap();
   Object.entries(dirty).forEach(([k, v]) => {
@@ -617,13 +617,24 @@ export async function flushAllPendingSettings() {
   });
   const pendingKeys = Object.keys(_pendingSaves);
   pendingKeys.forEach((k) => clearTimeout(_saveTimers[k]));
-  const promises = [
-    ...pendingKeys.map((k) => flushSave(k)),
-    ...Array.from(_inFlightSaves.values()),
+
+  const tracked = [
+    ...pendingKeys.map((k) => ({ key: k, promise: flushSave(k) })),
+    ...Array.from(_inFlightSaves.entries())
+      .filter(([k]) => !pendingKeys.includes(k))
+      .map(([key, promise]) => ({ key, promise })),
   ];
-  if (promises.length === 0) return { ok: true };
-  const results = await Promise.all(promises);
-  return { ok: results.every((r) => r !== false) };
+  if (tracked.length === 0) return { ok: true, failedKeys: [] };
+
+  const results = await Promise.all(
+    tracked.map(async ({ key, promise }) => ({ key, ok: (await promise) !== false }))
+  );
+  const failedKeys = results.filter((r) => !r.ok).map((r) => r.key);
+  return {
+    ok: failedKeys.length === 0,
+    failedKeys,
+    error: failedKeys.length > 0 ? `Failed to persist keys: ${failedKeys.join(", ")}` : undefined,
+  };
 }
 
 if (typeof window !== "undefined") {
@@ -762,15 +773,17 @@ export async function loadSettings(userEmail) {
       }
     });
 
-    // Preserve locally saved keys edited by the developer on this device
-    latestSavedKeys.forEach((k) => {
+    // Only preserve locally saved keys that are genuinely newer than the server timestamp
+    const localTsMap = readKeyTimestamps();
+    const dbTsMap = dbRes?.timestamps || {};
+    const allLocalSavedKeys = new Set([...Array.from(savedKeys), ...Array.from(latestSavedKeys)]);
+    allLocalSavedKeys.forEach((k) => {
       if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
-        merged[k] = String(latestLocal[k]);
-      }
-    });
-    savedKeys.forEach((k) => {
-      if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
-        merged[k] = String(latestLocal[k]);
+        const localTs = localTsMap[k] || "";
+        const dbTs = dbTsMap[k] || "";
+        if (!dbTs || (localTs && localTs > dbTs)) {
+          merged[k] = String(latestLocal[k]);
+        }
       }
     });
 
@@ -785,29 +798,6 @@ export async function loadSettings(userEmail) {
     ls.setAll(_cache);
     applySettingsToDom(_cache);
     dispatchChange();
-
-    // Auto-backup any locally saved developer settings to the server disk store (data-export/live_catalog_store.json)
-    try {
-      const allSavedKeys = new Set([...Array.from(savedKeys), ...Array.from(latestSavedKeys)]);
-      if (allSavedKeys.size > 0) {
-        const itemsToPush = Array.from(allSavedKeys)
-          .filter((k) => k in _cache && !USER_LOCAL_PREF_KEYS.has(k))
-          .map((k) => ({
-            id: `set_${k}`,
-            setting_key: k,
-            setting_value: String(_cache[k] ?? ""),
-            setting_type: "text",
-            updated_date: readKeyTimestamps()[k] || new Date().toISOString(),
-          }));
-        if (itemsToPush.length > 0) {
-          fetch(apiUrl("/api/catalog-store/app_settings"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ items: itemsToPush }),
-          }).catch(() => {});
-        }
-      }
-    } catch {}
   }
 
   if (Object.keys(readDirtyMap()).length > 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) {

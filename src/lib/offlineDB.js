@@ -822,8 +822,8 @@ export async function downloadVideoForOffline(video, onProgress) {
   }
   onProgress?.(18);
 
-  // 3. Download MP4 video stream via /api/youtube-download or direct file_url
-  const rawUrl = video.file_url || video.youtube_url || "";
+  // 3. Download MP4 video stream via /api/youtube-download or direct video_url/file_url
+  const rawUrl = video.video_url || video.file_url || video.youtube_url || "";
   const isDirect =
     rawUrl &&
     (/\.(mp4|webm|mov)(\?.*)?$/i.test(rawUrl) ||

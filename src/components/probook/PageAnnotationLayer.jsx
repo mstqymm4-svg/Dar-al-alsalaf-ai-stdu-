@@ -294,7 +294,7 @@ const NOTE_FONT_SIZES = [
   { id: "lg", label: "كبير", className: "text-base" },
 ];
 
-export default function PageAnnotationLayer({
+function PageAnnotationLayer({
   bookId,
   pageNumber,
   width,
@@ -310,11 +310,17 @@ export default function PageAnnotationLayer({
 }) {
   const t = useT();
   const canvasRef = useRef(null);
+  const baseCanvasRef = useRef(null);
+  const baseDirtyRef = useRef(true);
+  const drawRafRef = useRef(null);
+  const pendingLiveStrokeRef = useRef(null);
+  const eraserBoxRef = useRef(null);
   const laserFadeTimerRef = useRef(null);
   const drawingRef = useRef({
     isDown: false,
     pointerId: null,
     currentStroke: null,
+    erasedInDrag: false,
     draggingNoteId: null,
     notePointerId: null,
     noteStartX: 0,
@@ -332,7 +338,6 @@ export default function PageAnnotationLayer({
 
   const [draftNote, setDraftNote] = useState(null); // { id, x, y, text, color, fontSize, noteStyle }
   const [viewingNote, setViewingNote] = useState(null); // Read-only popover when Pen mode is off or pan
-  const [eraserPos, setEraserPos] = useState(null); // { x, y } in [0..1]
 
   const isDark = theme === "dark" || theme === "dusk";
   const isDrawingActive = active && tool !== "pan";
@@ -347,52 +352,123 @@ export default function PageAnnotationLayer({
   useEffect(() => {
     return () => {
       if (laserFadeTimerRef.current) clearInterval(laserFadeTimerRef.current);
+      if (drawRafRef.current) cancelAnimationFrame(drawRafRef.current);
     };
   }, []);
 
   // Reload annotations when bookId, pageNumber, or external revision (Undo/Redo/Clear) changes
   useEffect(() => {
     const loaded = loadPageAnnotations(bookId, pageNumber);
+    annotationsRef.current = loaded;
+    baseDirtyRef.current = true;
     setAnnotations(loaded);
   }, [bookId, pageNumber, revision]);
 
-  // Render all vector strokes onto the canvas
+  // Rebuild cached offscreen canvas of committed strokes only when strokes/size/theme change
+  const ensureBaseCanvas = useCallback(
+    (itemsToDraw, pxW, pxH, dpr) => {
+      if (!baseCanvasRef.current && typeof document !== "undefined") {
+        baseCanvasRef.current = document.createElement("canvas");
+      }
+      const base = baseCanvasRef.current;
+      if (!base) return null;
+
+      if (base.width !== pxW || base.height !== pxH) {
+        base.width = pxW;
+        base.height = pxH;
+        baseDirtyRef.current = true;
+      }
+
+      if (baseDirtyRef.current) {
+        const bCtx = base.getContext("2d");
+        if (bCtx) {
+          bCtx.save();
+          bCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          bCtx.clearRect(0, 0, width, height);
+          for (let i = 0; i < itemsToDraw.length; i++) {
+            const it = itemsToDraw[i];
+            if (it.type !== "text") {
+              drawItemOnContext(bCtx, it, width, height, isDark);
+            }
+          }
+          bCtx.restore();
+        }
+        baseDirtyRef.current = false;
+      }
+      return base;
+    },
+    [width, height, isDark]
+  );
+
+  // Fast composite: O(1) GPU blit of cached base canvas + 1 live stroke on top
   const redrawCanvas = useCallback(
-    (itemsToDraw, liveStroke = null) => {
+    (itemsToDraw, liveStroke = null, forceRebuildBase = false) => {
       const canvas = canvasRef.current;
       if (!canvas || !width || !height) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const pxW = Math.max(1, Math.round(width * dpr));
       const pxH = Math.max(1, Math.round(height * dpr));
 
       if (canvas.width !== pxW || canvas.height !== pxH) {
         canvas.width = pxW;
         canvas.height = pxH;
+        baseDirtyRef.current = true;
+      }
+      if (forceRebuildBase) {
+        baseDirtyRef.current = true;
       }
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
 
-      for (let i = 0; i < itemsToDraw.length; i++) {
-        const it = itemsToDraw[i];
-        if (it.type !== "text") {
-          drawItemOnContext(ctx, it, width, height, isDark);
-        }
+      const base = ensureBaseCanvas(itemsToDraw, pxW, pxH, dpr);
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, pxW, pxH);
+      if (base) {
+        ctx.drawImage(base, 0, 0);
       }
       if (liveStroke) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         drawItemOnContext(ctx, liveStroke, width, height, isDark);
       }
       ctx.restore();
     },
-    [width, height, isDark]
+    [width, height, isDark, ensureBaseCanvas]
   );
+
+  const scheduleRedraw = useCallback(
+    (liveStroke = null, forceRebuildBase = false) => {
+      pendingLiveStrokeRef.current = liveStroke;
+      if (forceRebuildBase) {
+        baseDirtyRef.current = true;
+      }
+      if (drawRafRef.current !== null) return;
+      drawRafRef.current = requestAnimationFrame(() => {
+        drawRafRef.current = null;
+        redrawCanvas(annotationsRef.current, pendingLiveStrokeRef.current, false);
+      });
+    },
+    [redrawCanvas]
+  );
+
+  const updateEraserCursorDOM = useCallback((nx, ny, visible) => {
+    const el = eraserBoxRef.current;
+    if (!el) return;
+    if (!visible) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "block";
+    el.style.left = `${nx * 100}%`;
+    el.style.top = `${ny * 100}%`;
+  }, []);
 
   useEffect(() => {
     if (!active && annotations.length === 0) return;
-    redrawCanvas(annotations, drawingRef.current.currentStroke);
+    baseDirtyRef.current = true;
+    redrawCanvas(annotations, drawingRef.current.currentStroke, true);
   }, [annotations, width, height, active, isDark, redrawCanvas]);
 
   const commitAnnotations = useCallback(
@@ -400,8 +476,9 @@ export default function PageAnnotationLayer({
       if (clearRedo) {
         redoStacks.delete(getStorageKey(bookId, pageNumber));
       }
-      setAnnotations(nextItems);
       annotationsRef.current = nextItems;
+      baseDirtyRef.current = true;
+      setAnnotations(nextItems);
       savePageAnnotations(bookId, pageNumber, nextItems);
       onAnnotationChange?.();
     },
@@ -420,7 +497,8 @@ export default function PageAnnotationLayer({
     };
   };
 
-  const eraseAtPoint = (nx, ny) => {
+  // Defer localStorage & React parent updates during erase drag so dragging never freezes UI
+  const eraseAtPoint = (nx, ny, deferCommit = false) => {
     const cur = annotationsRef.current;
     const removed = [];
     const eraserRadius = size >= 6 ? 0.052 : size <= 2.5 ? 0.024 : 0.036;
@@ -443,7 +521,13 @@ export default function PageAnnotationLayer({
         stack.push(r);
       }
       redoStacks.set(key, stack);
-      commitAnnotations(filtered, false);
+      if (deferCommit) {
+        annotationsRef.current = filtered;
+        drawingRef.current.erasedInDrag = true;
+        scheduleRedraw(null, true);
+      } else {
+        commitAnnotations(filtered, false);
+      }
     }
   };
 
@@ -480,8 +564,8 @@ export default function PageAnnotationLayer({
     if (e.pointerType === "touch" && !e.isPrimary) {
       drawingRef.current.isDown = false;
       drawingRef.current.currentStroke = null;
-      setEraserPos(null);
-      redrawCanvas(annotationsRef.current, null);
+      updateEraserCursorDOM(0, 0, false);
+      scheduleRedraw(null, false);
       return;
     }
 
@@ -523,8 +607,9 @@ export default function PageAnnotationLayer({
     if (tool === "eraser") {
       drawingRef.current.isDown = true;
       drawingRef.current.pointerId = e.pointerId;
-      setEraserPos({ x, y });
-      eraseAtPoint(x, y);
+      drawingRef.current.erasedInDrag = false;
+      updateEraserCursorDOM(x, y, true);
+      eraseAtPoint(x, y, true);
       return;
     }
 
@@ -549,7 +634,7 @@ export default function PageAnnotationLayer({
     drawingRef.current.isDown = true;
     drawingRef.current.pointerId = e.pointerId;
     drawingRef.current.currentStroke = newStroke;
-    redrawCanvas(annotationsRef.current, newStroke);
+    scheduleRedraw(newStroke, false);
   };
 
   const handlePointerMove = (e) => {
@@ -566,8 +651,8 @@ export default function PageAnnotationLayer({
     const { x, y } = getNormalizedCoords(e);
 
     if (tool === "eraser") {
-      setEraserPos({ x, y });
-      eraseAtPoint(x, y);
+      updateEraserCursorDOM(x, y, true);
+      eraseAtPoint(x, y, true);
       return;
     }
 
@@ -578,24 +663,24 @@ export default function PageAnnotationLayer({
     if (tool === "underline") {
       const startY = stroke.points[0][1];
       stroke.points = [stroke.points[0], [x, startY]];
-      redrawCanvas(annotationsRef.current, stroke);
+      scheduleRedraw(stroke, false);
       return;
     }
 
     // For geometric shape tools (line, arrow, rect, circle), only keep [startPoint, currentPoint]
     if (tool === "line" || tool === "arrow" || tool === "rect" || tool === "circle") {
       stroke.points = [stroke.points[0], [x, y]];
-      redrawCanvas(annotationsRef.current, stroke);
+      scheduleRedraw(stroke, false);
       return;
     }
 
     const pts = stroke.points;
     const last = pts[pts.length - 1];
     const dist = Math.hypot(x - last[0], y - last[1]);
-    if (dist < 0.002) return;
+    if (dist < 0.0025) return;
 
     stroke.points.push([x, y]);
-    redrawCanvas(annotationsRef.current, stroke);
+    scheduleRedraw(stroke, false);
   };
 
   const finishDrawing = (e) => {
@@ -607,11 +692,18 @@ export default function PageAnnotationLayer({
       }
     } catch {}
 
-    setEraserPos(null);
+    updateEraserCursorDOM(0, 0, false);
     const stroke = drawingRef.current.currentStroke;
+    const hadErased = drawingRef.current.erasedInDrag;
     drawingRef.current.isDown = false;
     drawingRef.current.pointerId = null;
     drawingRef.current.currentStroke = null;
+    drawingRef.current.erasedInDrag = false;
+
+    if (hadErased) {
+      commitAnnotations([...annotationsRef.current], false);
+      return;
+    }
 
     if (stroke && stroke.points.length > 0) {
       // Laser pointer fades out automatically and does not save to storage
@@ -623,9 +715,9 @@ export default function PageAnnotationLayer({
           if (fadeAlpha <= 0) {
             clearInterval(laserFadeTimerRef.current);
             laserFadeTimerRef.current = null;
-            redrawCanvas(annotationsRef.current, null);
+            scheduleRedraw(null, false);
           } else {
-            redrawCanvas(annotationsRef.current, { ...stroke, alpha: fadeAlpha });
+            scheduleRedraw({ ...stroke, alpha: fadeAlpha }, false);
           }
         }, 45);
         return;
@@ -640,7 +732,7 @@ export default function PageAnnotationLayer({
           stroke.tool === "circle") &&
         stroke.points.length < 2
       ) {
-        redrawCanvas(annotationsRef.current, null);
+        scheduleRedraw(null, false);
         return;
       }
       const next = [...annotationsRef.current, stroke];
@@ -737,8 +829,8 @@ export default function PageAnnotationLayer({
   return (
     <div
       data-annotation-layer
-      className={`absolute inset-0 z-10 select-none ${
-        isDrawingActive ? "pointer-events-auto" : "pointer-events-none"
+      className={`absolute inset-0 select-none ${
+        isDrawingActive ? "z-20 pointer-events-auto" : "z-10 pointer-events-none"
       }`}
       style={{
         touchAction: isDrawingActive ? "none" : "auto",
@@ -764,18 +856,16 @@ export default function PageAnnotationLayer({
         className="w-full h-full block"
       />
 
-      {/* Live Eraser Visual Square Box */}
-      {isDrawingActive && tool === "eraser" && eraserPos && (
-        <div
-          style={{
-            left: `${eraserPos.x * 100}%`,
-            top: `${eraserPos.y * 100}%`,
-            width: size >= 6 ? "44px" : size <= 2.5 ? "22px" : "32px",
-            height: size >= 6 ? "44px" : size <= 2.5 ? "22px" : "32px",
-          }}
-          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-lg border-2 border-rose-500 bg-rose-500/20 shadow-md"
-        />
-      )}
+      {/* Live Eraser Visual Square Box (DOM-driven for 60fps zero-re-render dragging) */}
+      <div
+        ref={eraserBoxRef}
+        style={{
+          display: "none",
+          width: size >= 6 ? "44px" : size <= 2.5 ? "22px" : "32px",
+          height: size >= 6 ? "44px" : size <= 2.5 ? "22px" : "32px",
+        }}
+        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-lg border-2 border-rose-500 bg-rose-500/20 shadow-md"
+      />
 
       {/* Target Pin Indicator while writing a new text note */}
       {draftNote && (
@@ -1100,3 +1190,5 @@ export default function PageAnnotationLayer({
     </div>
   );
 }
+
+export default React.memo(PageAnnotationLayer);

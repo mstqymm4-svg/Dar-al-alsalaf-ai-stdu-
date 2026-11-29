@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Play,
   Pause,
@@ -10,9 +10,10 @@ import {
   X,
   Loader2,
   AlertCircle,
-  AlertTriangle,
-  ShieldCheck,
+  SlidersHorizontal,
   Clock,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
 import {
@@ -24,42 +25,40 @@ import { useT } from "@/lib/i18n";
 
 const SEGMENT_BADGE_MAP = {
   quran: {
-    label: "تلاوة قرآنية مسجلة • الشيخ سعود الشريم",
-    cls: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    label: "تلاوة قرآنية • الشيخ سعود الشريم",
+    cls: "bg-emerald-500/20 text-emerald-300 border-emerald-500/35",
   },
   hadith: {
-    label: "حديث نبوي شريف • صوت رجالي عربي تلقائي",
-    cls: "bg-sky-500/20 text-sky-300 border-sky-500/30",
+    label: "حديث نبوي شريف",
+    cls: "bg-sky-500/20 text-sky-300 border-sky-500/35",
   },
   dua: {
-    label: "دعاء مأثور • صوت رجالي عربي تلقائي",
-    cls: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+    label: "دعاء مأثور",
+    cls: "bg-indigo-500/20 text-indigo-300 border-indigo-500/35",
   },
   arabic_quote: {
-    label: "نص عربي • صوت رجالي عربي تلقائي",
-    cls: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+    label: "نص عربي",
+    cls: "bg-teal-500/20 text-teal-300 border-teal-500/35",
   },
   heading: {
-    label: "عنوان • صوت رجالي تلقائي",
-    cls: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+    label: "عنوان",
+    cls: "bg-amber-500/20 text-amber-300 border-amber-500/35",
   },
   urdu_body: {
-    label: "نص أردي • صوت رجالي أردي تلقائي (ur-PK)",
-    cls: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+    label: "نص أردي",
+    cls: "bg-amber-500/20 text-amber-300 border-amber-500/35",
   },
 };
 
 /**
- * DAR AL TAWHID — Smart Audio Reader Control Bar (100% Zero-Config Automatic Edition)
- * Automatically uses scholarly male voices:
- * - Urdu: ur-PK-AsadNeural
- * - Arabic / Hadith / Dua: ar-SA-HamedNeural
- * - Verified Quranic verses: Authentic Recorded Recitation (Sheikh Abdul Rahman Al-Sudais)
+ * DAR AL TAWHID — Compact, Docked Smart Audio Reader Bar
+ * - Subscribes directly to intelligentAudioEngine (no parent re-render storm)
+ * - Uses local scrollTop auto-centering (never fights PDF viewport scroll)
+ * - Stacks cleanly with Pen Bar and Viewer Bottom Bar with zero overlap
  */
-export default function IntelligentAudioPlayer({
+function IntelligentAudioPlayer({
   isOpen = true,
   pageData,
-  audioState,
   readerSettings: readerSettingsProp,
   isRunningOcr,
   isExtracting,
@@ -75,26 +74,22 @@ export default function IntelligentAudioPlayer({
   onUpdateSettings,
 }) {
   const t = useT() || {};
-  const [snap, setSnap] = useState(
-    () => audioState || intelligentAudioEngine.getSnapshot()
-  );
+  const [snap, setSnap] = useState(() => intelligentAudioEngine.getSnapshot());
   const [settings, setSettings] = useState(
     () => readerSettingsProp || loadReaderSettings()
   );
-  const [showQaInspector, setShowQaInspector] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
+  const sentenceScrollRef = useRef(null);
   const activeWordRef = useRef(null);
 
+  // Subscribe ONLY while open so closing the bar incurs zero overhead
   useEffect(() => {
-    if (audioState) {
-      setSnap(audioState);
-    }
-  }, [audioState]);
-
-  useEffect(() => {
+    if (!isOpen) return undefined;
+    setSnap(intelligentAudioEngine.getSnapshot());
     return intelligentAudioEngine.subscribe((newSnap) => {
       setSnap(newSnap);
     });
-  }, []);
+  }, [isOpen]);
 
   useEffect(() => {
     if (readerSettingsProp) {
@@ -114,18 +109,33 @@ export default function IntelligentAudioPlayer({
       );
   }, []);
 
-  // Automatically scroll the currently highlighted word into view inside the sentence container
+  // Safe local-only scroll inside the sentence preview box (NEVER scrolls parent PDF viewport!)
   useEffect(() => {
-    if (activeWordRef.current) {
-      try {
-        activeWordRef.current.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest",
-          inline: "nearest",
-        });
-      } catch {}
+    if (!isOpen) return;
+    const container = sentenceScrollRef.current;
+    const wordEl = activeWordRef.current;
+    if (!container || !wordEl) return;
+    const wordTop = wordEl.offsetTop;
+    const wordBottom = wordTop + wordEl.offsetHeight;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+    if (wordTop < viewTop || wordBottom > viewBottom) {
+      container.scrollTop = Math.max(
+        0,
+        wordTop - container.clientHeight / 2 + wordEl.offsetHeight / 2
+      );
     }
-  }, [snap.sentenceIndex, snap.wordIndex, snap.playerState]);
+  }, [isOpen, snap.sentenceIndex, snap.wordIndex]);
+
+  const sentences = useMemo(
+    () => pageData?.sentences || intelligentAudioEngine.pageData?.sentences || [],
+    [pageData]
+  );
+
+  const quranCount = useMemo(
+    () => sentences.filter((s) => s?.segmentType === "quran").length,
+    [sentences]
+  );
 
   if (!isOpen) return null;
 
@@ -142,8 +152,6 @@ export default function IntelligentAudioPlayer({
     onChangeSpeed?.(newSpeed);
   };
 
-  const sentences =
-    pageData?.sentences || intelligentAudioEngine.pageData?.sentences || [];
   const currentSentence =
     snap.currentSentence || sentences[snap.sentenceIndex] || null;
   const totalSentenceCount =
@@ -212,38 +220,39 @@ export default function IntelligentAudioPlayer({
     else intelligentAudioEngine.nextSentence();
   };
 
+  const hasActiveCompletionMode = Boolean(
+    snap.completionStopMode === "sentence" ||
+      snap.completionStopMode === "paragraph" ||
+      snap.completionStopMode === "topic"
+  );
+
   return (
     <div
       dir={t.dir || "rtl"}
-      className="w-full z-40 px-2 sm:px-4 pb-1.5 pt-1 select-none shrink-0"
+      className="w-full shrink-0 z-30 border-t border-slate-700/80 bg-[#111827] text-white select-none"
     >
-      <div className="mx-auto max-w-3xl rounded-2xl bg-slate-900/95 backdrop-blur-xl border border-amber-500/30 shadow-2xl px-3 py-2 sm:px-4 sm:py-2.5 text-white transition-all">
-        {/* Top Row: Current Sentence Text + Automatic Male Voice Badge + Counter + Close */}
-        <div className="flex items-start justify-between gap-2 mb-1.5">
+      <div className="max-w-5xl mx-auto px-2.5 sm:px-4 py-2 space-y-1.5">
+        {/* Row 1: Compact Sentence Status & Live Word Preview */}
+        <div className="flex items-start justify-between gap-2">
           <div className="flex-1 min-w-0">
             {extracting ? (
               <div className="flex items-center gap-2 text-xs text-amber-300 font-medium py-0.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>
-                  {t.smartReaderExtracting || "جاري استخراج النص ومعالجته تلقائياً..."}
+                <span className="truncate">
+                  {t.smartReaderExtracting || "جاري استخراج النص ومعالجته..."}
                 </span>
               </div>
             ) : isError ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200 bg-rose-500/15 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-rose-200 bg-rose-500/15 border border-rose-500/30 rounded-lg px-2.5 py-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-                  {snap.errorCode && (
-                    <span className="px-1.5 py-0.5 rounded bg-rose-500/30 text-[10px] font-mono text-rose-200 shrink-0">
-                      {snap.errorCode}
-                    </span>
-                  )}
                   <span className="truncate">
                     {snap.errorMessage ||
                       t.smartReaderAudioError ||
                       "تعذر تشغيل الصوت، يرجى المحاولة مرة أخرى"}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {(snap.errorCode === "TEXT_EXTRACTION_FAILED" ||
                     snap.errorCode === "INVALID_TEXT" ||
                     snap.errorCode === "OCR_FAILED") &&
@@ -253,7 +262,7 @@ export default function IntelligentAudioPlayer({
                         onClick={handleReExtract}
                         className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 font-bold text-[11px] cursor-pointer"
                       >
-                        تشغيل OCR
+                        OCR
                       </button>
                     )}
                   <button
@@ -266,7 +275,7 @@ export default function IntelligentAudioPlayer({
                     }
                     className="px-2 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500/45 text-white font-bold text-[11px] cursor-pointer"
                   >
-                    {t.readerRetry || "إعادة المحاولة"}
+                    {t.readerRetry || "إعادة"}
                   </button>
                 </div>
               </div>
@@ -276,90 +285,33 @@ export default function IntelligentAudioPlayer({
                   <span
                     className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${segmentBadge.cls}`}
                   >
-                    {snap.currentSegmentInfo?.badgeLabel || segmentBadge.label}
+                    {segmentBadge.label}
                   </span>
 
-                  {/* Active Topic Badge (distinguishes original book headings from analytical generated titles) */}
-                  {(snap.currentTopic?.title || currentSentence.topicTitle) && (
-                    <span
-                      title={
-                        snap.currentTopic?.isGeneratedTitle ||
-                        currentSentence.isGeneratedTopicTitle
-                          ? "عنوان تحليلي مولد داخلياً (وليس جزءاً من نص الكتاب الأصلي)"
-                          : "عنوان الموضوع من الكتاب"
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 border border-white/15 text-slate-200 text-[10px] font-medium max-w-[230px] truncate"
-                    >
-                      <span className="text-amber-300 font-bold shrink-0">
-                        {snap.currentTopic?.isGeneratedTitle ||
-                        currentSentence.isGeneratedTopicTitle
-                          ? "موضوع تحليلي:"
-                          : "الموضوع:"}
-                      </span>
-                      <span className="truncate">
-                        {snap.currentTopic?.title || currentSentence.topicTitle}
-                      </span>
-                    </span>
-                  )}
-
-                  {/* Cross-page sentence continuation indicator */}
-                  {currentSentence.continuesToNextPage && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-500/30 text-cyan-200 text-[10px] font-bold">
-                      متصل بالصفحة التالية
-                    </span>
-                  )}
-
-                  {/* 10-Point QA Layer Confidence & Warning Badge */}
-                  {(currentSentence.qaAudit?.hasQualityWarning ||
-                    pageData?.qaReport?.hasQualityWarning) && (
-                    <span
-                      title={
-                        currentSentence.qaAudit?.userWarningMessage ||
-                        pageData?.qaReport?.userWarningMessage ||
-                        "تنبيه مراجعة الجودة: يرجى التحقق البصري من النص"
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/25 border border-rose-400/40 text-rose-200 text-[10px] font-bold"
-                    >
-                      <AlertTriangle className="w-3 h-3 text-rose-300 shrink-0" />
-                      <span>
-                        {currentSentence.qaAudit?.userWarningMessage ||
-                          pageData?.qaReport?.userWarningMessage ||
-                          "تنبيه دقة النص"}
-                      </span>
-                    </span>
-                  )}
-
-                  {/* Active Linguistic Completion Stop Status */}
-                  {snap.completionStopMode === "sentence" && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-bold animate-pulse">
-                      <Clock className="w-3 h-3" />
-                      <span>سيتوقف بعد إكمال الجملة المكتملة...</span>
-                    </span>
-                  )}
-                  {snap.completionStopMode === "paragraph" && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-bold animate-pulse">
-                      <Clock className="w-3 h-3" />
-                      <span>سيتوقف بعد إكمال الفقرة...</span>
-                    </span>
-                  )}
-                  {snap.completionStopMode === "topic" && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-bold animate-pulse">
+                  {hasActiveCompletionMode && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
                       <Clock className="w-3 h-3" />
                       <span>
-                        {snap.completionTopicIsApproximate ||
-                        currentSentence.topicConfidence === "approximate"
-                          ? "سيتوقف بعد إكمال الموضوع (تحديد الموضوع تقريبي • نهاية الفقرة)..."
-                          : "سيتوقف بعد إكمال الموضوع..."}
+                        {snap.completionStopMode === "sentence"
+                          ? "توقف بعد الجملة"
+                          : snap.completionStopMode === "paragraph"
+                          ? "توقف بعد الفقرة"
+                          : "توقف بعد الموضوع"}
                       </span>
                     </span>
                   )}
                 </div>
+
+                {/* Local-scrolling active sentence preview */}
                 <div
+                  ref={sentenceScrollRef}
                   dir="rtl"
-                  className="text-xs sm:text-sm text-slate-100 leading-relaxed max-h-24 sm:max-h-28 overflow-y-auto pr-1"
+                  className={`relative text-xs sm:text-sm text-slate-100 ${
+                    isUrduSentence ? "leading-[2.05]" : "leading-relaxed"
+                  } max-h-14 sm:max-h-16 overflow-y-auto pr-0.5`}
                   style={{
                     fontFamily: isUrduSentence
-                      ? "'Noto Nastaliq Urdu', 'Amiri', serif"
+                      ? "'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', 'Amiri', serif"
                       : "'Amiri', 'Traditional Arabic', serif",
                   }}
                 >
@@ -381,9 +333,9 @@ export default function IntelligentAudioPlayer({
                                 wordIndex: idx,
                               })
                             }
-                            className={`inline-block mx-0.5 px-1.5 py-0.5 rounded cursor-pointer transition-all ${
+                            className={`inline-block mx-0.5 px-1 py-0.2 rounded cursor-pointer transition-colors ${
                               isActiveWord
-                                ? "bg-amber-400 text-slate-950 font-bold shadow-sm scale-105"
+                                ? "bg-amber-400 text-slate-950 font-bold"
                                 : "hover:bg-white/10"
                             }`}
                           >
@@ -396,30 +348,27 @@ export default function IntelligentAudioPlayer({
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 text-xs text-slate-300 py-0.5">
-                <span>
-                  {t.smartReaderNoText ||
-                    "اضغط تشغيل لقراءة هذه الصفحة تلقائياً بصوت رجالي واضح"}
+                <span className="truncate">
+                  {t.smartReaderNoText || "اضغط تشغيل لبدء القراءة الصوتية لهذه الصفحة"}
                 </span>
                 {handleReExtract && (
                   <button
                     type="button"
                     onClick={handleReExtract}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-bold text-[11px] shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-bold text-[11px] shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
-                    <span>{t.smartReaderRetry || "إعادة استخراج النص"}</span>
+                    <span>استخراج</span>
                   </button>
                 )}
               </div>
             )}
           </div>
 
+          {/* Counter & Close */}
           <div className="flex items-center gap-1.5 shrink-0">
             {hasSentences && (
-              <span
-                title={`الفقرة ${(currentSentence?.paragraphIndex ?? 0) + 1} من ${snap.totalParagraphsOnPage || 1}`}
-                className="px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-bold text-amber-300 tabular-nums"
-              >
+              <span className="px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-bold text-amber-300 tabular-nums">
                 {(snap.sentenceIndex || 0) + 1} / {totalSentenceCount}
               </span>
             )}
@@ -430,8 +379,8 @@ export default function IntelligentAudioPlayer({
                   intelligentAudioEngine.pause("immediate");
                   onClose();
                 }}
-                className="w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 hover:text-white transition cursor-pointer"
-                title={t.smartReaderClose || "إغلاق القارئ"}
+                className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer"
+                title={t.smartReaderClose || "إغلاق شريط القارئ"}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -439,15 +388,15 @@ export default function IntelligentAudioPlayer({
           </div>
         </div>
 
-        {/* Bottom Row: Transport Controls + Linguistic Completion Modes + Quick Category Jumps */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/10">
-          {/* Playback Controls: Prev, Play/Pause, Stop, Next */}
+        {/* Row 2: Clean Transport + Speed + Re-OCR + Collapsible Options */}
+        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">
+          {/* Primary Playback Controls */}
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={handlePrev}
               disabled={!hasSentences}
-              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-35 transition cursor-pointer"
+              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-35 transition-colors cursor-pointer"
               title={t.smartReaderPrev || "الجملة السابقة"}
             >
               <SkipForward className="w-4 h-4" />
@@ -457,19 +406,19 @@ export default function IntelligentAudioPlayer({
               type="button"
               onClick={handleTogglePlay}
               disabled={extracting}
-              className="h-8 sm:h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md disabled:opacity-40 transition active:scale-95 cursor-pointer"
+              className="h-8 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-xs disabled:opacity-40 transition-colors active:scale-95 cursor-pointer"
               title={
                 isPlaying
-                  ? t.smartReaderPause || "إيقاف مؤقت فوري"
+                  ? t.smartReaderPause || "إيقاف مؤقت"
                   : t.smartReaderPlay || "تشغيل القراءة"
               }
             >
               {isBuffering ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : isPlaying ? (
-                <Pause className="w-4 h-4 fill-current" />
+                <Pause className="w-3.5 h-3.5 fill-current" />
               ) : (
-                <Play className="w-4 h-4 fill-current" />
+                <Play className="w-3.5 h-3.5 fill-current" />
               )}
               <span>
                 {isPlaying
@@ -480,13 +429,12 @@ export default function IntelligentAudioPlayer({
               </span>
             </button>
 
-            {/* Stop Button */}
             <button
               type="button"
               onClick={handleStop}
               disabled={!isPlaying && !isPaused && !isBuffering}
-              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-30 transition cursor-pointer"
-              title="إيقاف كامل وإرجاع لبداية الجملة"
+              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-30 transition-colors cursor-pointer"
+              title="إيقاف كامل"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
             </button>
@@ -495,147 +443,23 @@ export default function IntelligentAudioPlayer({
               type="button"
               onClick={handleNext}
               disabled={!hasSentences}
-              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-35 transition cursor-pointer"
+              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-35 transition-colors cursor-pointer"
               title={t.smartReaderNext || "الجملة التالية"}
             >
               <SkipBack className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Linguistic Completion Mode Controls: إكمال الجملة / إكمال الفقرة / إكمال الموضوع ثم التوقف */}
-          <div className="flex items-center gap-1 flex-wrap">
-            <button
-              type="button"
-              disabled={!hasSentences || extracting}
-              onClick={() =>
-                intelligentAudioEngine.setCompletionStopMode("sentence")
-              }
-              title="إكمال الجملة المكتملة لغوياً ثم التوقف"
-              className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer disabled:opacity-35 ${
-                snap.completionStopMode === "sentence"
-                  ? "bg-amber-400 text-slate-950 border-amber-300 shadow-sm"
-                  : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
-              }`}
-            >
-              إكمال الجملة
-            </button>
-
-            <button
-              type="button"
-              disabled={!hasSentences || extracting}
-              onClick={() =>
-                intelligentAudioEngine.setCompletionStopMode("paragraph")
-              }
-              title="إكمال الفقرة الحالية حتى نهايتها ثم التوقف"
-              className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer disabled:opacity-35 ${
-                snap.completionStopMode === "paragraph"
-                  ? "bg-amber-400 text-slate-950 border-amber-300 shadow-sm"
-                  : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
-              }`}
-            >
-              إكمال الفقرة
-            </button>
-
-            <button
-              type="button"
-              disabled={!hasSentences || extracting}
-              onClick={() =>
-                intelligentAudioEngine.setCompletionStopMode("topic")
-              }
-              title="إكمال الموضوع الحالي (مع تجاوز فواصل الصفحات إن استمر الموضوع) ثم التوقف"
-              className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer disabled:opacity-35 ${
-                snap.completionStopMode === "topic"
-                  ? "bg-amber-400 text-slate-950 border-amber-300 shadow-sm"
-                  : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
-              }`}
-            >
-              إكمال الموضوع
-            </button>
-          </div>
-
-          {/* Quick Category Navigation: Jump instantly between Quran Ayahs (Shuraim), Hadiths, and Body Text */}
-          <div className="flex items-center gap-1 flex-wrap">
-            <button
-              type="button"
-              disabled={!hasSentences}
-              onClick={() => intelligentAudioEngine.jumpToSegmentType("quran", 1)}
-              title="الانتقال السريع إلى الآية القرآنية (بصوت الشيخ سعود الشريم)"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer disabled:opacity-35 ${
-                currentSentence?.segmentType === "quran"
-                  ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-200"
-                  : "bg-white/10 hover:bg-emerald-500/20 border-white/10 text-emerald-300"
-              }`}
-            >
-              <Volume2 className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span>
-                الآيات
-                {sentences.filter((s) => s.segmentType === "quran").length > 0
-                  ? ` (${sentences.filter((s) => s.segmentType === "quran").length})`
-                  : ""}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!hasSentences}
-              onClick={() => intelligentAudioEngine.jumpToSegmentType("hadith", 1)}
-              title="الانتقال السريع إلى الحديث أو النص العربي"
-              className={`px-2 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer disabled:opacity-35 ${
-                currentSentence?.segmentType === "hadith" ||
-                currentSentence?.segmentType === "dua" ||
-                currentSentence?.segmentType === "arabic_quote"
-                  ? "bg-sky-500/25 border-sky-400/50 text-sky-200"
-                  : "bg-white/10 hover:bg-sky-500/20 border-white/10 text-sky-300"
-              }`}
-            >
-              الأحاديث
-            </button>
-
-            <button
-              type="button"
-              disabled={!hasSentences}
-              onClick={() => intelligentAudioEngine.jumpToSegmentType("urdu", 1)}
-              title="الانتقال السريع إلى نص الشرح"
-              className={`px-2 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer disabled:opacity-35 ${
-                currentSentence?.segmentType === "urdu_body" ||
-                currentSentence?.segmentType === "heading"
-                  ? "bg-amber-500/25 border-amber-400/50 text-amber-200"
-                  : "bg-white/10 hover:bg-amber-500/20 border-white/10 text-amber-200"
-              }`}
-            >
-              النص
-            </button>
-
+          {/* Secondary Utility Controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={cycleSpeed}
-              title="تغيير سرعة القراءة"
-              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/10 text-amber-300 font-bold text-[11px] transition cursor-pointer tabular-nums"
+              title="سرعة القراءة"
+              className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/10 text-amber-300 font-bold text-[11px] transition-colors cursor-pointer tabular-nums"
             >
               {activeSpeed}x
             </button>
-
-            {hasSentences && (
-              <button
-                type="button"
-                onClick={() => setShowQaInspector((prev) => !prev)}
-                title="مراجعة مراحل النص الأربعة وتقرير الجودة (QA) والوقف الذكي"
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer ${
-                  showQaInspector
-                    ? "bg-emerald-500/30 border-emerald-400/60 text-emerald-200"
-                    : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>
-                  QA{" "}
-                  {currentSentence?.extractionConfidence ??
-                    pageData?.qaReport?.extractionConfidence ??
-                    100}
-                  %
-                </span>
-              </button>
-            )}
 
             {handleReExtract && (
               <button
@@ -643,93 +467,119 @@ export default function IntelligentAudioPlayer({
                 onClick={handleReExtract}
                 disabled={extracting}
                 title={t.smartReaderRetry || "إعادة استخراج النص (OCR)"}
-                className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 hover:text-white disabled:opacity-40 transition cursor-pointer"
+                className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${extracting ? "animate-spin" : ""}`}
                 />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setShowOptions((v) => !v)}
+              className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                showOptions || hasActiveCompletionMode
+                  ? "bg-emerald-600/25 border-emerald-500/50 text-emerald-200"
+                  : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
+              }`}
+              title="خيارات الإكمال والانتقال السريع"
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span className="hidden xs:inline sm:inline">خيارات</span>
+              {showOptions ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronUp className="w-3 h-3" />
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Collapsible 4-Stage Text Provenance & 10-Point QA Review Panel */}
-        {showQaInspector && currentSentence && (
-          <div
-            dir="rtl"
-            className="mt-2 pt-2 border-t border-white/15 bg-slate-900/90 rounded-xl p-2.5 text-[11px] space-y-2 max-h-56 overflow-y-auto"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-bold">
-                  ثقة الاستخراج:{" "}
-                  {currentSentence.extractionConfidence ??
-                    pageData?.qaReport?.extractionConfidence ??
-                    100}
-                  %
-                </span>
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/30 text-amber-300 font-bold">
-                  {currentSentence.pauseLabelAr || "وقف متوسط"} (
-                  {currentSentence.pauseDurationMs ?? 350}ms)
-                </span>
-                <span className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/30 text-sky-300 font-bold">
-                  {currentSentence.isMeaningComplete !== false
-                    ? "المعنى مكتمل"
-                    : "مرتبط بما بعده"}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-white/10 text-slate-300">
-                  الفقرة {(currentSentence.paragraphIndex ?? 0) + 1} من{" "}
-                  {snap.totalParagraphsOnPage ||
-                    pageData?.totalParagraphsOnPage ||
-                    1}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowQaInspector(false)}
-                className="text-slate-400 hover:text-white text-[10px] font-bold cursor-pointer"
-              >
-                إغلاق المراجعة
-              </button>
+        {/* Collapsible Options Drawer: Completion Stop Modes & Quick Category Jump */}
+        {showOptions && (
+          <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+            {/* Linguistic Completion Stop Modes */}
+            <div className="flex items-center gap-1 flex-wrap">
+              <span className="text-[10px] text-slate-400 font-bold ml-1">
+                التوقف عند:
+              </span>
+              {[
+                { id: "sentence", label: "إكمال الجملة" },
+                { id: "paragraph", label: "إكمال الفقرة" },
+                { id: "topic", label: "إكمال الموضوع" },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={!hasSentences || extracting}
+                  onClick={() =>
+                    intelligentAudioEngine.setCompletionStopMode(m.id)
+                  }
+                  className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-35 ${
+                    snap.completionStopMode === m.id
+                      ? "bg-amber-400 text-slate-950 border-amber-300"
+                      : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-              <div className="p-1.5 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-[10px] font-bold text-slate-400 mb-0.5">
-                  1. Original Extracted Text (النص الخام المستخرج):
-                </div>
-                <div className="text-slate-200 break-words">
-                  {currentSentence.originalExtractedText ||
-                    currentSentence.originalText}
-                </div>
-              </div>
-              <div className="p-1.5 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-[10px] font-bold text-amber-300 mb-0.5">
-                  2. OCR Corrected Text (النص المطابق للكتاب):
-                </div>
-                <div className="text-slate-100 break-words">
-                  {currentSentence.ocrCorrectedText ||
-                    currentSentence.originalText}
-                </div>
-              </div>
-              <div className="p-1.5 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-[10px] font-bold text-sky-300 mb-0.5">
-                  3. Linguistic Processing Text (المعالجة اللغوية):
-                </div>
-                <div className="text-slate-100 break-words">
-                  {currentSentence.linguisticProcessedText ||
-                    currentSentence.originalText}
-                </div>
-              </div>
-              <div className="p-1.5 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-[10px] font-bold text-emerald-300 mb-0.5">
-                  4. TTS Input Text (نص الإدخال لمحرك الصوت):
-                </div>
-                <div className="text-slate-100 break-words">
-                  {currentSentence.ttsInputText ||
-                    currentSentence.cleanedPronunciationText}
-                </div>
-              </div>
+            {/* Quick Category Jump */}
+            <div className="flex items-center gap-1 flex-wrap">
+              <span className="text-[10px] text-slate-400 font-bold ml-1">
+                انتقال سريع:
+              </span>
+              <button
+                type="button"
+                disabled={!hasSentences}
+                onClick={() =>
+                  intelligentAudioEngine.jumpToSegmentType("quran", 1)
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-35 ${
+                  currentSentence?.segmentType === "quran"
+                    ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-200"
+                    : "bg-white/10 hover:bg-emerald-500/20 border-white/10 text-emerald-300"
+                }`}
+              >
+                <Volume2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>الآيات{quranCount > 0 ? ` (${quranCount})` : ""}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!hasSentences}
+                onClick={() =>
+                  intelligentAudioEngine.jumpToSegmentType("hadith", 1)
+                }
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-35 ${
+                  currentSentence?.segmentType === "hadith" ||
+                  currentSentence?.segmentType === "dua" ||
+                  currentSentence?.segmentType === "arabic_quote"
+                    ? "bg-sky-500/25 border-sky-400/50 text-sky-200"
+                    : "bg-white/10 hover:bg-sky-500/20 border-white/10 text-sky-300"
+                }`}
+              >
+                الأحاديث
+              </button>
+
+              <button
+                type="button"
+                disabled={!hasSentences}
+                onClick={() =>
+                  intelligentAudioEngine.jumpToSegmentType("urdu", 1)
+                }
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-35 ${
+                  currentSentence?.segmentType === "urdu_body" ||
+                  currentSentence?.segmentType === "heading"
+                    ? "bg-amber-500/25 border-amber-400/50 text-amber-200"
+                    : "bg-white/10 hover:bg-amber-500/20 border-white/10 text-amber-200"
+                }`}
+              >
+                النص
+              </button>
             </div>
           </div>
         )}
@@ -737,3 +587,5 @@ export default function IntelligentAudioPlayer({
     </div>
   );
 }
+
+export default React.memo(IntelligentAudioPlayer);

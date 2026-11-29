@@ -124,8 +124,15 @@ class IntelligentAudioEngine {
         this._handleAudioEnded();
         return;
       }
+      const prevWordIdx = this.wordIndex;
       this._syncWordIndexFromTime(currentMs);
-      this._emit();
+      if (
+        this.wordIndex !== prevWordIdx ||
+        Math.abs(this.currentTimeSec - (this._lastEmittedTimeSec || 0)) >= 0.35
+      ) {
+        this._lastEmittedTimeSec = this.currentTimeSec;
+        this._emit();
+      }
     });
 
     this.audioEl.addEventListener("play", () => {
@@ -1413,11 +1420,11 @@ class IntelligentAudioEngine {
       this._prefetchNextSentence(currentIdx + offset);
     }
     // Cross-Page Audio Queue Pre-Synthesis:
-    // When within the last 2 sentences of the current page, pre-extract and pre-synthesize
-    // the first 2 sentences of pageNumber + 1 so cross-page transition has near-zero latency!
+    // When within the last 3 sentences of the current page, pre-extract and pre-synthesize
+    // the first 2 sentences of pageNumber + 1 so cross-page transition has 0ms latency!
     const sentences = this.pageData?.sentences || [];
     if (
-      currentIdx >= Math.max(0, sentences.length - 2) &&
+      currentIdx >= Math.max(0, sentences.length - 3) &&
       this.pageNumber < this.totalPages
     ) {
       this._prefetchNextPageFirstSentences(this.pageNumber + 1);

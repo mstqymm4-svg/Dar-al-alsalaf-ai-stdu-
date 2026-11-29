@@ -6,6 +6,7 @@ import {
   ListVideo, Sun, HelpCircle, Gauge, Heart, Download, Check, Loader2, WifiOff
 } from "lucide-react";
 import { extractYoutubeId } from "@/lib/youtubeMeta";
+import { apiUrl } from "@/lib/apiBase";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
 import { usePlayerGestures } from "@/hooks/usePlayerGestures";
@@ -74,7 +75,11 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
   const [isOfflineSaved, setIsOfflineSaved] = useState(() => isVideoSavedOffline(video?.id));
   const [downloadingOffline, setDownloadingOffline] = useState(false);
   const [downloadPct, setDownloadPct] = useState(0);
+  const [fallbackStreamUrl, setFallbackStreamUrl] = useState(null);
+  const [playbackError, setPlaybackError] = useState(null);
+  const [retryCount, setRetryCount] = useState(0);
   const tapToggleTimerRef = useRef(null);
+  const lastSavedPosAtRef = useRef(0);
 
   // Refs for synchronization without stale closures
   const loopRef = useRef(false);
@@ -100,12 +105,22 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
   const [autoAdvanceTimer, setAutoAdvanceTimer] = useState(null);
   const [autoAdvanceSeconds, setAutoAdvanceSeconds] = useState(5);
 
-  const rawVideoUrl = video?.youtube_url || video?.file_url || "";
+  const rawVideoUrl = video?.video_url || video?.file_url || video?.youtube_url || "";
   const videoId = extractYoutubeId(rawVideoUrl);
-  const directVideoSrc = offlineBlobUrl || (isDirectVideoFile(rawVideoUrl) ? rawVideoUrl : null);
+  const directVideoSrc =
+    offlineBlobUrl ||
+    fallbackStreamUrl ||
+    (!videoId && isDirectVideoFile(rawVideoUrl) ? rawVideoUrl : null);
   const usingNativeVideo = Boolean(directVideoSrc);
   const isFav = Boolean(video?.id && favIds.includes(video.id));
   const posKey = videoId || video?.id || "vid";
+
+  // Reset fallback/error state when switching videos
+  useEffect(() => {
+    setFallbackStreamUrl(null);
+    setPlaybackError(null);
+    setRetryCount(0);
+  }, [video?.id, rawVideoUrl]);
 
   // Check if video has a downloaded offline MP4 blob in IndexedDB
   useEffect(() => {
@@ -328,14 +343,28 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
         playingRef.current = false;
         setPlaying(false);
         setBuffering(false);
+        if (posKey && el.currentTime > 2) {
+          try {
+            localStorage.setItem(`video_pos_${posKey}`, String(Math.floor(el.currentTime)));
+          } catch {}
+        }
       }
     };
 
     const onWaiting = () => setBuffering(true);
     const onPlaying = () => {
+      setPlaybackError(null);
       setBuffering(false);
       setPlaying(true);
       playingRef.current = true;
+    };
+
+    const onError = () => {
+      setBuffering(false);
+      setReady(true);
+      playingRef.current = false;
+      setPlaying(false);
+      setPlaybackError("تعذر تشغيل ملف الفيديو — تحقق من الاتصال أو حاول مرة أخرى");
     };
 
     const onEnded = () => {
@@ -361,6 +390,7 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
     el.addEventListener("pause", onPause);
     el.addEventListener("waiting", onWaiting);
     el.addEventListener("playing", onPlaying);
+    el.addEventListener("error", onError);
     el.addEventListener("ended", onEnded);
 
     if (el.readyState >= 1) {
@@ -368,14 +398,25 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
     }
 
     return () => {
+      if (posKey && el.currentTime > 2) {
+        try {
+          localStorage.setItem(`video_pos_${posKey}`, String(Math.floor(el.currentTime)));
+        } catch {}
+      }
       el.removeEventListener("loadedmetadata", onLoadedMeta);
       el.removeEventListener("play", onPlay);
       el.removeEventListener("pause", onPause);
       el.removeEventListener("waiting", onWaiting);
       el.removeEventListener("playing", onPlaying);
+      el.removeEventListener("error", onError);
       el.removeEventListener("ended", onEnded);
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch {}
     };
-  }, [usingNativeVideo, directVideoSrc, posKey, cancelAutoAdvance]);
+  }, [usingNativeVideo, directVideoSrc, posKey, retryCount, cancelAutoAdvance]);
 
   // ── Mode B: Initialize YouTube IFrame API player cleanly per videoId (when not using native video) ──
   useEffect(() => {
@@ -574,6 +615,12 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
             clearTimeout(fallbackReadyTimer);
             setReady(true);
             setBuffering(false);
+            if (videoId && isOnline && !fallbackStreamUrl) {
+              // Automatically fall back to same-origin proxied MP4 stream
+              setFallbackStreamUrl(apiUrl(`/api/youtube-download?id=${encodeURIComponent(videoId)}`));
+            } else {
+              setPlaybackError("تعذر تشغيل الفيديو — يرجى إعادة المحاولة");
+            }
           },
         },
       });
@@ -586,7 +633,7 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
           setReady(true);
           setBuffering(false);
         }
-      }, 1500);
+      }, 2200);
     };
 
     let pollInterval = null;
@@ -614,30 +661,37 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
       clearTimeout(resumeGuardTimerRef.current);
       if (playerInstanceRef.current) {
         try {
+          const cur = Number(playerInstanceRef.current.getCurrentTime?.() || 0);
+          if (videoId && cur > 2) {
+            localStorage.setItem(`video_pos_${videoId}`, String(Math.floor(cur)));
+          }
           playerInstanceRef.current.destroy();
         } catch {}
         playerInstanceRef.current = null;
       }
     };
-  }, [videoId, isOnline, usingNativeVideo, checkingOffline, cancelAutoAdvance]);
+  }, [videoId, isOnline, usingNativeVideo, checkingOffline, retryCount, fallbackStreamUrl, cancelAutoAdvance]);
 
-  // Time update polling + save position (skips updating currentTime while user is scrubbing)
+  // Throttled time update polling + batched position persistence (avoids 4x/sec localStorage churn)
   useEffect(() => {
     if (!player || !ready) return;
-    const interval = setInterval(() => {
+    const syncTick = () => {
       try {
         const d = Number(player.getDuration?.() || 0);
-        if (d > 0) setDuration(d);
+        if (d > 0) setDuration((prev) => (Math.abs(prev - d) > 0.5 ? d : prev));
 
         const loaded = player.getVideoLoadedFraction?.();
         if (typeof loaded === "number" && d > 0) {
-          setBufferedPct(Math.min(100, Math.max(0, loaded * 100)));
+          const nextBuf = Math.round(Math.min(100, Math.max(0, loaded * 100)));
+          setBufferedPct((prev) => (Math.abs(prev - nextBuf) >= 2 ? nextBuf : prev));
         }
 
         if (!isScrubbingRef.current) {
           const cur = Number(player.getCurrentTime?.() || 0);
-          setCurrentTime(cur);
-          if (posKey && cur > 2) {
+          setCurrentTime((prev) => (Math.abs(prev - cur) >= 0.35 ? cur : prev));
+          const now = Date.now();
+          if (posKey && cur > 2 && now - lastSavedPosAtRef.current >= 4000) {
+            lastSavedPosAtRef.current = now;
             if (d > 0 && cur >= d - 4) {
               localStorage.removeItem(`video_pos_${posKey}`);
             } else {
@@ -646,9 +700,13 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
           }
         }
       } catch {}
-    }, 250);
+    };
+
+    syncTick();
+    if (!playing) return;
+    const interval = setInterval(syncTick, 500);
     return () => clearInterval(interval);
-  }, [player, ready, posKey]);
+  }, [player, ready, playing, posKey]);
 
   // Fullscreen handling
   useEffect(() => {
@@ -957,11 +1015,14 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
     }
   };
 
-  // Hide bottom nav while video player is open; restore on close
+  // Hide bottom nav and lock body scroll while video player is open; restore cleanly on close
   useEffect(() => {
     const nav = document.getElementById("bottom-nav");
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     if (nav) nav.style.transform = "translateY(100%)";
     return () => {
+      document.body.style.overflow = prevOverflow;
       if (nav) nav.style.transform = "translateY(0)";
       clearTimeout(hideTimerRef.current);
       clearTimeout(resumeGuardTimerRef.current);
@@ -1008,9 +1069,10 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
           />
         )}
 
-        {/* Native HTML5 Video (for offline downloaded videos & direct MP4 files) OR YouTube iframe host */}
+        {/* Native HTML5 Video (for offline downloaded videos, direct MP4 files & server fallback) OR YouTube iframe host */}
         {usingNativeVideo ? (
           <video
+            key={`${directVideoSrc}-${retryCount}`}
             ref={nativeVideoRef}
             src={directVideoSrc}
             poster={video?.thumbnail || ""}
@@ -1029,9 +1091,42 @@ export default function VideoPlayer({ video, onClose, playlist = [], onSelectVid
           />
         )}
 
-        {(!ready || buffering || checkingOffline) && (
+        {(!ready || buffering || checkingOffline) && !playbackError && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/40 z-10 pointer-events-none">
             <div className="w-12 h-12 border-4 border-white/20 border-t-white rounded-full animate-spin" />
+          </div>
+        )}
+
+        {playbackError && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 text-white p-6 text-center gap-4">
+            <p className="text-base font-bold max-w-sm">{playbackError}</p>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPlaybackError(null);
+                  setFallbackStreamUrl(null);
+                  setReady(false);
+                  setBuffering(true);
+                  setRetryCount((c) => c + 1);
+                }}
+                className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold flex items-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                إعادة المحاولة
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose?.();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-medium"
+              >
+                {t.close || "إغلاق"}
+              </button>
+            </div>
           </div>
         )}
 

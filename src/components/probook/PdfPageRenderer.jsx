@@ -278,4 +278,4 @@ function PdfPageRenderer({
   );
 }
 
-export default PdfPageRenderer;
+export default React.memo(PdfPageRenderer);

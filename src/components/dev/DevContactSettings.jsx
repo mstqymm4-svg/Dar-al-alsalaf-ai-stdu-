@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { MessageCircle, Save, Check, Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
   getSetting,
-  setSetting,
   setSettings,
   subscribeToSettings,
   onSaveStatus,
@@ -32,10 +31,12 @@ export default function DevContactSettings() {
   const [showForm, setShowForm] = useState(() => getSetting("contact_show_form") !== "false");
   const [intro, setIntro] = useState(() => getSetting("contact_intro") || "");
   const [saving, setSaving] = useState(false);
+  const isEditingRef = useRef(false);
 
   useEffect(() => {
     const unsubStatus = onSaveStatus((s) => setStatus(s));
     const unsubSettings = subscribeToSettings((s) => {
+      if (isEditingRef.current) return;
       setValues(readFields(s));
       setIntro(s.contact_intro || "");
       setShowForm(s.contact_show_form !== "false");
@@ -47,18 +48,20 @@ export default function DevContactSettings() {
   }, []);
 
   const handleFieldChange = (key, value) => {
+    isEditingRef.current = true;
     setValues((prev) => ({ ...prev, [key]: value }));
-    setSetting(key, value);
   };
 
   const handleIntroChange = (value) => {
+    isEditingRef.current = true;
     setIntro(value);
-    setSetting("contact_intro", value);
   };
 
   const handleExplicitSave = async () => {
+    if (saving) return;
     setSaving(true);
     try {
+      isEditingRef.current = false;
       setSettings({
         ...values,
         contact_intro: intro,
@@ -68,8 +71,10 @@ export default function DevContactSettings() {
       if (res.ok) {
         toast.success("تم حفظ إعدادات التواصل ✓");
       } else {
-        toast.error("تعذر الحفظ السحابي — تحقق من الاتصال");
+        toast.error("تعذر حفظ إعدادات التواصل في الخادم — حاول مرة أخرى");
       }
+    } catch (err) {
+      toast.error(err?.message || "تعذر حفظ إعدادات التواصل");
     } finally {
       setSaving(false);
     }
@@ -95,7 +100,6 @@ export default function DevContactSettings() {
               value={values[f.key] ?? ""}
               placeholder={f.placeholder}
               onChange={(e) => handleFieldChange(f.key, e.target.value)}
-              onBlur={() => flushAllPendingSettings().catch(() => {})}
               className="w-full"
             />
           </div>
@@ -106,7 +110,6 @@ export default function DevContactSettings() {
           <Textarea
             value={intro}
             onChange={(e) => handleIntroChange(e.target.value)}
-            onBlur={() => flushAllPendingSettings().catch(() => {})}
             rows={3}
             placeholder="نص يظهر تحت العنوان في صفحة التواصل"
             className="w-full resize-none"
@@ -121,8 +124,8 @@ export default function DevContactSettings() {
           <Switch
             checked={showForm}
             onCheckedChange={(v) => {
+              isEditingRef.current = true;
               setShowForm(v);
-              setSetting("contact_show_form", String(v));
             }}
           />
         </div>
@@ -131,7 +134,7 @@ export default function DevContactSettings() {
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Save className="w-3.5 h-3.5" />
             <span>
-              {status === "saving" ? "جارٍ الحفظ…" : status === "error" ? "تعذّر الحفظ — يرجى المحاولة" : "يُحفظ تلقائيًا"}
+              {status === "saving" ? "جارٍ الحفظ…" : status === "error" ? "تعذّر الحفظ — يرجى المحاولة" : "اضغط حفظ التغييرات لتأكيد الحفظ"}
             </span>
           </div>
           <Button onClick={handleExplicitSave} disabled={saving} size="sm" className="rounded-xl gap-1.5 font-bold">

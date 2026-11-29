@@ -50,6 +50,39 @@ export function ensureYouTubeIframeApi() {
 
 ensureYouTubeIframeApi();
 
+// Global in-memory cache of resolved direct MP4 stream URLs (videoId -> streamUrl) for 0ms Shorts startup
+const resolvedShortsStreamCache = new Map();
+const pendingShortsStreamFetches = new Map();
+
+function resolveYoutubeDirectStreamUrl(videoId) {
+  if (!videoId) return Promise.resolve(null);
+  if (resolvedShortsStreamCache.has(videoId)) {
+    return Promise.resolve(resolvedShortsStreamCache.get(videoId));
+  }
+  if (pendingShortsStreamFetches.has(videoId)) {
+    return pendingShortsStreamFetches.get(videoId);
+  }
+  const p = fetch(apiUrl(`/api/youtube-stream?id=${encodeURIComponent(videoId)}`))
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!data?.success) return null;
+      const resolvedUrl =
+        (data?.proxyUrl ? apiUrl(data.proxyUrl) : null) ||
+        (data?.streamUrl ? apiUrl(`/api/youtube-download?id=${encodeURIComponent(videoId)}`) : null) ||
+        (data?.url ? (String(data.url).startsWith("/") ? apiUrl(data.url) : apiUrl(`/api/youtube-download?directUrl=${encodeURIComponent(data.url)}`)) : null);
+      if (resolvedUrl) {
+        resolvedShortsStreamCache.set(videoId, resolvedUrl);
+      }
+      return resolvedUrl || null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      pendingShortsStreamFetches.delete(videoId);
+    });
+  pendingShortsStreamFetches.set(videoId, p);
+  return p;
+}
+
 // Helper to detect direct HTML5 video URLs (MP4 / WebM / M3U8 / Blob / Data)
 function isDirectVideoUrl(url) {
   if (!url || typeof url !== "string") return false;
@@ -134,7 +167,7 @@ export default function ShortsPlayerModal({
     currentVideoIdRef.current = currentVideo.id;
   }
 
-  const rawUrl = currentVideo?.youtube_url || currentVideo?.file_url || "";
+  const rawUrl = currentVideo?.video_url || currentVideo?.file_url || currentVideo?.youtube_url || "";
   const activeVidId = extractYoutubeId(rawUrl);
   const effectiveDirectUrl =
     offlineBlobUrl ||
@@ -223,32 +256,103 @@ export default function ShortsPlayerModal({
     };
   }, [isOpen, currentVideo?.id]);
 
-  // Automatic server-side MP4 stream fallback when YouTube IFrame reports embed error
+  // Proactively resolve server-side MP4 stream URL for the active Short + prefetch next 2 Shorts in background
   useEffect(() => {
-    if (!isOpen || !activeVidId || !ytEmbedError || offlineBlobUrl) return;
+    if (!isOpen || !isOnline || !activeVidId || offlineBlobUrl) return;
     let cancelled = false;
-    fetch(apiUrl(`/api/youtube-stream?id=${encodeURIComponent(activeVidId)}`))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled) return;
-        const resolvedUrl =
-          (data?.proxyUrl ? apiUrl(data.proxyUrl) : null) ||
-          (data?.url
-            ? apiUrl(`/api/youtube-download?url=${encodeURIComponent(data.url)}`)
-            : null);
-        if (resolvedUrl) {
+
+    const cached = resolvedShortsStreamCache.get(activeVidId);
+    if (cached) {
+      setServerFallbackStreamUrl(cached);
+    } else if (ytEmbedError) {
+      resolveYoutubeDirectStreamUrl(activeVidId).then((resolvedUrl) => {
+        if (!cancelled && resolvedUrl) {
           setServerFallbackStreamUrl(resolvedUrl);
           setIsSlideReady(true);
           setIsBuffering(false);
         }
-      })
-      .catch(() => {});
+      });
+    } else {
+      // Pre-warm direct stream into cache and auto-activate if YT IFrame takes > 1350ms to reach state 1 (PLAYING)
+      const fallbackTimer = setTimeout(() => {
+        if (cancelled || userPausedRef.current) return;
+        const player = ytPlayerRef.current;
+        const st = player?.getPlayerState?.();
+        const cur = Number(player?.getCurrentTime?.() || 0);
+        if (st !== 1 && cur < 0.05) {
+          const readyStream = resolvedShortsStreamCache.get(activeVidId);
+          if (readyStream) {
+            setServerFallbackStreamUrl(readyStream);
+            setIsSlideReady(true);
+            setIsBuffering(false);
+          }
+        }
+      }, 1350);
+
+      resolveYoutubeDirectStreamUrl(activeVidId).then((resolvedUrl) => {
+        if (cancelled || !resolvedUrl) return;
+        const player = ytPlayerRef.current;
+        const st = player?.getPlayerState?.();
+        if (ytEmbedError || (st !== 1 && st !== 3)) {
+          setServerFallbackStreamUrl(resolvedUrl);
+          setIsSlideReady(true);
+          setIsBuffering(false);
+        }
+      });
+
+      return () => {
+        cancelled = true;
+        clearTimeout(fallbackTimer);
+      };
+    }
+
+    // Prefetch next 2 Shorts in list so swiping down has 0ms stream readiness
+    if (list.length > 1) {
+      for (let offset = 1; offset <= 2; offset++) {
+        const nextItem = list[(currentIndex + offset) % list.length];
+        const nextId = extractYoutubeId(nextItem?.video_url || nextItem?.file_url || nextItem?.youtube_url || "");
+        if (nextId && !resolvedShortsStreamCache.has(nextId)) {
+          resolveYoutubeDirectStreamUrl(nextId);
+        }
+      }
+    }
+
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeVidId, ytEmbedError, offlineBlobUrl]);
+  }, [isOpen, isOnline, activeVidId, ytEmbedError, offlineBlobUrl, currentIndex, list]);
 
-  // Hide mobile bottom-nav while ShortsPlayerModal is open, restore on close
+  // STRICT SINGLE-ACTIVE-PLAYER INVARIANT:
+  // Whenever switching to native <video> (direct file / offline / server stream), immediately stop & destroy YT.Player
+  // so two players NEVER produce simultaneous audio.
+  useEffect(() => {
+    if (!isDirectFile) return;
+    clearTimeout(autoplayGuardTimerRef.current);
+    clearTimeout(autoplayInnerTimerRef.current);
+    clearTimeout(watchdogTimerRef.current);
+    clearTimeout(fallbackRevealTimerRef.current);
+    if (ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.stopVideo?.();
+        ytPlayerRef.current.destroy?.();
+      } catch {}
+      ytPlayerRef.current = null;
+      ytReadyRef.current = false;
+      loadedVidIdRef.current = null;
+    }
+  }, [isDirectFile]);
+
+  // Sync playbackSpeed to native HTML5 video whenever speed or direct file changes
+  useEffect(() => {
+    const el = activeNativeVideoRef.current;
+    if (el) {
+      try {
+        el.playbackRate = playbackSpeed || 1;
+      } catch {}
+    }
+  }, [playbackSpeed, isDirectFile, effectiveDirectUrl]);
+
+  // Hide mobile bottom-nav & lock body scroll while ShortsPlayerModal is open, restore cleanly on close
   useEffect(() => {
     if (!isOpen) {
       setIsSlideReady(false);
@@ -257,8 +361,11 @@ export default function ShortsPlayerModal({
       return;
     }
     const nav = document.getElementById("bottom-nav");
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     if (nav) nav.style.transform = "translateY(100%)";
     return () => {
+      document.body.style.overflow = prevOverflow;
       if (nav) nav.style.transform = "translateY(0)";
     };
   }, [isOpen]);
@@ -424,7 +531,6 @@ export default function ShortsPlayerModal({
           fs: 0,
           disablekb: 1,
           enablejsapi: 1,
-          origin: typeof window !== "undefined" ? window.location.origin : undefined,
         },
         events: {
           onReady: (e) => {
@@ -559,7 +665,7 @@ export default function ShortsPlayerModal({
     };
   }, [isOpen, isOnline, activeVidId, isDirectFile, triggerPlayWithAutoplayGuard]);
 
-  // Destroy YT.Player only when the modal closes completely
+  // Destroy YT.Player & native video cleanly when the modal closes completely
   useEffect(() => {
     if (isOpen) return;
     clearTimeout(autoplayGuardTimerRef.current);
@@ -567,8 +673,16 @@ export default function ShortsPlayerModal({
     clearTimeout(watchdogTimerRef.current);
     clearTimeout(fallbackRevealTimerRef.current);
     clearTimeout(slideAnimTimerRef.current);
+    if (activeNativeVideoRef.current) {
+      try {
+        activeNativeVideoRef.current.pause();
+        activeNativeVideoRef.current.removeAttribute("src");
+        activeNativeVideoRef.current.load();
+      } catch {}
+    }
     if (ytPlayerRef.current) {
       try {
+        ytPlayerRef.current.stopVideo?.();
         ytPlayerRef.current.destroy?.();
       } catch {}
       ytPlayerRef.current = null;
@@ -618,25 +732,20 @@ export default function ShortsPlayerModal({
         currentVideoIdRef.current = targetVideo.id;
       }
 
-      // Synchronously trigger loadVideoById inside the user gesture handler so mobile browsers
-      // preserve the user-gesture activation token for instant unmuted playback
-      const targetUrl = targetVideo?.youtube_url || targetVideo?.file_url || "";
-      const nextVidId = extractYoutubeId(targetUrl);
-      const existingPlayer = ytPlayerRef.current;
-      if (
-        nextVidId &&
-        existingPlayer &&
-        ytReadyRef.current &&
-        typeof existingPlayer.loadVideoById === "function"
-      ) {
+      // Pause current native video before switching slides to prevent audio overlap
+      if (activeNativeVideoRef.current) {
         try {
-          loadedVidIdRef.current = nextVidId;
-          existingPlayer.loadVideoById({
-            videoId: nextVidId,
-            startSeconds: 0,
-          });
-          triggerPlayWithAutoplayGuard(existingPlayer);
+          activeNativeVideoRef.current.pause();
         } catch {}
+      }
+
+      const targetUrl = targetVideo?.video_url || targetVideo?.file_url || targetVideo?.youtube_url || "";
+      const nextVidId = extractYoutubeId(targetUrl);
+      const preCachedDirect = nextVidId ? resolvedShortsStreamCache.get(nextVidId) : null;
+      if (preCachedDirect) {
+        setServerFallbackStreamUrl(preCachedDirect);
+      } else {
+        setServerFallbackStreamUrl(null);
       }
 
       setCurrentIndex(nextIdx);
@@ -653,7 +762,7 @@ export default function ShortsPlayerModal({
         deck.style.transform = "translate3d(0, 0px, 0)";
       }
     },
-    [triggerPlayWithAutoplayGuard]
+    []
   );
 
   // Single tap on screen or Play/Pause button: instant Pause / Resume
@@ -1002,9 +1111,9 @@ export default function ShortsPlayerModal({
   const prevSlideVideo = prevIdx >= 0 ? list[prevIdx] : null;
   const nextSlideVideo = nextIdx >= 0 ? list[nextIdx] : null;
   const prevPoster =
-    prevSlideVideo?.thumbnail || getThumbnail(prevSlideVideo?.youtube_url);
+    prevSlideVideo?.thumbnail || getThumbnail(prevSlideVideo?.video_url || prevSlideVideo?.youtube_url);
   const nextPoster =
-    nextSlideVideo?.thumbnail || getThumbnail(nextSlideVideo?.youtube_url);
+    nextSlideVideo?.thumbnail || getThumbnail(nextSlideVideo?.video_url || nextSlideVideo?.youtube_url);
 
   return (
     <div
@@ -1042,8 +1151,14 @@ export default function ShortsPlayerModal({
           <div className="absolute inset-0 w-full h-full bg-black overflow-hidden z-[2]">
             {isDirectFile ? (
               <video
+                key={effectiveDirectUrl}
                 ref={(el) => {
                   activeNativeVideoRef.current = el;
+                  if (el && playbackSpeed && el.playbackRate !== playbackSpeed) {
+                    try {
+                      el.playbackRate = playbackSpeed;
+                    } catch {}
+                  }
                 }}
                 src={effectiveDirectUrl}
                 poster={activePosterUrl}
@@ -1053,13 +1168,42 @@ export default function ShortsPlayerModal({
                 loop
                 preload="auto"
                 className="w-full h-full object-cover pointer-events-none select-none"
+                onLoadedMetadata={(e) => {
+                  const el = e.currentTarget;
+                  try {
+                    el.playbackRate = playbackSpeed || 1;
+                    if (!userPausedRef.current) {
+                      const p = el.play();
+                      if (p && typeof p.catch === "function") {
+                        p.catch(() => {
+                          // Browser blocked unmuted autoplay -> fallback to muted autoplay immediately
+                          el.muted = true;
+                          isMutedRef.current = true;
+                          setIsMuted(true);
+                          el.play().catch(() => {});
+                        });
+                      }
+                    }
+                  } catch {}
+                }}
                 onLoadedData={() => {
+                  setIsSlideReady(true);
+                  setIsBuffering(false);
+                }}
+                onCanPlay={() => {
                   setIsSlideReady(true);
                   setIsBuffering(false);
                 }}
                 onPlaying={() => {
                   setIsSlideReady(true);
                   setIsBuffering(false);
+                }}
+                onError={() => {
+                  // If direct stream URL expired or errored, fall back cleanly to YouTube player
+                  if (serverFallbackStreamUrl) {
+                    if (activeVidId) resolvedShortsStreamCache.delete(activeVidId);
+                    setServerFallbackStreamUrl(null);
+                  }
                 }}
                 onWaiting={() => setIsBuffering(true)}
                 onTimeUpdate={(e) => {

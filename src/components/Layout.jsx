@@ -1,7 +1,7 @@
 import { Outlet, Link, useLocation } from "react-router-dom";
 import { BookOpen, Home, Code, MessageCircle, User } from "lucide-react";
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { useT } from "@/lib/i18n";
 import { getSetting, subscribeToSettings } from "@/lib/settingsStore";
 import { getAccountEmail, getAvatarUrl } from "@/lib/activeUser";
@@ -9,7 +9,7 @@ import { NAV_ICONS, DEFAULT_NAV_ITEMS, readNavItems } from "@/lib/navConfig";
 
 export default function Layout() {
   const location = useLocation();
-  const [user, setUser] = useState(null);
+  const { user } = useAuth();
   const [avatarUrl, setAvatarUrl] = useState(() => getAvatarUrl(getAccountEmail(null)));
   const t = useT();
 
@@ -84,12 +84,9 @@ export default function Layout() {
         : t.appSubtitle;
 
   useEffect(() => {
-    base44.auth.me().then((u) => {
-      setUser(u);
-      const em = getAccountEmail(u);
-      if (em) setAvatarUrl(getAvatarUrl(em));
-    }).catch(() => {});
-  }, []);
+    const em = getAccountEmail(user);
+    if (em) setAvatarUrl(getAvatarUrl(em));
+  }, [user]);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -105,11 +102,11 @@ export default function Layout() {
     <div
       dir={t.dir}
       lang={t.langCode}
-      className="min-h-screen min-h-[100dvh] w-full max-w-[100vw] overflow-x-hidden flex flex-col bg-background"
+      className="min-h-screen min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip flex flex-col bg-background"
       style={{ fontFamily: t.fontFamily }}
     >
       {/* Top Header */}
-      <header className="sticky top-0 z-50 bg-card/85 backdrop-blur-2xl border-b border-border safe-area-top shadow-sm shadow-black/5">
+      <header className="sticky top-0 z-50 bg-card/95 backdrop-blur-sm border-b border-border safe-area-top shadow-sm shadow-black/5">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-14 sm:h-16 gap-2">
             <Link to="/" className="flex items-center gap-2.5 sm:gap-3 group min-w-0">
@@ -159,7 +156,7 @@ export default function Layout() {
       </main>
 
       {/* Bottom Nav — Mobile & Small Tablet Only */}
-      <nav id="bottom-nav" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-card/95 backdrop-blur-2xl border-t border-border shadow-lg shadow-black/5 transition-transform duration-300">
+      <nav id="bottom-nav" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-card/95 backdrop-blur-sm border-t border-border shadow-lg shadow-black/5">
         <div className="flex items-center justify-around py-1 px-1 sm:px-2 safe-area-bottom">
           {navItems.map((item) => {
             const isActive = location.pathname === item.path;

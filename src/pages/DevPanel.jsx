@@ -357,7 +357,7 @@ export default function DevPanel() {
   }[activeTab] || DevDashboard;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background" dir="rtl">
+    <div className="flex min-h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] md:overflow-hidden bg-background" dir="rtl">
       {/* Sidebar */}
       <AnimatePresence>
         {sidebarOpen && (
@@ -366,7 +366,7 @@ export default function DevPanel() {
             animate={{ width: 256, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="shrink-0 fixed md:relative inset-y-0 right-0 bg-card border-l border-border flex flex-col overflow-hidden z-40 shadow-2xl md:shadow-none"
+            className="shrink-0 fixed md:relative top-14 md:top-0 bottom-0 right-0 bg-card border-l border-border flex flex-col overflow-hidden z-40 shadow-2xl md:shadow-none"
             style={{ width: 256 }}
           >
             {/* Sidebar Header */}
@@ -463,9 +463,9 @@ export default function DevPanel() {
       )}
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col md:overflow-hidden">
         {/* Top bar */}
-        <header className="bg-card border-b border-border px-4 py-3 flex items-center gap-3 shrink-0">
+        <header className="sticky top-14 md:static z-20 bg-card border-b border-border px-4 py-3 flex items-center gap-3 shrink-0">
           <button onClick={() => setSidebarOpen(!sidebarOpen)}
             className="p-2 rounded-lg hover:bg-muted transition-colors">
             {sidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
@@ -535,9 +535,9 @@ export default function DevPanel() {
         </header>
 
         {/* Section Content */}
-        <main className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 md:overflow-y-auto p-4 sm:p-6 pb-10">
           <ActiveSection />
-        </main>
+        </div>
       </div>
 
       {/* AAB Download & Keystore Re-Signing Modal */}

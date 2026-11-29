@@ -41,6 +41,8 @@ export default function DevSocialChannels() {
     description: "", sort_order: 0, visible: true,
   });
 
+  const [saving, setSaving] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     const data = await base44.entities.SocialChannel.list("sort_order", 200);
@@ -51,19 +53,25 @@ export default function DevSocialChannels() {
   useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
+    if (saving) return;
     if (!form.name || !form.url) { toast.error("أدخل الاسم والرابط"); return; }
+    setSaving(true);
     try {
       if (editing) {
         await base44.entities.SocialChannel.update(editing.id, form);
-        toast.success("تم تحديث القناة");
+        toast.success("تم تحديث القناة ✓");
       } else {
         await base44.entities.SocialChannel.create(form);
-        toast.success("تمت إضافة القناة");
+        toast.success("تمت إضافة القناة ✓");
       }
       setShowForm(false); setEditing(null);
       setForm({ name: "", channel_type: "whatsapp", url: "", icon_url: "", description: "", sort_order: 0, visible: true });
       load();
-    } catch (e) { toast.error("فشل الحفظ: " + (e?.message || "خطأ غير معروف")); }
+    } catch (e) {
+      toast.error("فشل الحفظ: " + (e?.message || "خطأ غير معروف"));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleEdit = (ch) => {
@@ -192,8 +200,8 @@ export default function DevSocialChannels() {
             </div>
           </div>
           <div className="flex gap-2">
-            <Button size="sm" onClick={handleSave}><Save className="w-4 h-4 ml-1" /> حفظ</Button>
-            <Button size="sm" variant="outline" onClick={() => { setShowForm(false); setEditing(null); }}>إلغاء</Button>
+            <Button size="sm" onClick={handleSave} disabled={saving}><Save className="w-4 h-4 ml-1" /> {saving ? "جاري الحفظ..." : "حفظ"}</Button>
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => { setShowForm(false); setEditing(null); }}>إلغاء</Button>
           </div>
         </div>
       )}

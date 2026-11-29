@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useMemo } from "react";
 import PdfPageRenderer from "./PdfPageRenderer";
 import PageAnnotationLayer from "./PageAnnotationLayer";
 import SmartWordHighlightLayer from "./SmartWordHighlightLayer";
@@ -7,9 +7,9 @@ import SmartWordHighlightLayer from "./SmartWordHighlightLayer";
  * Virtualized Vertical PDF Stream
  * Renders all pages in a vertical column using IntersectionObserver so only visible
  * pages (+1 buffer above/below) render heavy canvases, and tracks currentPage on scroll.
- * Also overlays SmartWordHighlightLayer on the currently active audio page!
+ * Memoized and decoupled from high-frequency audio word ticks so scrolling & drawing stay 60fps.
  */
-export default function VerticalPageStream({
+function VerticalPageStream({
   pdfDoc,
   totalPages,
   currentPage,
@@ -26,12 +26,10 @@ export default function VerticalPageStream({
   onAnnotationChange,
   bookId,
   scrollTriggerPage,
-  // Intelligent Reader Word/Sentence Highlight props
+  // Intelligent Reader Word/Sentence Highlight props (no high-frequency wordIndex/sentenceIndex!)
   activePageData = null,
   pageDataMap = {},
-  activeSentenceIndex = 0,
-  activeWordIndex = 0,
-  isAudioActive = false,
+  isAudioOpen = false,
   wordHighlightEnabled = true,
   sentenceHighlightEnabled = true,
   highlightColorId = "cyan",
@@ -39,6 +37,9 @@ export default function VerticalPageStream({
 }) {
   const containerRef = useRef(null);
   const pageRefs = useRef({});
+  const onVisiblePageChangeRef = useRef(onVisiblePageChange);
+  onVisiblePageChangeRef.current = onVisiblePageChange;
+
   const [visibleSet, setVisibleSet] = useState(
     () => new Set([1, 2, currentPage])
   );
@@ -56,19 +57,27 @@ export default function VerticalPageStream({
       isProgrammaticScroll.current = true;
       targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
       setVisibleSet((prev) => {
+        if (
+          prev.has(targetPage) &&
+          (targetPage <= 1 || prev.has(targetPage - 1)) &&
+          (targetPage >= totalPages || prev.has(targetPage + 1))
+        ) {
+          return prev;
+        }
         const next = new Set(prev);
         next.add(targetPage);
         if (targetPage > 1) next.add(targetPage - 1);
         if (targetPage < totalPages) next.add(targetPage + 1);
         return next;
       });
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         isProgrammaticScroll.current = false;
-      }, 450);
+      }, 420);
+      return () => clearTimeout(timer);
     }
   }, [scrollTriggerPage, totalPages]);
 
-  // IntersectionObserver + scroll tracking to lazy-load canvases & update current page number
+  // IntersectionObserver + passive rAF scroll tracking (never tears down on unrelated renders!)
   useEffect(() => {
     const root = containerRef.current;
     if (!root || !totalPages) return;
@@ -112,7 +121,7 @@ export default function VerticalPageStream({
             }
           });
           if (bestPage && bestRatio > 0.15) {
-            onVisiblePageChange?.(bestPage);
+            onVisiblePageChangeRef.current?.(bestPage);
           }
         }
       },
@@ -127,31 +136,38 @@ export default function VerticalPageStream({
       if (el) observer.observe(el);
     });
 
+    let scrollRafId = null;
     const handleScroll = () => {
-      if (isProgrammaticScroll.current || !root) return;
-      const rootRect = root.getBoundingClientRect();
-      const targetY = rootRect.top + rootRect.height * 0.38;
-      let closestPage = null;
-      let minDist = Infinity;
+      if (isProgrammaticScroll.current || !root || scrollRafId !== null) return;
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = null;
+        if (isProgrammaticScroll.current || !root) return;
+        const rootRect = root.getBoundingClientRect();
+        const targetY = rootRect.top + rootRect.height * 0.38;
+        let closestPage = null;
+        let minDist = Infinity;
 
-      for (let p = 1; p <= totalPages; p++) {
-        const el = pageRefs.current[p];
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.top <= targetY && rect.bottom >= targetY) {
-          closestPage = p;
-          break;
-        }
-        const centerDist = Math.abs((rect.top + rect.bottom) / 2 - targetY);
-        if (centerDist < minDist) {
-          minDist = centerDist;
-          closestPage = p;
-        }
-      }
+        ratios.forEach((ratio, p) => {
+          if (ratio <= 0) return;
+          const el = pageRefs.current[p];
+          if (!el) return;
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= targetY && rect.bottom >= targetY) {
+            closestPage = p;
+            minDist = 0;
+            return;
+          }
+          const centerDist = Math.abs((rect.top + rect.bottom) / 2 - targetY);
+          if (centerDist < minDist) {
+            minDist = centerDist;
+            closestPage = p;
+          }
+        });
 
-      if (closestPage) {
-        onVisiblePageChange?.(closestPage);
-      }
+        if (closestPage) {
+          onVisiblePageChangeRef.current?.(closestPage);
+        }
+      });
     };
 
     root.addEventListener("scroll", handleScroll, { passive: true });
@@ -159,10 +175,14 @@ export default function VerticalPageStream({
     return () => {
       observer.disconnect();
       root.removeEventListener("scroll", handleScroll);
+      if (scrollRafId !== null) cancelAnimationFrame(scrollRafId);
     };
-  }, [totalPages, onVisiblePageChange]);
+  }, [totalPages]);
 
-  const pages = Array.from({ length: totalPages || 0 }, (_, idx) => idx + 1);
+  const pages = useMemo(
+    () => Array.from({ length: totalPages || 0 }, (_, idx) => idx + 1),
+    [totalPages]
+  );
 
   const fallbackW =
     typeof window !== "undefined"
@@ -172,7 +192,7 @@ export default function VerticalPageStream({
   return (
     <div
       ref={containerRef}
-      className="flex-1 w-full h-full overflow-y-auto overflow-x-auto px-2 sm:px-4 pt-3 sm:pt-5 pb-28 space-y-4 select-none scroll-smooth"
+      className="flex-1 w-full h-full overflow-y-auto overflow-x-auto px-2 sm:px-4 pt-3 sm:pt-4 pb-10 space-y-4 select-none overscroll-contain"
     >
       {pages.map((p) => {
         const shouldRender = visibleSet.has(p) || Math.abs(p - currentPage) <= 1;
@@ -182,8 +202,6 @@ export default function VerticalPageStream({
             : null) ||
           pageDataMap?.[p] ||
           null;
-        const isCurrentAudioPage =
-          activePageData && Number(activePageData.pageNumber) === p;
 
         return (
           <div
@@ -208,20 +226,13 @@ export default function VerticalPageStream({
                   {pageDataForThisPage && (
                     <SmartWordHighlightLayer
                       pageData={pageDataForThisPage}
-                      activeSentenceIndex={
-                        isCurrentAudioPage ? activeSentenceIndex : -1
-                      }
-                      activeWordIndex={
-                        isCurrentAudioPage ? activeWordIndex : -1
-                      }
-                      isPlayingOrPaused={isCurrentAudioPage && isAudioActive}
+                      pageNumber={p}
+                      isAudioOpen={isAudioOpen}
                       wordHighlightEnabled={wordHighlightEnabled}
                       sentenceHighlightEnabled={sentenceHighlightEnabled}
                       highlightColorId={highlightColorId}
                       isAnnotationActive={isAnnotationActive}
-                      onSelectSentenceOrWord={(sIdx, wIdx) =>
-                        onSelectSentenceOrWord?.(sIdx, wIdx, p, pageDataForThisPage)
-                      }
+                      onSelectSentenceOrWord={onSelectSentenceOrWord}
                     />
                   )}
                   <PageAnnotationLayer
@@ -258,3 +269,5 @@ export default function VerticalPageStream({
     </div>
   );
 }
+
+export default React.memo(VerticalPageStream);

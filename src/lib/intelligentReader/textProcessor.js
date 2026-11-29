@@ -39,6 +39,7 @@ import {
 import {
   processUrduLinguisticsAndPhonetics,
   processArabicLinguisticsAndVocalization,
+  diacritizeArabicContextually,
   auditSentenceExtractionQuality,
   applyLinguisticAccuracyAndQualityAssurance,
   deduplicateShadowPdfTokens,
@@ -51,6 +52,7 @@ export {
   PAUSE_TYPES,
   processUrduLinguisticsAndPhonetics,
   processArabicLinguisticsAndVocalization,
+  diacritizeArabicContextually,
   auditSentenceExtractionQuality,
   applyLinguisticAccuracyAndQualityAssurance,
   deduplicateShadowPdfTokens,
@@ -132,7 +134,7 @@ const STRICT_URDU_ONLY_CHARS_REGEX = /[ٹڈڑںےھپچژگ]/g;
 
 // 100% Exclusive Urdu functional words (excludes any words shared with Arabic such as ان، بعد، تم، طرح، اس)
 const EXCLUSIVE_URDU_WORDS_REGEX =
-  /(?:^|\s)(?:کے|کی|کا|میں|ہے|ہیں|تھا|تھے|تھی|تھیں|اور|پر|سے|کو|نے|بھی|کیونکہ|لیکن|تاکہ|ہو|ہوتا|ہوتی|ہوتے|ہوئی|ہوئے|ہوگا|ہوگی|ہوں|کر|کرتا|کرتے|کرتی|کیے|کئے|گیا|گئی|گئے|رہا|رہی|رہے|جائے|جائیں|جاتا|جاتے|جاتی|والا|والے|والی|لیے|لئے|ساتھ|بغیر|ذریعہ|ذریعے|تحت|متعلق|اندر|باہر|پہلے|فرمایا|فرماتے|وسوسے|آپ|اپنے|اپنی|اپنا|نہیں|کبھی|ایسے|ایسا|ایسی|جنہیں|انہیں|انہوں|لوگوں|سمجھنا|ہونا|چاہیے|چاہئے|سکتا|سکتے|سکتی|کیا|کیوں|کیسے|کہاں|یہاں|وہاں|بہت|زیادہ|تھوڑا|ہمارا|ہمارے|ہماری|تمہارا|تمہارے|معلومات|وضاحت|تعریف|رہنمائیاں|نشانیاں|بیماریاں|طریقے|مقام|خبردار|سنو|دیکھو|سمجھو|چنانچہ|لہٰذا|البتہ|مگر|بلکہ|کیوں|چونکہ|حالانکہ|اگرچہ)(?=\s|$|[۔،؟!:])/g;
+  /(?:^|\s)(?:کے|کی|کا|میں|ہے|ہیں|تھا|تھے|تھی|تھیں|اور|پر|سے|کو|نے|بھی|کیونکہ|لیکن|تاکہ|ہو|ہوتا|ہوتی|ہوتے|ہوئی|ہوئے|ہوگا|ہوگی|ہوں|کر|کرتا|کرتے|کرتی|کیے|کئے|گیا|گئی|گئے|رہا|رہی|رہے|جائے|جائیں|جاتا|جاتے|جاتی|والا|والے|والی|لیے|لئے|ساتھ|بغیر|ذریعہ|ذریعے|تحت|متعلق|اندر|باہر|پہلے|فرمایا|فرماتے|وسوسے|آپ|اپنے|اپنی|اپنا|نہیں|کبھی|ایسے|ایسا|ایسی|جنہیں|انہیں|انہوں|لوگوں|سمجھنا|ہونا|چاہیے|چاہئے|سکتا|سکتے|سکتی|کیا|کیوں|کیسے|کہاں|یہاں|وہاں|بہت|زیادہ|تھوڑا|ہمارا|ہمارے|ہماری|تمہارا|تمہارے|تمہاری|تمہا|میرا|میرے|میری|تیرا|تیرے|تیری|معلومات|وضاحت|تعریف|رہنمائیاں|نشانیاں|بیماریاں|طریقے|مقام|خبردار|سنو|دیکھو|سمجھو|بتاؤ|چنانچہ|لہٰذا|البتہ|مگر|بلکہ|چونکہ|حالانکہ|اگرچہ|ارادہ|حصہ|نکالا|دبدبہ|مرتبہ|ایک|ساخت|ادائیگی|تلفظ|مشعل|ندامت|افسوس|اداسی|خوشنودی|رضامندی|دکھلاوا|دکھاوے|بندہ|بندے|کلمہ|کلمے|کلمۂ|ننانوے|رجسٹر|مقبولیت|حیثیت|عبادت|زندگی|آدمی)(?=\s|$|[۔،؟!:])/g;
 
 // Classical Arabic definite articles, prepositions, pronouns & morphological markers
 const ARABIC_DEFINITE_AND_MARKERS_REGEX =
@@ -284,10 +286,19 @@ export function normalizePresentationFormsAndUrduChars(rawText) {
   if (!rawText) return "";
   let s = String(rawText);
 
-  // Strip zero-width & directional control characters that corrupt word boundaries in TTS
+  // Prevent character concatenation when stripping ZWNJ (\u200C) or ZWSP (\u200B):
+  // If ZWNJ/ZWSP sits between a dual-joining Arabic/Urdu letter and a non-aspirate letter,
+  // replace it with a space instead of deleting it blindly and gluing two separate words/morphemes together!
+  s = s.replace(
+    /([بپتثجچحخسشصضطظعغفقکگلمنهہھےیئ][\u064B-\u065F\u0670]*)[\u200B\u200C]+(?=[\u0621-\u06BD\u06BF-\u06D3])/g,
+    "$1 "
+  );
+
+  // Strip remaining zero-width & directional control characters
   s = s.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
 
-  // Map specific Urdu presentation forms BEFORE generic NFKC so Heh Goal (ہ) vs Do-Chashmi Heh (ھ) distinction is preserved
+  // Map specific Urdu presentation forms BEFORE generic NFKC so Heh Goal (ہ U+06C1) vs Do-Chashmi Heh (ھ U+06BE),
+  // Farsi Yeh (ی U+06CC) vs Bari Ye (ے U+06D2), Keheh (ک U+06A9), Gaf (گ U+06AF), and Noon Ghunna (ں U+06BA) are strictly preserved
   s = s
     .replace(/[\uFBA6-\uFBA9]/g, "ہ") // Heh goal presentation forms
     .replace(/[\uFBAA-\uFBAD]/g, "ھ") // Do-chashmi heh presentation forms
@@ -310,6 +321,23 @@ export function normalizePresentationFormsAndUrduChars(rawText) {
     /[\uFB50-\uFDF9\uFDFC\uFDFE-\uFDFF\uFE70-\uFEFF]+/g,
     (match) => match.normalize("NFKC")
   );
+
+  // Prevent Nastaliq aspirated digraph fragmentation: Do-Chashmi Heh (ھ U+06BE) can never start a word
+  s = s.replace(
+    /([بپتٹجچدڈرڑکگلمنوی][\u064B-\u065F\u0670]*)\s+(ھ[\u0621-\u06D3\u064B-\u065F\u0670]*)/g,
+    "$1$2"
+  );
+
+  // Prevent Nastaliq character concatenation: strictly word-final letters (ے, ں, ۃ, ة) can never join to a following letter mid-word
+  s = s.replace(
+    /([ےںۃة][\u064B-\u065F\u0670]*)(?=[\u0621-\u064A\u0671-\u06D3])/g,
+    "$1 "
+  );
+
+  // Apply canonical NFC composition so decomposed Hamza/Madda sequences (ا+ٓ -> آ, ہ+ٔ -> ۂ, و+ٔ -> ؤ, ی+ٔ -> ئ) render unbroken in Nastaliq
+  try {
+    s = s.normalize("NFC");
+  } catch {}
 
   return s;
 }
@@ -759,13 +787,47 @@ export function detectIsUrduScript(text) {
   const strictUrduChars = (s.match(STRICT_URDU_ONLY_CHARS_REGEX) || []).length;
   const exclusiveUrduWords = (sUrNorm.match(EXCLUSIVE_URDU_WORDS_REGEX) || []).length;
 
-  const arabicMarkers = (s.match(ARABIC_DEFINITE_AND_MARKERS_REGEX) || []).length;
+  // Strip shared Islamic divine names & honorific formulas before counting Arabic markers/tashkeel
+  // so an Urdu clause like "رسول اللہ صلی اللہ علیہ وسلم نے فرمایا:" or "اس کلمے کی اللہ تعالیٰ کے نزدیک"
+  // is never misclassified as Arabic due to the tashkeel/words inside the honorific formula!
+  const sWithoutHonorifics = s
+    .replace(/\{[^}]*\}|«[^»]*»|﴿[^﴾]*﴾/g, " ")
+    .replace(
+      /(?:صلى|صلی|صَلَّى)\s+(?:الل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*)\s+(?:عليه|علیہ|عَلَيْهِ)\s+(?:وآله\s+)?(?:وصحبه\s+)?(?:وسلم|وَسَلَّمَ)/g,
+      " "
+    )
+    .replace(
+      /(?:عليه|علیہ|عَلَيْهِ|عليهم|عَلَيْهِمُ|عليهما|عليها)\s+(?:الصل[اوٰ]+[ةهۃ]\s+والسلام|الصَّلَاةُ\s+وَالسَّلَامُ|السلام|السَّلَامُ)/g,
+      " "
+    )
+    .replace(
+      /(?:رضي|رضی|رَضِيَ)\s+(?:الل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*)\s+(?:عنه|عنہ|عنها|عنہا|عنهما|عنہما|عنهم|عنہم|عنهن|عَنْهُ|عَنْهَا|عَنْهُمَا|عَنْهُمْ)/g,
+      " "
+    )
+    .replace(
+      /(?:رحمه|رحمہ|رَحِمَهُ|حفظه|حفظہ|حَفِظَهُ)\s+(?:الل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*)(?:\s+تعال[ىیٰ])?/g,
+      " "
+    )
+    .replace(
+      /(?:رسول|رَسُولُ|رَسُولَ|نبي|نبی)\s+(?:الل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*)/g,
+      " "
+    )
+    .replace(
+      /(?:الل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*)\s+(?:تعال[ىیٰ]|تَعَالَى|سبحانه\s+وتعال[ىیٰ]|عز\s*وجل|جل\s*جلال[هہ])/g,
+      " "
+    )
+    .replace(
+      /ل[\u064B-\u065F\u0670]*ا\s+[إا][\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*\s+[إا][\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*ا\s+الل[\u064B-\u065F\u0670]*[هہ][\u064B-\u065F\u0670]*/g,
+      " "
+    );
+
+  const arabicMarkers = (sWithoutHonorifics.match(ARABIC_DEFINITE_AND_MARKERS_REGEX) || []).length;
   const arabicAlMatches = (
-    s.match(/(?:^|\s)(?:ال|وال|بال|كال|فال|لل)[\u0621-\u064A\u0671-\u06D3]{2,}/g) || []
+    sWithoutHonorifics.match(/(?:^|\s)(?:ال|وال|بال|كال|فال|لل)[\u0621-\u064A\u0671-\u06D3]{2,}/g) || []
   ).length;
   // Do NOT count \u0649 (ى) as a strict Arabic character because Jameel Noori Nastaleeq maps final ی to ى
-  const strictArabicChars = (s.match(/[ةإأؤئ]/g) || []).length;
-  const tashkeelCount = (s.match(/[\u064B-\u0652\u0670]/g) || []).length;
+  const strictArabicChars = (sWithoutHonorifics.match(/[ةإأؤئ]/g) || []).length;
+  const tashkeelCount = (sWithoutHonorifics.match(/[\u064B-\u0652\u0670]/g) || []).length;
 
   const urduScore = strictUrduChars * 2.5 + exclusiveUrduWords * 3.5;
   const arabicScore =
@@ -778,6 +840,12 @@ export function detectIsUrduScript(text) {
     return false;
   }
 
+  // If the sentence (outside shared Islamic honorifics) contains 1+ exclusive Urdu word or strict Urdu char
+  // and no genuine Arabic clause markers, it is 100% Urdu!
+  if ((exclusiveUrduWords >= 1 || strictUrduChars >= 1) && arabicMarkers === 0 && arabicAlMatches <= 1 && tashkeelCount < 3) {
+    return true;
+  }
+
   // If the sentence contains 2 or more 100%-exclusive Urdu grammatical words (e.g. "اور", "کا", "کے", "کی", "ہے", "میں")
   // and does not have heavy Arabic vocalization (tashkeel) or multiple Arabic "ال..." words, it is an Urdu sentence
   // that merely embeds an Islamic phrase like "رضي الله عنهم" or "رحمه الله".
@@ -786,10 +854,10 @@ export function detectIsUrduScript(text) {
   }
 
   // Short Urdu headings or phrases with at least 1 exclusive Urdu word (e.g., "مطبع كى معلومات", "حدىث «...» اور اس كامقام")
-  const sWithoutQuotes = sUrNorm.replace(/«[^»]*»|﴿[^﴾]*﴾/g, " ").trim();
+  const sWithoutQuotes = sUrNorm.replace(/«[^»]*»|﴿[^﴾]*﴾|\{[^}]*\}/g, " ").trim();
   const outerUrduWords = (sWithoutQuotes.match(EXCLUSIVE_URDU_WORDS_REGEX) || []).length;
   const wordCount = sWithoutQuotes.split(/\s+/).filter(Boolean).length;
-  if ((exclusiveUrduWords >= 1 || outerUrduWords >= 1) && (strictUrduChars >= 1 || (wordCount <= 8 && arabicAlMatches <= 1)) && tashkeelCount < 4) {
+  if ((exclusiveUrduWords >= 1 || outerUrduWords >= 1) && (strictUrduChars >= 1 || (wordCount <= 10 && arabicAlMatches <= 1)) && tashkeelCount < 4) {
     return true;
   }
 
@@ -1106,7 +1174,7 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
             : "arabic_quote",
         });
       } else {
-        parts.push({ text: token, forcedType: null });
+        parts.push({ text: token.replace(/^[«"“]+|[»"”]+$/g, "").trim(), forcedType: null });
       }
     }
     lastIdx = match.index + match[0].length;
@@ -1120,6 +1188,20 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       .trim();
     if (tail && hasSpeakableLetters(tail)) {
       parts.push({ text: tail, forcedType: null });
+    }
+  }
+
+  // Pre-merge 1-2 word Urdu orphan fragments (like "اس" or "تو" right after a Quranic verse ﴾ on Page 63)
+  // into the immediately following Urdu part so "اس" is never classified as an isolated Arabic 1-word sentence!
+  for (let pi = 0; pi < parts.length - 1; pi++) {
+    const curP = parts[pi];
+    const nextP = parts[pi + 1];
+    if (!curP.forcedType && !nextP.forcedType) {
+      const curWords = curP.text.trim().split(/\s+/).filter(Boolean);
+      if (curWords.length <= 2 && !/[۔.؟!]$/.test(curP.text.trim())) {
+        nextP.text = `${curP.text.trim()} ${nextP.text.trim()}`;
+        curP.text = "";
+      }
     }
   }
 
@@ -1143,6 +1225,11 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
         Boolean(block?.crossPageQuranText) &&
         (!(part.text.includes("﴿") && part.text.includes("﴾")) && partBareLettersLen < 26);
       sentences.push({
+        originalExtractedText:
+          block?.originalExtractedText && block.originalExtractedText !== block?.originalText
+            ? part.text
+            : part.text,
+        ocrCorrectedText: part.text,
         originalText: part.text,
         cleanedPronunciationText: normalizeUrduTextForPronunciation(part.text, "ar"),
         segmentType: "quran",
@@ -1255,7 +1342,15 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
  * Detects transitions between Urdu and Arabic within the same sentence/clause
  * (e.g., Urdu commentary + unquoted Arabic Hadith/quote/dua, or Arabic Hadith + trailing Takhrij/Urdu explanation)
  * and splits them into ordered, single-language sub-segments.
+ *
+ * CRITICAL RULE:
+ * Never split inline divine names ("اللہ تعالیٰ"), prophetic/companion/scholar honorifics
+ * ("رسول اللہ صلی اللہ علیہ وسلم", "عليه الصلاة والسلام", "رضي الله عنه", "رحمه الله"),
+ * or scholar names ("عبد اللہ بن ابی جمرہ رحمہ اللہ") out of an Urdu sentence!
  */
+const SHARED_HONORIFIC_OR_DIVINE_TOKEN_REGEX =
+  /^(?:الله|اللّٰه|اللہ|لله|للہ|تعالى|تعالي|تعالی|تعالیٰ|سبحانه|وتعالى|وتعالیٰ|تبارك|عز|وجل|جل|جلاله|رسول|نبي|نبی|النبي|النبی|صلى|صلی|عليه|علیہ|عليها|عليهما|عليهم|وعلى|آله|وصحبه|وسلم|الصلاة|والسلام|السلام|رضي|رضی|عنه|عنہ|عنها|عنہا|عنهما|عنہما|عنهم|عنہم|عنهن|رحمه|رحمہ|رحمها|رحمهم|حفظه|حفظہ|بن|ابن|أبي|ابو|أبو|عبد|امام|إمام|شيخ|شیخ|علامہ|علامة|حافظ)$/;
+
 function splitMixedLanguageSubSegments(chunkText, block = null) {
   const cleaned = String(chunkText || "").trim();
   if (!cleaned) return [];
@@ -1277,14 +1372,14 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
     ];
   }
 
-  // 2. Token-level scan for intra-sentence language switches (Urdu <-> Arabic runs of >= 3 words)
+  // 2. Token-level scan for intra-sentence language switches (Urdu <-> Arabic runs of >= 4 non-honorific words)
   const words = cleaned.split(/\s+/).filter(Boolean);
-  if (words.length < 5) {
+  if (words.length < 6) {
     return [{ text: cleaned, forcedType: null }];
   }
 
   const classifyTokenLang = (w) => {
-    const bare = w.replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]—–\-]/g, "");
+    const bare = w.replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]\{\}—–\-]/g, "");
     if (!bare) return "neutral";
     const urNorm = bare
       .replace(/\u0643/g, "\u06A9")
@@ -1292,16 +1387,25 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
       .replace(/\u0647/g, "\u06C1");
     if (
       new RegExp(STRICT_URDU_ONLY_CHARS_REGEX.source).test(bare) ||
-      new RegExp(EXCLUSIVE_URDU_WORDS_REGEX.source).test(urNorm) ||
+      new RegExp(EXCLUSIVE_URDU_WORDS_REGEX.source).test(` ${urNorm} `) ||
       /(?:وں|یں|ائ|ئے|ئی)$/.test(urNorm)
     ) {
       return "ur";
     }
-    const bareNoTash = bare.replace(/[\u064B-\u065F\u0670]/g, "");
+    const bareNoTash = bare
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .replace(/ک/g, "ك")
+      .replace(/ی/g, "ي")
+      .replace(/ہ/g, "ه");
+    // Shared Islamic divine names, honorifics & biographical title words are ALWAYS "neutral" inside a sentence
+    // so they inherit the surrounding Urdu or Arabic sentence language without causing mid-sentence voice switching!
+    if (SHARED_HONORIFIC_OR_DIVINE_TOKEN_REGEX.test(bareNoTash) || bare === "ﷺ" || bare === "ﷻ") {
+      return "neutral";
+    }
     const hasDenseTashkeel = (bare.match(/[\u064B-\u0652\u0670]/g) || []).length >= 2;
     if (
       hasDenseTashkeel ||
-      /^(?:ال[\u0621-\u064A]{2,}|وال[\u0621-\u064A]{2,}|بال[\u0621-\u064A]{2,}|فال[\u0621-\u064A]{2,}|لل[\u0621-\u064A]{2,}|قال|فقال|يقول|عن|حدثنا|أخبرنا|رواه|أخرجه|اللهم|إنما|الذي|التي|الذين|وهو|وهي|وهم|هذا|هذه|ذلك|تلك|ليس|كان|كانت|يكون|رسول|النبي|صلى|وسلم|رضي|عنه|عنها|عنهما|عنهم)$/.test(
+      /^(?:ال[\u0621-\u064A]{2,}|وال[\u0621-\u064A]{2,}|بال[\u0621-\u064A]{2,}|فال[\u0621-\u064A]{2,}|لل[\u0621-\u064A]{2,}|قال|فقال|يقول|حدثنا|أخبرنا|رواه|أخرجه|اللهم|إنما|الذي|التي|الذين|وهو|وهي|وهم|هذا|هذه|ذلك|تلك|ليس|كان|كانت|يكون)$/.test(
         bareNoTash
       )
     ) {
@@ -1322,7 +1426,6 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
   let currentRunLang = resolvedLangs.find((l) => l !== "neutral") || "ur";
   for (let i = 0; i < resolvedLangs.length; i++) {
     if (resolvedLangs[i] === "neutral") {
-      // Look ahead within 2 words to see if an Arabic phrase starts right here (e.g. preposition before Arabic noun)
       const nextExplicit = resolvedLangs.slice(i + 1, i + 4).find((l) => l !== "neutral");
       if (
         nextExplicit === "ar" &&
@@ -1338,7 +1441,7 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
     }
   }
 
-  // Group into runs and only split if an embedded run has >= 3 words (to prevent splitting single borrowed Arabic loanwords inside Urdu like "قرآنِ کریم" or "رسول اللہ ﷺ")
+  // Group into runs
   const rawRuns = [];
   for (let i = 0; i < words.length; i++) {
     const lang = resolvedLangs[i];
@@ -1354,16 +1457,24 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
     const run = rawRuns[i];
     const runText = run.words.join(" ");
     const runNoTash = runText.replace(/[\u064B-\u065F\u0670]/g, "");
-    const hasDenseTashkeelRun = (runText.match(/[\u064B-\u0652\u0670]/g) || []).length >= 4;
+    // Count how many words in this Arabic run are actual non-honorific Arabic clause words
+    const nonHonorificWordCount = run.words.filter((w) => {
+      const b = w
+        .replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]\{\}—–\-\u064B-\u065F\u0670]/g, "")
+        .replace(/ک/g, "ك")
+        .replace(/ی/g, "ي")
+        .replace(/ہ/g, "ه");
+      return b.length > 1 && !SHARED_HONORIFIC_OR_DIVINE_TOKEN_REGEX.test(b);
+    }).length;
+
     const isGenuineArabicClause =
-      hasDenseTashkeelRun ||
-      /^(?:قال|فقال|يقول|حدثنا|أخبرنا|سمعت|رواه|أخرجه|متفق\s+عليه|إنما|اللهم|أعوذ|سبحان|الحمد\s+لله)/.test(
-        runNoTash.replace(/^[٭•\-\s]+/, "")
-      ) ||
-      (run.words.length >= 6 &&
-        !/(?:رحمه\s+الله|حفظه\s+الله|رضي\s+الله|صلى\s+الله\s+عليه\s+وسلم|تعالى|تعالي)/.test(
-          runNoTash
-        ));
+      nonHonorificWordCount >= 4 &&
+      (!detectIsUrduScript(runText) &&
+        ((runText.match(/[\u064B-\u0652\u0670]/g) || []).length >= 5 ||
+          /^(?:قال|فقال|يقول|حدثنا|أخبرنا|سمعت|رواه|أخرجه|متفق\s+عليه|إنما|اللهم|أعوذ|سبحان|الحمد\s+لله)/.test(
+            runNoTash.replace(/^[٭•\-\s]+/, "")
+          ) ||
+          nonHonorificWordCount >= 6));
 
     const isShortBorrowedArabicInUrdu =
       run.lang === "ar" && !isGenuineArabicClause;
@@ -1438,8 +1549,19 @@ function buildSentenceObject(text, block, blockIndex, forcedSegmentType = null) 
   const cleaned = normalizeUrduTextForPronunciation(text, resolvedLanguage);
   const words = cleaned.split(/\s+/).filter(Boolean);
 
+  const canonicalCorrected = canonicalizeTextForLanguage(text, resolvedLanguage);
+  // Preserve block-level raw PDF layer separation when available
+  const rawBlockStr = String(block?.originalExtractedText || "").trim();
+  const corrBlockStr = String(block?.ocrCorrectedText || block?.originalText || "").trim();
+  const sentenceRawExtracted =
+    rawBlockStr && rawBlockStr !== corrBlockStr && corrBlockStr === String(text || "").trim()
+      ? rawBlockStr
+      : String(text || "").trim();
+
   return {
-    originalText: canonicalizeTextForLanguage(text, resolvedLanguage),
+    originalExtractedText: sentenceRawExtracted,
+    ocrCorrectedText: canonicalCorrected,
+    originalText: canonicalCorrected,
     cleanedPronunciationText: cleaned,
     language: resolvedLanguage,
     segmentType: resolvedSegmentType,
@@ -1481,20 +1603,36 @@ function decodeIslamicHonorificPua(str) {
   if (!str) return "";
   return String(str)
     .replace(/\uF023/g, "")
-    .replace(/\uF044/g, " عز وجل ")
-    .replace(/\uF045/g, " جل جلاله ")
-    .replace(/\uF046/g, " تبارك وتعالى ")
-    .replace(/[\uF048\u1916]/g, " ﷺ ")
-    .replace(/\uF056/g, " رحمه الله ")
+    .replace(/[\uF041\uF042\uFDFE]/g, " سبحانه وتعالى ")
+    .replace(/[\uF043\uF044\uFDFF]/g, " عز وجل ")
+    .replace(/[\uF045\uFDFB]/g, " جل جلاله ")
+    .replace(/[\uF046\uFD4E]/g, " تبارك وتعالى ")
+    .replace(/[\uF047\uF048\u1916\uFDFA]/g, " ﷺ ")
+    .replace(/\uFD46/g, " صلى الله عليه وآله وسلم ")
+    .replace(/\uFD4C/g, " صلى الله عليه وآله وصحبه وسلم ")
+    .replace(/\uFDFD/g, " بسم الله الرحمن الرحيم ")
     .replace(/\uF049/g, " رضي الله عنه ")
-    .replace(/\uF04A/g, " رضي الله عنها ")
-    .replace(/\uF04B/g, " رضي الله عنهما ")
-    .replace(/\uF04C/g, " رضي الله عنهم ")
-    .replace(/[\uF04D\uF04F]/g, " رحمه الله ")
-    .replace(/\uF04E/g, " رضي الله عنهن ")
-    .replace(/\uF052/g, " عليهما السلام ")
-    .replace(/\uF053/g, " عليه السلام ")
-    .replace(/[\uF055\uF058]/g, " رحمهم الله ")
+    .replace(/[\uF04A\uFD42]/g, " رضي الله عنها ")
+    .replace(/[\uF04B\uF04C\uFD44]/g, " رضي الله عنهما ")
+    .replace(/[\uF04D\uFD43]/g, " رضي الله عنهم ")
+    .replace(/[\uF04E\uFD45]/g, " رضي الله عنهن ")
+    .replace(/[\uF04F\uFD4A]/g, " عليه الصلاة والسلام ")
+    .replace(/\uF050/g, " عليهم الصلاة والسلام ")
+    .replace(/\uF051/g, " عليهما الصلاة والسلام ")
+    .replace(/[\uF052\uFD49]/g, " عليهما السلام ")
+    .replace(/[\uF053\uFD47]/g, " عليه السلام ")
+    .replace(/[\uF054\uFD48]/g, " عليهم السلام ")
+    .replace(/[\uF055\uFD4D]/g, " عليها السلام ")
+    .replace(/\uF056/g, " رحمه الله ")
+    .replace(/\uF057/g, " رحمها الله ")
+    .replace(/[\uF058\uFD4F]/g, " رحمهم الله ")
+    .replace(/\uF059/g, " رحمهما الله ")
+    // In Traditional Arabic raw CMap fallback, U+FD40 after Alif ("ا﵀ق", "ا﵀ب", "ا﵀مدي") is GID 388 ("لمح") -> "المح"
+    .replace(/ا\uFD40/g, "المح")
+    .replace(/\uFD40/g, " رحمه الله ")
+    // In Traditional Arabic raw CMap fallback, U+FD41 after Ba ("ب﵁", "ِب﵁") is GID 389 ("لله") -> "بالله" / "لله"
+    .replace(/(ب[\u064B-\u065F\u0670]*)\uFD41/g, "$1الله")
+    .replace(/\uFD41/g, " لله ")
     .replace(/[\u0003\u0128]/g, " ")
     .replace(/[\x00-\x02\x04-\x08\x0B\x0C\x0E-\x1F\u0134\u01B0\u01D6\u02EC\u03EB]/g, "");
 }
@@ -1746,6 +1884,43 @@ function mulPdfMat(m1, m2) {
   ];
 }
 
+// Exact set of Traditional Arabic initial & medial GIDs that connect leftwards to the next letter inside the same word.
+// IMPORTANT: GIDs 312..348 and 366 ("له") are WORD-FINAL ligatures, and GIDs 414, 418, 420, 424, 426, 430, 434, 438,
+// 442, 446, 448, 450, 452, 454, 458, 461, 462, 466, 469, 470, 474, 477, 478, 482, 486, 490, 493, 494, 498, 501, 502,
+// 506, 509, 510, 514, 516, 518 are ISOLATED or WORD-FINAL single-letter glyphs (U+FE80..U+FEF4 - 64748)!
+// Treating word-final glyphs as initial/medial would delete inter-word spaces after words ending in ن, م, ل, ي, ه, ت, ب, س, ع, ف, ق, ك!
+const TRAD_ARABIC_INITIAL_MEDIAL_GIDS = new Set([
+  // Initial/medial 2-letter ligatures (349..383 except 366 which is word-final "له")
+  349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365,
+  367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382, 383,
+  // Initial/medial 3-letter ligatures ("لمح", "لمخ", "لمج")
+  386, 387, 388,
+  // Single-letter Initial & Medial Arabic Presentation Forms-B GIDs (U+FE8B..U+FEF4 - 64748)
+  415, 416, // ئ initial/medial
+  421, 422, // ب initial/medial
+  427, 428, // ت initial/medial
+  431, 432, // ث initial/medial
+  435, 436, // ج initial/medial
+  439, 440, // ح initial/medial
+  443, 444, // خ initial/medial
+  455, 456, // س initial/medial
+  459, 460, // ش initial/medial
+  463, 464, // ص initial/medial
+  467, 468, // ض initial/medial
+  471, 472, // ط initial/medial
+  475, 476, // ظ initial/medial
+  479, 480, // ع initial/medial
+  483, 484, // غ initial/medial
+  487, 488, // ف initial/medial
+  491, 492, // ق initial/medial
+  495, 496, // ك initial/medial
+  499, 500, // ل initial/medial
+  503, 504, // م initial/medial
+  507, 508, // ن initial/medial
+  511, 512, // ه initial/medial
+  519, 520, // ي initial/medial
+]);
+
 function reconstructSpatialRtlFontItems(spatialGlyphs) {
   if (!spatialGlyphs || spatialGlyphs.length === 0) return [];
 
@@ -1782,24 +1957,40 @@ function reconstructSpatialRtlFontItems(spatialGlyphs) {
           const maxX = Math.max(prevB.x + prevB.w, gl.x + gl.w);
           prevB.x = minX;
           prevB.w = maxX - minX;
+          // Mark that this Arabic base glyph was elongated with a Tatweel/Kashida (c === 186)
+          // so any mid-word justification space (c === 3) immediately after it is absorbed!
+          prevB._hadTatweelAfter = true;
         }
         continue;
       }
-      if (gl.c === 3 && gl.fontKind === "trad_arabic") {
-        // Mark c===3 in Traditional Arabic so we can strip phantom spaces directly before a word-final ة suffix (e.g. "الصلا ة", "الدعو ة", "أُمَّ ة")
+      if (gl.c === 3 && (gl.fontKind === "trad_arabic" || gl.fontKind === "saleem_quran")) {
         const prevB = bases.length > 0 ? bases[bases.length - 1] : null;
         if (prevB && /[\u0621-\u064A\u064B-\u065F\u0670]$/.test(prevB.trueU)) {
           gl._beforeTaMarbutaCandidate = true;
+          // Only absorb a space glyph (c === 3) if prevB was followed by a Tatweel (_hadTatweelAfter)
+          // OR if prevB is an actual contextual INITIAL or MEDIAL glyph in TRAD_ARABIC_INITIAL_MEDIAL_GIDS!
+          const prevLastChar = prevB.trueU.replace(/[\u064B-\u065F\u0670]/g, "").slice(-1);
+          const isPrevDualJoining = DUAL_JOINING_LETTERS_REGEX.test(prevLastChar);
+          const isPrevInitialOrMedialGlyph =
+            gl.fontKind === "trad_arabic" &&
+            TRAD_ARABIC_INITIAL_MEDIAL_GIDS.has(prevB.c);
+          if (isPrevDualJoining && (prevB._hadTatweelAfter || isPrevInitialOrMedialGlyph)) {
+            gl._midWordJustificationSpace = true;
+          }
         }
       }
       bases.push({ ...gl });
     }
-    // Filter out phantom space glyphs directly before word-final "ة" (like "الصلا ة", "الدعو ة", "أُمَّ ة", "سُمْعَ ةً", "بِشَفَاعَ ةِ")
+    // Filter out phantom space glyphs directly before word-final "ة" OR mid-word justification spaces after Tatweel / initial-medial glyphs
     for (let bi = bases.length - 2; bi >= 1; bi--) {
-      if (
+      const nextU = bases[bi + 1]?.trueU || "";
+      const isBeforeTaMarbuta =
         bases[bi]._beforeTaMarbutaCandidate &&
-        /^ة(?:[\u064B-\u065F\u0670]*)$/.test(bases[bi + 1]?.trueU || "")
-      ) {
+        /^ة(?:[\u064B-\u065F\u0670]*)$/.test(nextU);
+      const isMidWordJustify =
+        bases[bi]._midWordJustificationSpace &&
+        /^[\u0621-\u064A\u0671-\u06D3]/.test(nextU);
+      if (isBeforeTaMarbuta || isMidWordJustify) {
         const prevB = bases[bi - 1];
         const minX = Math.min(prevB.x, bases[bi].x);
         const maxX = Math.max(prevB.x + prevB.w, bases[bi].x + bases[bi].w);
@@ -1857,7 +2048,30 @@ function reconstructSpatialRtlFontItems(spatialGlyphs) {
         const chars = [...piece];
         const perChar = chars.map(() => []);
         const bw = Math.max(1, b.w);
-        if (chars.length === 2 && mks.length === 2) {
+        if (piece === "الله" || piece === "لله") {
+          // On Lafz Al-Jalalah ligature ("الله" or "لله"), Shadda (\u0651) and Dagger Alif (\u0670)
+          // ALWAYS belong on the second Lam (index 2 in "الله", index 1 in "لله"), and the final
+          // grammatical case vowel (\u064E/\u064F/\u0650) belongs on the final Heh (last index)!
+          const secondLamIdx = piece === "الله" ? 2 : 1;
+          const hehIdx = chars.length - 1;
+          for (const mk of mks) {
+            if (mk.u.includes("\u0651") || mk.u.includes("\u0670")) {
+              perChar[secondLamIdx].push(mk.u);
+            } else if (mk.u === "\u0650" && piece === "لله" && perChar[0].length === 0) {
+              perChar[0].push(mk.u);
+            } else {
+              // All case vowels (\u064E, \u064F, \u0650) on "الله" and remaining vowels on "لله" go to the final Heh
+              perChar[hehIdx].push(mk.u);
+            }
+          }
+          // Ensure the second Lam in "الله"/"لله" has Fatha/Dagger-Alif after its Shadda if a vowel wasn't already attached to it
+          if (
+            perChar[secondLamIdx].some((m) => m.includes("\u0651")) &&
+            !perChar[secondLamIdx].some((m) => /[\u064E\u0670]/.test(m))
+          ) {
+            perChar[secondLamIdx].push("\u064E");
+          }
+        } else if (chars.length === 2 && mks.length === 2) {
           // On a 2-letter Arabic ligature (e.g. "له", "لح", "بم"), rightmost mark belongs to char[0] and leftmost mark to char[1]
           const sortedMks = [...mks].sort((a, b2) => b2.mx - a.mx);
           perChar[0].push(sortedMks[0].u);
@@ -1899,11 +2113,19 @@ function reconstructSpatialRtlFontItems(spatialGlyphs) {
       const gapFromPrev = prevBase ? prevBase.x - (b.x + b.w) : 0;
       const prevStripLen = prevBase ? prevBase.trueU.replace(/[\u064B-\u065F\u0670]/g, "").length : 0;
       const isSinglePrefixParticle = prevStripLen === 1 && /^[بلكوس]$/.test(prevBase?.trueU?.[0] || "");
+      const prevIsConnectingGlyph =
+        prevBase &&
+        !prevWasSpace &&
+        (prevBase._hadTatweelAfter ||
+          (prevBase.fontKind === "trad_arabic" &&
+            TRAD_ARABIC_INITIAL_MEDIAL_GIDS.has(prevBase.c)));
 
       if (
         !curWord ||
         prevWasSpace ||
-        (gapFromPrev > wordGapThreshold && !(isSinglePrefixParticle && gapFromPrev < avgFs * 0.25))
+        (gapFromPrev > wordGapThreshold &&
+          !(isSinglePrefixParticle && gapFromPrev < avgFs * 0.25) &&
+          !(prevIsConnectingGlyph && gapFromPrev < avgFs * 0.65))
       ) {
         flushWord();
         curWord = {
@@ -1950,6 +2172,7 @@ function reconstructSpatialRtlFontItems(spatialGlyphs) {
 
       outItems.push({
         str: finalStr,
+        rawPdfStr: tok.rawParts ? tok.rawParts.join("") : finalStr,
         transform: [tok.fs, 0, 0, tok.fs, tok.minX, tok.y],
         width: Math.max(4, tok.maxX - tok.minX),
         height: tok.fs,
@@ -2527,10 +2750,14 @@ export function recoverTrueGlyphTextItems(items, opList, commonObjs = null) {
       }
       const decodedJoinedRaw = matchedSlice.map((g) => g.trueU).join("");
       const isPureDigitsOrNumPunct = /^[0-9٠-٩۰-۹.,:/\-–—]+$/.test(decodedJoinedRaw);
-      const ordered =
-        isReversed && !isPureDigitsOrNumPunct
-          ? [...matchedSlice].reverse()
-          : matchedSlice;
+      const hasAlviGlyph = matchedSlice.some((g) => g.fontKind === "alvi");
+      // For Alvi Nastaleeq Identity fallback items (where pdf.js kept raw visual LTR charCodes in str so isReversed was false),
+      // reverse the visual LTR glyph order to logical RTL!
+      const shouldReverseSlice =
+        !isPureDigitsOrNumPunct && (isReversed || hasAlviGlyph);
+      const ordered = shouldReverseSlice
+        ? [...matchedSlice].reverse()
+        : matchedSlice;
       const decodedStr = decodeIslamicHonorificPua(
         ordered.map((g) => g.trueU).join("")
       )
@@ -2539,10 +2766,22 @@ export function recoverTrueGlyphTextItems(items, opList, commonObjs = null) {
         .replace(/إ/g, "إ")
         .replace(/ملسو\s*هيلع\s*هللا\s*ىلص/g, "صلى الله عليه وسلم")
         .replace(/ملسو\s*هيلع\s*للها\s*لصى/g, "صلى الله عليه وسلم");
-      decodedItems.push({ ...item, str: decodedStr });
+      // Clamp bogus item.width on Alvi Nastaleeq fallback items (where pdf.js used default width=1000 per glyph,
+      // inflating a 35pt item to 140pt and causing buildBlocksFromNativeItems's right-edge sort to jump across adjacent items!)
+      const itemFs = Math.abs(item.transform?.[0] || item.height || 14);
+      const clampedWidth = hasAlviGlyph
+        ? Math.min(item.width || 20, Math.max(8, decodedStr.length * itemFs * 0.32))
+        : item.width;
+      decodedItems.push({
+        ...item,
+        width: clampedWidth,
+        rawPdfStr: str,
+        str: decodedStr,
+      });
     } else {
       decodedItems.push({
         ...item,
+        rawPdfStr: str,
         str: decodeIslamicHonorificPua(str)
           .replace(/ملسو\s*هيلع\s*هللا\s*ىلص/g, "صلى الله عليه وسلم")
           .replace(/ملسو\s*هيلع\s*للها\s*لصى/g, "صلى الله عليه وسلم"),
@@ -2564,8 +2803,31 @@ export function polishDecodedNastaliqLine(rawLine) {
   // Convert QCF_BSML "چ" brackets around King Fahd Mushaf QCF_P* glyphs (e.g. P24 "چۓۓ ﮲...﮿ چ [غافر: ٦٥]") into ﴿...﴾
   s = s.replace(/چ(\s*[ۓڎڈژ\uFB50-\uFDCF\s]{2,}?)چ/g, "﴿$1﴾");
   s = s.replace(/چ(?=\s*[ۓ\uFB50-\uFDCF]{2,})/g, "﴿").replace(/(?<=[ۓ\uFB50-\uFDCF]\s*)چ/g, "﴾");
-  // Normalize visually reversed guillemets » ... « into canonical « ... » (fixes P4, P205 Hadiths)
-  s = s.replace(/»\s*([^«»\n]{3,}?)\s*«/g, "«$1»");
+  // Comprehensive Bidi-mirrored bracket & symbol normalization:
+  // Fix reversed guillemets »...« -> «...», reversed parentheses )...( -> (...),
+  // reversed square brackets ]...[ -> [...], reversed curly braces }...{ -> {...},
+  // reversed Quranic brackets ﴾...﴿ -> ﴿...﴾, and double-open/close brackets like (١( or )٢) or ﴿...﴿
+  s = s
+    .replace(/»\s*([^«»\n]{1,220}?)\s*«/g, "«$1»")
+    .replace(/«\s*([^«»\n]{3,220}?)\s*«/g, "«$1»")
+    .replace(/»\s*([^«»\n]{3,220}?)\s*»/g, "«$1»")
+    .replace(/﴾\s*([^﴿﴾\n]{1,260}?)\s*﴿/g, "﴿$1﴾")
+    .replace(/﴿\s*([^﴿﴾\n]{3,260}?)\s*﴿/g, "﴿$1﴾")
+    .replace(/﴾\s*([^﴿﴾\n]{3,260}?)\s*﴾/g, "﴿$1﴾")
+    .replace(/[\(\)]\s*([\u064B-\u065F\u0670\u06D6-\u06ED\s]*[\d٠-٩۰-۹]{1,3}[\u064B-\u065F\u0670\u06D6-\u06ED\s]*)\s*[\(\)]/g, "($1)")
+    .replace(/[\[\]]\s*([\u064B-\u065F\u0670\u06D6-\u06ED\s]*[\d٠-٩۰-۹]{1,3}[\u064B-\u065F\u0670\u06D6-\u06ED\s]*)\s*[\[\]]/g, "[$1]")
+    .replace(/\)\s*([^\(\)\n]{1,160}?)\s*\(/g, "($1)")
+    .replace(/\]\s*([^\[\]\n]{1,160}?)\s*\[/g, "[$1]")
+    .replace(/\}\s*([^{}\n]{1,160}?)\s*\{/g, "{$1}")
+    .replace(/\(\s+/g, "(")
+    .replace(/\s+\)/g, ")")
+    .replace(/\[\s+/g, "[")
+    .replace(/\s+\]/g, "]")
+    .replace(/\{\s+/g, "{")
+    .replace(/\s+\}/g, "}")
+    // Ensure a clean word space outside parentheses/brackets when glued to an adjacent Arabic/Urdu word
+    .replace(/([\u0621-\u065F\u0670-\u06D3])([\(\[\{«﴿])/g, "$1 $2")
+    .replace(/([\)\]\}»﴾])([\u0621-\u065F\u0670-\u06D3])/g, "$1 $2");
   // Replace King Fahd Mushaf Page 458 (QCF_P458) cover calligraphy verse with authentic Unicode text (Surah Az-Zumar 39:2)
   // while keeping non-458 QCF Mushaf verses followed by [سورة: آية] identifiable via their citation!
   s = s.replace(
@@ -2574,18 +2836,30 @@ export function polishDecodedNastaliqLine(rawLine) {
   );
   // Strip table-of-contents dot leaders (2+ consecutive periods/dots)
   s = s.replace(/\.{2,}|…+/g, " ");
-  // Rejoin Noon Ghunna (ں), Bari Ye (ے), or Ta-Marbuta (ة/ۃ) when separated by a space from its stem (including before parentheses or brackets)
+  // Rejoin Noon Ghunna (ں), Bari Ye (ے), Heh Goal with Hamza (ۂ), or Ta-Marbuta (ة/ۃ) when separated by a space from its stem,
+  // and rejoin Do-Chashmi Heh (ھ) when separated from its preceding aspirate consonant, while splitting any mid-token strictly word-final letters
   s = s
-    .replace(/([\u0621-\u06D3][\u064B-\u065F\u0670]*)\s+([ںےةۃ][\u064B-\u065F\u0670]*)(?=\s|$|[۔.،؛؟!:\(\)\[\]«»"'])/g, "$1$2")
+    .replace(/([بپتٹجچدڈرڑکگلمنوی][\u064B-\u065F\u0670]*)\s+(ھ[\u0621-\u06D3\u064B-\u065F\u0670]*)/g, "$1$2")
+    .replace(/([\u0621-\u06D3][\u064B-\u065F\u0670]*)\s+([ںےۂةۃ][\u064B-\u065F\u0670]*)(?=\s|$|[۔.،؛؟!:\(\)\[\]«»"'])/g, "$1$2")
+    .replace(/([ےںۃة][\u064B-\u065F\u0670]*)(?=[\u0621-\u064A\u0671-\u06D3])/g, "$1 ")
     .replace(/(^|\s)ےہ(?=\s|$|[۔.،؛؟!:])/g, "$1ہے")
     .replace(/لادینیت\s+کو\s*سا[كک]ی\s*ئٹ/g, "لادینیت کی ویب سائٹ")
     .replace(/سا[كک]ی\s*ئٹ/g, "سائٹ");
   // Rejoin isolated initial Alif before known stems where Nastaliq kerning left a small gap
   s = s
-    .replace(/(^|\s)ا\s+(خلاص|سلام|عتبار|حساس|نسان|یمان|مت|عمال|حادیث|حادىث|سلاف|طاعت|ختیار|ہمیت|مید|سلوب|لفاظ|مور|حکام|نبیاء|نبىاء)(?=\s|$|[۔.،؛؟!:])/g, "$1ا$2")
+    .replace(/(^|\s)ا\s+(خلاص|سلام|عتبار|حساس|نسان|یمان|مت|عمال|حادیث|حادىث|سلاف|طاعت|ختیار|ہمیت|مید|سلوب|لفاظ|مور|حکام|نبیاء|نبىاء|يك|یک)(?=\s|$|[۔.،؛؟!:])/g, "$1ا$2")
     .replace(/ا(اللہ|الله)/g, "$1")
     .replace(/(^|\s)پیش\s+اب(?=\s|$|[۔.،؛؟!:])/g, "$1پیشاب")
-    .replace(/اس\s+پوری\s*(?:تا|ات)\s*ب?\s*کا\s*نتیجہ/g, "اس پوری کتاب کا نتیجہ")
+    .replace(/اس\s+پوری\s*(?:تا|ات|اب)\s*(?:ب|ککا|کا)?\s*نتیجہ/g, "اس پوری کتاب کا نتیجہ")
+    .replace(/آمين\s*يا\s*رب/g, "آمين يا رب")
+    .replace(/طریق\s*الخلاص/g, "طريق الخلاص")
+    .replace(/مؤلف\s*عبد/g, "مؤلف عبد")
+    .replace(/بن\s*حسن\s*وہبی/g, "بن حسن وہبی")
+    .replace(/تمها\s+را/g, "تمہارا")
+    .replace(/تمہا\s+را/g, "تمہارا")
+    .replace(/شيخ\s*الإسلام|شیخ\s*الإسلام/g, "شيخ الإسلام")
+    .replace(/ابن\s*تیمیہ|ابن\s*تيمية/g, "ابن تيمية")
+    .replace(/علامہ\s*ابن\s*القیم/g, "علامہ ابن القیم")
     .replace(/بالنلا\s*ت/g, "بالنيات")
     .replace(/ِ\s*ْنَ\s*َع\s*ْنِ\s*عُمَر/g, "عَنْ عُمَرَ")
     .replace(/فَمْنَ/g, "فَمَنْ")
@@ -2708,10 +2982,43 @@ export function polishDecodedNastaliqLine(rawLine) {
     .replace(/(^|\s)مسکی\s+ن(?=\s|$|[۔.،؛؟!:])/g, "$1مسکین")
     .replace(/(^|\s)[كک]امقصد(?=\s|$|[۔.،؛؟!:])/g, "$1کا مقصد")
     .replace(/ل[یى]ٰ\s*ن[كک]ہ\s+اللہ\s+تعا\s+فرماتا/g, "کیونکہ اللہ تعالیٰ فرماتا")
-    .replace(/ل[یى]ٰ\s+سے/g, "تعالیٰ سے")
-    .replace(/اللہ\s+تعا\s+لیٰ/g, "اللہ تعالیٰ")
+    .replace(/ذر\s*ل[یى]\u0670?\s*یعے/g, "ذریعے")
+    // Strip displaced "لیٰ" chunk that Bidi runs place 1-6 words before "اللہ تعا" (e.g. "باطنی لیٰ عبادت میں اللہ تعا" -> "باطنی عبادت میں اللہ تعالیٰ")
+    .replace(/(^|\s)ل[یى]\u0670(?=\s+[^\n]{0,65}?(?:اللہ|الله)\s+تعا)/g, "$1")
+    .replace(/(^|\s)ل[یى]\u0670(?=\s+(?:عبادت|میں|سے|کے|کی|کا|کو|نے|پر|اور|تو|بھی|ہی)(?=\s|$))/g, "$1")
+    .replace(/(^|\s)(اللہ|الله)\s+تعا(?:\s*ل[یى]\u0670?)?(?=\s|$|[۔.،؛؟!:])/g, "$1$2 تعالیٰ")
+    .replace(/(^|\s)تعا\s*ل[یى]\u0670?(?=\s|$|[۔.،؛؟!:])/g, "$1تعالیٰ")
     .replace(/ک[یى]و\s+ن[كک]ہ/g, "کیونکہ")
     .replace(/آ\s+پ(?=\s|$|[۔.،؛؟!:])/g, "آپ")
+    .replace(/آ\s+پ\s*فرما/g, "آپ فرما")
+    .replace(/ابر\s+اہیم/g, "ابراہیم")
+    .replace(/اسما\s+عیل/g, "اسماعیل")
+    .replace(/فُضَی\s*بن\s*عیال?ض/g, "فُضَیل بن عیاض")
+    .replace(/مسلما\s*ن\s*بھائی/g, "مسلمان بھائی")
+    .replace(/کہہ\s*یدیجئے/g, "کہہ دیجئے")
+    .replace(/اختیا\s+ر/g, "اختیار")
+    .replace(/عُ\s+جب/g, "عُجب")
+    .replace(/صر\s+ف/g, "صرف")
+    .replace(/سا\s+تھ/g, "ساتھ")
+    .replace(/پیا\s+سے/g, "پیاسے")
+    .replace(/دلا\s+ئے/g, "دلائے")
+    .replace(/رہنما\s+ئیاں/g, "رہنمائیاں")
+    .replace(/حیا\s+ئیوں/g, "حیائیوں")
+    .replace(/صاً،\s*خصو/g, "خصوصاً،")
+    .replace(/لہذ\s+ا/g, "لہٰذا")
+    .replace(/ہو\s+تا(?=\s+ہے)/g, "ہوتا")
+    .replace(/مشا\s+ہدہ/g, "مشاہدہ")
+    .replace(/شر\s+یعتوں/g, "شریعتوں")
+    .replace(/اُ\s*لُوہِ\s*یت/g, "اُلوہیت")
+    .replace(/بار\s+گاہ/g, "بارگاہ")
+    .replace(/(^|\s)دمد(?=\s|$|[۔.،؛؟!:])/g, "$1مدد")
+    .replace(/با\s*تا\s*چھی/g, "بات اچھی")
+    .replace(/سلف\s+صا\s*یحن/g, "سلف صالحین")
+    .replace(/(?:دنں|ان\s*\(?ں)\s*بھائیو/g, (m) => (m.startsWith("دن") ? "دن بھائیوں" : "ان بھائیوں"))
+    .replace(/ں\s+بھائیو(?=\s|$|[۔.،؛؟!:\)])/g, "بھائیوں")
+    .replace(/(^|\s)یا\s+دلایا(?=\s|$|[۔.،؛؟!:])/g, "$1یاد دلایا")
+    .replace(/ودرگسر/g, "و درگزر")
+    .replace(/یہد\s+ونوں/g, "یہ دونوں")
     .replace(/مخرَجاویرْ\s*زقه/g, "مَخْرَجًا وَيَرْزُقْهُ")
     .replace(/مخرَجا\s+ویرْ\s*زقه/g, "مَخْرَجًا وَيَرْزُقْهُ")
     .replace(/بِ\s+دِ[یي]نِ[کك]م/g, "بِدِينِكُمْ")
@@ -2723,7 +3030,24 @@ export function polishDecodedNastaliqLine(rawLine) {
     .replace(/مَا\s+َاجَرَ/g, "مَا هَاجَرَ")
     .replace(/\s+([\u064B-\u065F\u0670]+)/g, "$1")
     .replace(/ا([\u064B-\u0652]*)\u0654/g, "أ$1")
-    .replace(/ا([\u064B-\u0652]*)\u0655/g, "إ$1");
+    .replace(/ا([\u064B-\u0652]*)\u0655/g, "إ$1")
+    // Fix any misplaced Shadda/Dagger-Alif attached to the final Heh or actual misplaced Kasra attached to the first Lam of Lafz Al-Jalalah ("اللهَِّ" / "الِلَّه" -> "اللَّه")
+    // CRITICAL: Require the actual misplaced kasra on the first Lam (`الِل`, NOT `الِ?ل`), and never force a genitive kasra `ِ` onto every `الله`!
+    .replace(/الل([هہ])([\u064B-\u0650\u0652\u0670]*)\u0651\u0670?([\u064B-\u0650\u0652]*)/g, "اللَّ$1$2$3")
+    .replace(/الِل([\u064B-\u065F\u0670]*)([هہ])(?=\s|$|[۔.،؛؟!:])/g, "اللَّ$2")
+    .replace(/لِ?ل([هہ])([\u064B-\u0650\u0652\u0670]*)\u0651\u0670?([\u064B-\u0650\u0652]*)/g, "لِلَّ$1ِ")
+    .replace(/(^|\s)بِا\s+لله([\u064B-\u065F\u0670]*)/g, "$1بِاللَّهِ")
+    .replace(/(^|\s)فِ?ي\s*سَ\s+بِيلِ/g, "$1فِي سَبِيلِ")
+    .replace(/(^|\s)فيسَ\s*بِيلِ/g, "$1فِي سَبِيلِ")
+    .replace(/إلهإِلاَّ|إلهإِلَّا/g, "إِلَٰهَ إِلَّا")
+    .replace(/\{([^}\n]*?)\s+کی\s+ا[ید]ائیگی\}/g, "{$1} کی ادائیگی")
+    .replace(/ا[يی]ائیگی/g, "ادائیگی")
+    .replace(/ار\s*لاد\s*:\s*-|ارد\s*:\s*-/g, "اخلاص : -")
+    .replace(/ييا\s*کی/g, "کی ادائیگی")
+    .replace(/تقاضہ/g, "تقاضا")
+    .replace(/(^|\s)([ہهکكسنپتٹجچدڈرڑزژشغفقلمو])\s+ے(?=\s|$|[۔.،؛؟!:])/g, "$1$2ے")
+    .replace(/(^|\s)(م[یي]|ہ[یي]|نہ[یي])\s+ں(?=\s|$|[۔.،؛؟!:])/g, "$1$2ں")
+    .replace(/(^|\s)ل٭/g, "$1٭");
 
   s = s
     .replace(/(^|\s)لا\s*ہو\s*ر(?=\s|$|[۔.،؛؟!:])/g, "$1لاہور")
@@ -2772,6 +3096,28 @@ export function polishDecodedNastaliqLine(rawLine) {
     .replace(/الخَْالِصُ/g, "الْخَالِصُ")
     .replace(/بَلَيَ|بَليَ/g, "بَلَىٰ")
     .replace(/إِلىَ/g, "إِلَى")
+    .replace(/المب\s+حث/g, "المبحث")
+    .replace(/عَنطَ\s*رِيقِ/g, "عَنْ طَرِيقِ")
+    .replace(/لَيْسمِ\s*نْهُ/g, "لَيْسَ مِنْهُ")
+    .replace(/هٰ\s+ذَا/g, "هٰذَا")
+    .replace(/سَيِّ\s+ئَ/g, "سَيِّئَ")
+    .replace(/شَيْ\s+ئًا/g, "شَيْئًا")
+    .replace(/ا\s+لذِي/g, "الَّذِي")
+    .replace(/ا\s+لْعَبْدُ/g, "الْعَبْدُ")
+    .replace(/وحْدَ\s+هُ/g, "وَحْدَهُ")
+    .replace(/لَاشَرِيْكَ/g, "لَا شَرِيكَ")
+    .replace(/وعَلٰيآ\s+لِه/g, "وَعَلَى آلِهِ")
+    .replace(/وصَحْ\s+بِه/g, "وَصَحْبِهِ")
+    .replace(/عَلَ\s+يْهِ/g, "عَلَيْهِ")
+    .replace(/وعَ\s*نْشَ\s*بَا\s*بِهفِ\s*يْم\s*اأَ\s*بْلَا\s*هُ/g, "وَعَنْ شَبَابِهِ فِيمَا أَبْلَاهُ")
+    .replace(/خَ\s*ا\s*لِص\s*اً/g, "خَالِصًا")
+    .replace(/خا\s+لِصاً/g, "خَالِصًا")
+    .replace(/العَ\s+ملِ/g, "العَمَلِ")
+    .replace(/وابْ\s*تُغِ\s*ي/g, "وَابْتُغِيَ")
+    .replace(/كُ\s+تِب/g, "كُتِب")
+    .replace(/فِعْ\s+لُكَ/g, "فِعْلُكَ")
+    .replace(/بَ?\s*نَ\s+يْتَ/g, "بَنَيْتَ")
+    .replace(/المسُ\s+لِمِ\s+ينَ/g, "المُسْلِمِينَ")
     .replace(/﴿(?:\s*﴿)+/g, "﴿")
     .replace(/﴾(?:\s*﴾)+/g, "﴾")
     .replace(/\(\s*[\u064B-\u065F\u0670\u06D6-\u06ED\u0610-\u061A\s]*([\d٠-٩۰-۹]{1,2})\s*\)/g, "($1)")
@@ -2904,17 +3250,30 @@ export async function extractAndProcessPdfPage({
 
       if (isSentenceContinuingAcrossPage && pageNumber < (pdfDoc.numPages || 9999)) {
         crossPageInfo.continuesToNextPage = true;
-        const nextPage = await pdfDoc.getPage(pageNumber + 1);
-        const nextVp = nextPage.getViewport({ scale: 1.0 });
-        const [nTc, nOp] = await Promise.all([
-          nextPage.getTextContent({ disableCombineTextItems: true }),
-          nextPage.getOperatorList().catch(() => null),
-        ]);
-        const nSepY = detectFootnoteSeparatorY(nOp);
-        const nItems = recoverTrueGlyphTextItems(nTc?.items || [], nOp, nextPage?.commonObjs || null);
-        const nAnalysis = analyzeNativePdfTextLayer(nItems, nextVp, nSepY);
-        const firstNextLine = (nAnalysis.orderedLines || []).slice(0, 4).map((l) => l.text).join(" ");
-        if (isUnclosedQuran) {
+        // Only decode nextPage operatorList immediately if there is an unclosed Quranic verse ﴿...
+        // or if nextPage is already in the cache; avoids 2x-3x main-thread PDF operator parsing per page!
+        const cachedNext = await getCachedPageOcr(bookId, pageNumber + 1).catch(() => null);
+        if (cachedNext?.data?.sentences?.length > 0) {
+          crossPageInfo.nextPageFirstSentenceText = String(
+            cachedNext.data.sentences[0]?.originalText || ""
+          ).trim();
+          if (crossPageInfo.nextPageFirstSentenceText) {
+            const tailClause = strippedLastTxt.split(/[۔.؟!]/).pop()?.trim() || strippedLastTxt;
+            crossPageInfo.combinedCrossPageText = `${tailClause} ${crossPageInfo.nextPageFirstSentenceText}`
+              .replace(/\s+/g, " ")
+              .trim();
+          }
+        } else if (isUnclosedQuran) {
+          const nextPage = await pdfDoc.getPage(pageNumber + 1);
+          const nextVp = nextPage.getViewport({ scale: 1.0 });
+          const [nTc, nOp] = await Promise.all([
+            nextPage.getTextContent({ disableCombineTextItems: true }),
+            nextPage.getOperatorList().catch(() => null),
+          ]);
+          const nSepY = detectFootnoteSeparatorY(nOp);
+          const nItems = recoverTrueGlyphTextItems(nTc?.items || [], nOp, nextPage?.commonObjs || null);
+          const nAnalysis = analyzeNativePdfTextLayer(nItems, nextVp, nSepY);
+          const firstNextLine = (nAnalysis.orderedLines || []).slice(0, 4).map((l) => l.text).join(" ");
           const qTailMatch = firstNextLine.match(/^[^﴾]*﴾/);
           const unclosedTail = lastTxt.slice(lastTxt.lastIndexOf("﴿"));
           if (qTailMatch) {
@@ -2923,14 +3282,6 @@ export async function extractAndProcessPdfPage({
           if (nAnalysis.footnoteQuranMap && Object.keys(lastBlk.footnoteQuranMap || {}).length === 0) {
             lastBlk.footnoteQuranMap = { ...nAnalysis.footnoteQuranMap };
           }
-        }
-        const firstNextSentMatch = firstNextLine.match(/^[^۔.؟!﴾»]+[۔.؟!﴾»]?/);
-        if (firstNextSentMatch) {
-          crossPageInfo.nextPageFirstSentenceText = firstNextSentMatch[0].trim();
-          const tailClause = strippedLastTxt.split(/[۔.؟!]/).pop()?.trim() || strippedLastTxt;
-          crossPageInfo.combinedCrossPageText = `${tailClause} ${crossPageInfo.nextPageFirstSentenceText}`
-            .replace(/\s+/g, " ")
-            .trim();
         }
       }
 
@@ -2993,8 +3344,18 @@ export async function extractAndProcessPdfPage({
         Array.isArray(ocrResult.blocks) &&
         ocrResult.blocks.length > 0
       ) {
+        const ocrBlocksWithRawProvenance = ocrResult.blocks.map((b, idx) => ({
+          ...b,
+          originalExtractedText:
+            b.originalExtractedText ||
+            blocksFromNative[idx]?.originalExtractedText ||
+            blocksFromNative[idx]?.originalText ||
+            b.originalText ||
+            "",
+          ocrCorrectedText: b.ocrCorrectedText || b.originalText || "",
+        }));
         const processed = await finalizeStructuredBlocks({
-          blocks: ocrResult.blocks,
+          blocks: ocrBlocksWithRawProvenance,
           pageNumber,
           bookId,
           extractionSource: ocrResult.engine || "gemini-vision-ocr",
@@ -3002,7 +3363,7 @@ export async function extractAndProcessPdfPage({
           hasOcrWarnings: Boolean(ocrResult.hasOcrWarnings),
           ocrWarningMessage: ocrResult.ocrWarningMessage || "",
           detectedAnomalies: ocrResult.detectedAnomalies || analysis.anomalies,
-          rawPdfLayerText: analysis.rawText,
+          rawPdfLayerText: analysis.rawUnmodifiedPdfText || analysis.rawText,
           reciterId,
           bookMetadata,
           crossPageInfo,
@@ -3064,7 +3425,7 @@ export async function extractAndProcessPdfPage({
         ? "تنبيه: طبقة النص في هذه الصفحة قد تحتوي على تقطيع أو تحتاج إلى استخراج ذكي (OCR)."
         : "",
     detectedAnomalies: analysis.anomalies,
-    rawPdfLayerText: analysis.rawText,
+    rawPdfLayerText: analysis.rawUnmodifiedPdfText || analysis.rawText,
     reciterId,
     bookMetadata,
     crossPageInfo,
@@ -3088,8 +3449,18 @@ export async function extractAndProcessPdfPage({
         Array.isArray(ocrResult.blocks) &&
         ocrResult.blocks.length > 0
       ) {
+        const reconciledBlocks = ocrResult.blocks.map((b, idx) => ({
+          ...b,
+          originalExtractedText:
+            b.originalExtractedText ||
+            blocksFromNative[idx]?.originalExtractedText ||
+            blocksFromNative[idx]?.originalText ||
+            b.originalText ||
+            "",
+          ocrCorrectedText: b.ocrCorrectedText || b.originalText || "",
+        }));
         const ocrProcessed = await finalizeStructuredBlocks({
-          blocks: ocrResult.blocks,
+          blocks: reconciledBlocks,
           pageNumber,
           bookId,
           extractionSource: ocrResult.engine || "gemini-vision-ocr-reconciled",
@@ -3097,7 +3468,7 @@ export async function extractAndProcessPdfPage({
           hasOcrWarnings: Boolean(ocrResult.hasOcrWarnings),
           ocrWarningMessage: ocrResult.ocrWarningMessage || "",
           detectedAnomalies: ocrResult.detectedAnomalies || analysis.anomalies,
-          rawPdfLayerText: analysis.rawText,
+          rawPdfLayerText: analysis.rawUnmodifiedPdfText || analysis.rawText,
           reciterId,
           bookMetadata,
           crossPageInfo,
@@ -3268,14 +3639,27 @@ function coalesceRtlLineItems(sortedItems, hasRtl) {
         KNOWN_WORDS_SET.has(canonicalizeTextForLanguage(combinedCandidate, "ur")) ||
         KNOWN_WORDS_SET.has(canonicalizeTextForLanguage(combinedCandidate, "ar")));
 
+    const currIsBoundUrduSuffix =
+      /^(?:وں|یں|اں|ئی|ؤں|ئے|ؤ|ء|ت|نا|نے|نی|وت|یت|گاہ|دار|خانہ|مند|ناک|بان|وان)$/.test(
+        currFirstWordBare
+      );
+    const bothSidesAreMultiLetterStems =
+      prevLastWordBare.length >= 3 &&
+      currFirstWordBare.length >= 3 &&
+      !currIsBoundUrduSuffix;
+
     // Join adjacent Nastaleeq sub-word ligatures cleanly:
-    // 1. Always attach standalone combining marks or isolated word-final endings (ں، ے)
+    // 1. Always attach standalone combining marks, isolated Do-Chashmi Heh (ھ), or isolated word-final endings (ں، ے)
     // 2. Join across a non-connector split (ا/د/ڈ/ذ/ر/ڑ/ز/ژ/و -> اہل، اپنی، دودھ، گوبر، سارے، بڑی، ملاوٹ) when tight (rtlGap <= 1.2)
-    //    ONLY when neither side is already a standalone known word or complete inflected word!
+    //    ONLY when neither side is already a standalone known word or complete inflected word, AND prevent concatenating two 3+ letter stems!
     // 3. Join when the merged candidate forms a dictionary word, or when merging a 1-char fragment across <= 2 gap
     // 4. NEVER glue separate words ending in dual-joiners (بھی عبادت، مفہوم بیان، خالص ہو، حدیث کی، عظیم الشان)
+    const startsWithDoChashmiHeh = /^ھ/.test(currClean);
     const shouldJoinDirectly =
       isCombiningOnly ||
+      (startsWithDoChashmiHeh &&
+        /[بپتٹجچدڈرڑکگلمنوی]$/.test(prevLastWordBare) &&
+        rtlGap <= 8) ||
       (!hadExplicitSpaceToken &&
         !currentChunk.isSpatialWord &&
         !curr.isSpatialWord &&
@@ -3286,6 +3670,7 @@ function coalesceRtlLineItems(sortedItems, hasRtl) {
         !prevIsStandaloneKnownWord &&
         !currIsStandaloneKnownWord &&
         !prevEndsWithCompleteUrduSuffix &&
+        !bothSidesAreMultiLetterStems &&
         rtlGap <= 1.2) ||
       (!currentChunk.isSpatialWord &&
         !curr.isSpatialWord &&
@@ -3430,6 +3815,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
     }
     bucket.items.push({
       str,
+      rawPdfStr: String(item.rawPdfStr ?? rawStr),
       rawTy: ty,
       isSpatialWord: Boolean(item.isSpatialWord),
       hadSpaceBeforeItem: Boolean(item.hadSpaceBeforeItem),
@@ -3483,8 +3869,9 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
       b.items.reduce((acc, it) => acc + (it.rawTy || 0), 0) /
       Math.max(1, b.items.length);
 
+    // Build Stage 1 Raw Unmodified PDF Line String from rawPdfStr (before GSUB / rejoining / Nastaliq polishing)
     const rawLineStr = b.items
-      .map((it) => String(it.str || "").trim())
+      .map((it) => String(it.rawPdfStr ?? it.str ?? "").trim())
       .filter(Boolean)
       .join(" ");
 
@@ -3554,6 +3941,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
     }
     orderedLines.push({
       text: ln.text,
+      rawExtractedText: ln.rawExtractedText || ln.text,
       items: ln.items,
       box2d: ln.box2d,
       maxFontH: ln.maxFontH || 18,
@@ -3562,6 +3950,9 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
   }
 
   const rawText = orderedLines.map((l) => l.text).join("\n");
+  const rawUnmodifiedPdfText = orderedLines
+    .map((l) => l.rawExtractedText || l.text)
+    .join("\n");
   // Short clean vector pages (e.g. P1 cover title, P3 Bismillah) with valid script & 0 PUA glyphs must NOT fall back to OCR
   if (rawText.trim().length < 6) {
     return {
@@ -3569,6 +3960,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
       isCorruptedLayer: false,
       qualityScore: 15,
       rawText,
+      rawUnmodifiedPdfText,
       orderedLines,
       footnoteQuranMap,
       anomalies: ["نص الصفحة قصير جداً أو مصور — يتطلب تشغيل OCR"],
@@ -3580,6 +3972,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
       isCorruptedLayer: false,
       qualityScore: 95,
       rawText,
+      rawUnmodifiedPdfText,
       orderedLines,
       footnoteQuranMap,
       anomalies: [],
@@ -3609,6 +4002,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
     isCorruptedLayer: !validation.isValid || qualityScore < 55,
     qualityScore: Math.max(10, qualityScore),
     rawText: validation.repairedText || rawText,
+    rawUnmodifiedPdfText,
     orderedLines,
     footnoteQuranMap,
     anomalies,
@@ -4158,6 +4552,7 @@ export async function finalizeStructuredBlocks({
       if (cand.isBracketedQuran) {
         if (qMeta?.verified) {
           sent.quranMeta = qMeta;
+          sent.quranMetadata = qMeta;
           sent.surahNumber = qMeta.surahNumber || sent.surahNumber;
           sent.ayahNumber = qMeta.ayahNumber || sent.ayahNumber;
           sent.endAyahNumber = qMeta.endAyahNumber || qMeta.ayahNumber || sent.endAyahNumber;
@@ -4168,6 +4563,7 @@ export async function finalizeStructuredBlocks({
           if (cand.isQcfMushaf && qMeta.uthmaniText) {
             const authenticDisplay = `﴿${qMeta.uthmaniText}﴾`;
             sent.originalText = authenticDisplay;
+            sent.ocrCorrectedText = authenticDisplay;
             sent.cleanedPronunciationText = normalizeUrduTextForPronunciation(authenticDisplay, "ar");
             const newWords = sent.cleanedPronunciationText.split(/\s+/).filter(Boolean);
             sent.words = newWords.map((w, wIdx) => ({
@@ -4189,6 +4585,7 @@ export async function finalizeStructuredBlocks({
       } else if (qMeta?.verified && (qMeta.confidence || 0) >= 0.87) {
         // Promote verified unbracketed Quranic verses to Sheikh Saud Al-Shuraim
         sent.quranMeta = qMeta;
+        sent.quranMetadata = qMeta;
         sent.surahNumber = qMeta.surahNumber || 0;
         sent.ayahNumber = qMeta.ayahNumber || 0;
         sent.endAyahNumber = qMeta.endAyahNumber || qMeta.ayahNumber || 0;

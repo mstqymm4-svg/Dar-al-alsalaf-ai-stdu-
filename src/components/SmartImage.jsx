@@ -14,15 +14,30 @@ export default function SmartImage({ src, alt = "", className = "", fallback: Fa
   const { isOnline } = useOnlineStatus();
 
   useEffect(() => {
+    let active = true;
+    let createdBlobUrl = null;
     setImgSrc(src);
     setFailed(false);
 
     // If offline, try to get cached version
     if (!isOnline && src) {
       getCachedImageBlobUrl(src).then((blobUrl) => {
-        if (blobUrl) setImgSrc(blobUrl);
+        if (!blobUrl) return;
+        if (!active) {
+          try { URL.revokeObjectURL(blobUrl); } catch {}
+          return;
+        }
+        createdBlobUrl = blobUrl;
+        setImgSrc(blobUrl);
       });
     }
+
+    return () => {
+      active = false;
+      if (createdBlobUrl) {
+        try { URL.revokeObjectURL(createdBlobUrl); } catch {}
+      }
+    };
   }, [src, isOnline]);
 
   if (failed || !imgSrc) {

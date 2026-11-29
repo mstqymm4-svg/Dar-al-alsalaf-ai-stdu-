@@ -84,10 +84,14 @@ async function startServer() {
   app.post('/send-contact-message', handleSendContactMessage);
   app.post('/api/send-contact-message', handleSendContactMessage);
 
-  // ─── Persistent 100% Free Server-Side Database Store ────────────────────────
-  // Ensures Developer Panel edits to app_settings, books, videos, video_channels,
-  // social_channels, and all app collections save permanently on the project disk
-  // (both live_catalog_store.json and data-export/*.json) with zero cost and no limits.
+  // Health check endpoint
+  app.get('/api/health', (_req, res) => {
+    return res.json({ ok: true, status: 'healthy', timestamp: new Date().toISOString() });
+  });
+
+  // ─── Persistent Server-Side Database Store ──────────────────────────────────
+  // Stored in runtime-data/live_catalog_store.json (outside Vite-watched source/data-export
+  // JSON imports) so Developer Dashboard saves never trigger Vite module invalidations or reloads.
   const CATALOG_COLLECTIONS = new Set([
     'app_settings',
     'books',
@@ -105,15 +109,9 @@ async function startServer() {
     'user_notifications',
   ]);
 
-  const SEED_FILE_MAP: Record<string, string> = {
-    app_settings: path.join(__dirname, 'data-export', 'AppSettings.json'),
-    books: path.join(__dirname, 'data-export', 'Books.json'),
-    videos: path.join(__dirname, 'data-export', 'Videos.json'),
-    video_channels: path.join(__dirname, 'data-export', 'VideoChannels.json'),
-    social_channels: path.join(__dirname, 'data-export', 'SocialChannels.json'),
-  };
-
-  const primaryCatalogStorePath = path.join(__dirname, 'data-export', 'live_catalog_store.json');
+  const runtimeDataDir = path.join(__dirname, 'runtime-data');
+  const primaryCatalogStorePath = path.join(runtimeDataDir, 'live_catalog_store.json');
+  const legacyCatalogStorePath = path.join(__dirname, 'data-export', 'live_catalog_store.json');
   const fallbackCatalogStorePath = '/tmp/dar_live_catalog_store.json';
 
   interface LiveCatalogStore {
@@ -123,7 +121,7 @@ async function startServer() {
   }
 
   const readLiveCatalogStore = (): LiveCatalogStore => {
-    for (const filePath of [primaryCatalogStorePath, fallbackCatalogStorePath]) {
+    for (const filePath of [primaryCatalogStorePath, legacyCatalogStorePath, fallbackCatalogStorePath]) {
       try {
         if (fs.existsSync(filePath)) {
           const raw = fs.readFileSync(filePath, 'utf-8');
@@ -136,80 +134,40 @@ async function startServer() {
             };
           }
         }
-      } catch {}
+      } catch (e) {
+        console.warn(`[catalog-store] Failed reading ${filePath}:`, e);
+      }
     }
     return { collections: {}, deletedIds: [], updatedAt: new Date().toISOString() };
   };
 
   let liveCatalogCache: LiveCatalogStore = readLiveCatalogStore();
 
-  const syncSeedExportFile = (col: string, store: LiveCatalogStore) => {
-    const seedFilePath = SEED_FILE_MAP[col];
-    if (!seedFilePath) return;
-    try {
-      let existingSeed: any[] = [];
-      if (fs.existsSync(seedFilePath)) {
-        const raw = fs.readFileSync(seedFilePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) existingSeed = parsed;
-      }
-      const deletedSet = new Set<string>(store.deletedIds || []);
-      const liveItems: any[] = Array.isArray(store.collections[col]) ? store.collections[col] : [];
-
-      if (col === 'app_settings') {
-        const byKey = new Map<string, any>();
-        for (const item of existingSeed) {
-          if (!item) continue;
-          const k = String(item.setting_key || item.id || '').trim();
-          if (!k) continue;
-          const prev = byKey.get(k);
-          if (!prev || String(item.updated_date || '') >= String(prev.updated_date || '')) {
-            byKey.set(k, item);
-          }
-        }
-        for (const live of liveItems) {
-          if (!live) continue;
-          const k = String(live.setting_key || live.id || '').trim();
-          if (!k) continue;
-          const prev = byKey.get(k) || {};
-          byKey.set(k, { ...prev, ...live, setting_key: k });
-        }
-        fs.writeFileSync(seedFilePath, JSON.stringify(Array.from(byKey.values()), null, 2), 'utf-8');
-      } else {
-        const byId = new Map<string, any>();
-        for (const item of existingSeed) {
-          if (!item) continue;
-          const id = String(item.id || '').trim();
-          if (!id || deletedSet.has(id)) continue;
-          byId.set(id, item);
-        }
-        for (const live of liveItems) {
-          if (!live) continue;
-          const id = String(live.id || '').trim();
-          if (!id || deletedSet.has(id)) continue;
-          const prev = byId.get(id) || {};
-          byId.set(id, { ...prev, ...live, id });
-        }
-        fs.writeFileSync(seedFilePath, JSON.stringify(Array.from(byId.values()), null, 2), 'utf-8');
-      }
-    } catch {}
+  const atomicWriteJsonFile = (targetPath: string, serialized: string) => {
+    const dir = path.dirname(targetPath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, serialized, 'utf-8');
+    fs.renameSync(tmpPath, targetPath);
   };
 
-  const writeLiveCatalogStore = (store: LiveCatalogStore, changedCollection?: string) => {
+  const writeLiveCatalogStore = (store: LiveCatalogStore): { ok: boolean; path?: string; error?: string } => {
     store.updatedAt = new Date().toISOString();
-    liveCatalogCache = store;
     const serialized = JSON.stringify(store, null, 2);
     try {
-      const dir = path.dirname(primaryCatalogStorePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(primaryCatalogStorePath, serialized, 'utf-8');
-    } catch {
+      atomicWriteJsonFile(primaryCatalogStorePath, serialized);
+      liveCatalogCache = store;
+      return { ok: true, path: primaryCatalogStorePath };
+    } catch (primaryErr: any) {
+      console.warn('[catalog-store] Primary write failed, trying fallback:', primaryErr?.message);
       try {
-        fs.writeFileSync(fallbackCatalogStorePath, serialized, 'utf-8');
-      } catch {}
-    }
-    if (changedCollection) {
-      syncSeedExportFile(changedCollection, store);
+        atomicWriteJsonFile(fallbackCatalogStorePath, serialized);
+        liveCatalogCache = store;
+        return { ok: true, path: fallbackCatalogStorePath };
+      } catch (fallbackErr: any) {
+        console.error('[catalog-store] Both primary and fallback writes failed:', fallbackErr?.message);
+        return { ok: false, error: fallbackErr?.message || primaryErr?.message || 'Disk write failed' };
+      }
     }
   };
 
@@ -218,6 +176,7 @@ async function startServer() {
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
     }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const items = Array.isArray(liveCatalogCache.collections[col])
       ? liveCatalogCache.collections[col]
       : [];
@@ -247,10 +206,10 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: 'No item payload provided' });
     }
 
-    const currentList: any[] = Array.isArray(liveCatalogCache.collections[col])
-      ? [...liveCatalogCache.collections[col]]
-      : [];
+    const nextCollections = { ...liveCatalogCache.collections };
+    const currentList: any[] = Array.isArray(nextCollections[col]) ? [...nextCollections[col]] : [];
     const deletedSet = new Set<string>(liveCatalogCache.deletedIds || []);
+    let writtenCount = 0;
 
     for (const rawItem of incomingList) {
       if (!rawItem || typeof rawItem !== 'object') continue;
@@ -273,17 +232,36 @@ async function startServer() {
       } else {
         currentList.unshift(rawItem);
       }
+      writtenCount++;
     }
 
-    liveCatalogCache.collections[col] = currentList;
-    liveCatalogCache.deletedIds = Array.from(deletedSet);
-    writeLiveCatalogStore(liveCatalogCache, col);
+    if (writtenCount === 0) {
+      return res.status(400).json({ ok: false, error: 'Payload items missing required id or setting_key' });
+    }
+
+    nextCollections[col] = currentList;
+    const nextStore: LiveCatalogStore = {
+      collections: nextCollections,
+      deletedIds: Array.from(deletedSet),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const writeResult = writeLiveCatalogStore(nextStore);
+    if (!writeResult.ok) {
+      return res.status(500).json({
+        ok: false,
+        verified: false,
+        collection: col,
+        error: writeResult.error || 'Failed to persist catalog store to disk',
+      });
+    }
 
     return res.json({
       ok: true,
+      verified: true,
       collection: col,
-      count: incomingList.length,
-      updatedAt: liveCatalogCache.updatedAt,
+      count: writtenCount,
+      updatedAt: nextStore.updatedAt,
     });
   });
 
@@ -294,24 +272,37 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: 'Invalid collection or id' });
     }
 
-    const currentList: any[] = Array.isArray(liveCatalogCache.collections[col])
-      ? liveCatalogCache.collections[col]
-      : [];
-    liveCatalogCache.collections[col] = currentList.filter((item) => {
+    const nextCollections = { ...liveCatalogCache.collections };
+    const currentList: any[] = Array.isArray(nextCollections[col]) ? nextCollections[col] : [];
+    nextCollections[col] = currentList.filter((item) => {
       if (!item) return false;
       if (String(item.id || '') === targetId) return false;
       if (col === 'app_settings' && String(item.setting_key || '') === targetId) return false;
       return true;
     });
 
-    if (col !== 'app_settings') {
-      const deletedSet = new Set<string>(liveCatalogCache.deletedIds || []);
-      deletedSet.add(targetId);
-      liveCatalogCache.deletedIds = Array.from(deletedSet);
-    }
-    writeLiveCatalogStore(liveCatalogCache, col);
+    const nextDeletedIds =
+      col !== 'app_settings'
+        ? Array.from(new Set([...(liveCatalogCache.deletedIds || []), targetId]))
+        : [...(liveCatalogCache.deletedIds || [])];
 
-    return res.json({ ok: true, collection: col, deletedId: targetId });
+    const nextStore: LiveCatalogStore = {
+      collections: nextCollections,
+      deletedIds: nextDeletedIds,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const writeResult = writeLiveCatalogStore(nextStore);
+    if (!writeResult.ok) {
+      return res.status(500).json({
+        ok: false,
+        verified: false,
+        collection: col,
+        error: writeResult.error || 'Failed to persist deletion to disk',
+      });
+    }
+
+    return res.json({ ok: true, verified: true, collection: col, deletedId: targetId, updatedAt: nextStore.updatedAt });
   });
 
   // YouTube metadata extractor helper functions
@@ -485,10 +476,13 @@ async function startServer() {
 
     const resolved = await resolveYoutubeMp4Stream(videoId);
     if (resolved) {
+      const proxyUrl = `/api/youtube-download?id=${encodeURIComponent(videoId)}`;
       return res.json({
         success: true,
         videoId,
         streamUrl: resolved.streamUrl,
+        proxyUrl,
+        url: proxyUrl,
         mimeType: resolved.mimeType,
         contentLength: resolved.contentLength,
       });

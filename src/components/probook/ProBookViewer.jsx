@@ -172,12 +172,12 @@ export default function ProBookViewer({
   const [canRedoAnnot, setCanRedoAnnot] = useState(false);
   const [annotationRevision, setAnnotationRevision] = useState(0);
 
-  // Intelligent Reader Page Extraction & Audio State
+  // Intelligent Reader Page Extraction & Coarse Audio State (word ticks stay local in child overlays!)
   const [activePageData, setActivePageData] = useState(null);
   const [pageDataMap, setPageDataMap] = useState({});
   const [isRunningOcr, setIsRunningOcr] = useState(false);
-  const [audioSnapshot, setAudioSnapshot] = useState(() =>
-    intelligentAudioEngine.getSnapshot()
+  const [audioPlayerState, setAudioPlayerState] = useState(
+    () => intelligentAudioEngine.getSnapshot().playerState || "idle"
   );
 
   // Search System
@@ -193,6 +193,8 @@ export default function ProBookViewer({
   const autoContinueNextPageRef = useRef(null);
   const pageDataMapRef = useRef(pageDataMap);
   const isPassiveScrollRef = useRef(false);
+  const isAudioOpenRef = useRef(isAudioOpen);
+  isAudioOpenRef.current = isAudioOpen;
 
   useEffect(() => {
     pageDataMapRef.current = pageDataMap;
@@ -205,10 +207,11 @@ export default function ProBookViewer({
     onProgressChange?.({ currentPage, totalPages });
   }, [currentPage, totalPages, onProgressChange]);
 
-  // Subscribe to singleton IntelligentAudioEngine
+  // Subscribe ONLY to coarse playerState transitions (never re-render ProBookViewer on word ticks!)
   useEffect(() => {
     return intelligentAudioEngine.subscribe((snap) => {
-      setAudioSnapshot(snap);
+      const nextState = snap?.playerState || "idle";
+      setAudioPlayerState((prev) => (prev === nextState ? prev : nextState));
     });
   }, []);
 
@@ -290,9 +293,17 @@ export default function ProBookViewer({
 
   // Helper to run/ensure page extraction (with automatic OCR when needed, or silent background pre-extraction for next page)
   const ensurePageExtracted = useCallback(
-    async (targetPageNumber = currentPage, forceOcr = false, options = {}) => {
+    async (targetPageNumber = currentPage, forceOcrOrOptions = false, options = {}) => {
       if (!pdfDoc && !effectiveBook?.structured_pages) return null;
-      const isBackground = Boolean(options?.background);
+      const forceOcr =
+        typeof forceOcrOrOptions === "boolean"
+          ? forceOcrOrOptions
+          : Boolean(forceOcrOrOptions?.forceOcr);
+      const resolvedOptions =
+        typeof forceOcrOrOptions === "object" && forceOcrOrOptions !== null
+          ? forceOcrOrOptions
+          : options;
+      const isBackground = Boolean(resolvedOptions?.background);
       if (!forceOcr && pageDataMapRef.current?.[targetPageNumber]) {
         return pageDataMapRef.current[targetPageNumber];
       }
@@ -343,41 +354,47 @@ export default function ProBookViewer({
     ]
   );
 
-  //Persist page progress
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+
+  // Persist page progress (all side effects run outside React state updaters)
   const updateCurrentPage = useCallback(
     (nextPage, shouldScrollStream = true, isPassiveScroll = false) => {
       isPassiveScrollRef.current = Boolean(isPassiveScroll);
-      setCurrentPage((prevPage) => {
-        const maxPage = totalPages > 0 ? totalPages : 999999;
-        const clamped = Math.min(Math.max(1, Number(nextPage) || 1), maxPage);
-        if (shouldScrollStream) {
-          setScrollTriggerPage({ page: clamped, seq: Date.now() });
-        }
-        if (clamped !== prevPage) {
-          // If this is an explicit user page turn (Next/Prev/GoTo/TOC) while audio is playing or loading,
-          // cancel stale audio from the old page immediately and continue from sentence 0 of the new page.
-          if (!isPassiveScroll) {
-            const snap = intelligentAudioEngine.getSnapshot();
-            if (snap.playerState === "playing" || snap.playerState === "loading") {
-              if (!autoContinueNextPageRef.current) {
-                autoContinueNextPageRef.current = {
-                  targetSentencePosition: "first",
-                  targetSegmentCategory: null,
-                };
-              }
-              intelligentAudioEngine.cancelCurrentAudioForPageTransition();
+      const maxPage = totalPages > 0 ? totalPages : 999999;
+      const clamped = Math.min(Math.max(1, Number(nextPage) || 1), maxPage);
+      const prevPage = currentPageRef.current;
+
+      if (shouldScrollStream) {
+        setScrollTriggerPage({ page: clamped, seq: Date.now() });
+      }
+
+      if (clamped !== prevPage) {
+        currentPageRef.current = clamped;
+        setCurrentPage(clamped);
+
+        // If this is an explicit user page turn (Next/Prev/GoTo/TOC) while audio is playing or loading,
+        // cancel stale audio from the old page immediately and continue from sentence 0 of the new page.
+        if (!isPassiveScroll) {
+          const snap = intelligentAudioEngine.getSnapshot();
+          if (snap.playerState === "playing" || snap.playerState === "loading") {
+            if (!autoContinueNextPageRef.current) {
+              autoContinueNextPageRef.current = {
+                targetSentencePosition: "first",
+                targetSegmentCategory: null,
+              };
             }
+            intelligentAudioEngine.cancelCurrentAudioForPageTransition();
           }
-          onPageChange?.(clamped);
-          saveReadingPosition(bookId, {
-            bookId,
-            bookTitle: effectiveBook?.title || "",
-            fileVersion: computeFileFingerprint(effectiveBook),
-            pageNumber: clamped,
-          });
         }
-        return clamped;
-      });
+        onPageChange?.(clamped);
+        saveReadingPosition(bookId, {
+          bookId,
+          bookTitle: effectiveBook?.title || "",
+          fileVersion: computeFileFingerprint(effectiveBook),
+          pageNumber: clamped,
+        });
+      }
     },
     [totalPages, onPageChange, bookId, effectiveBook]
   );
@@ -388,12 +405,11 @@ export default function ProBookViewer({
   );
 
   const shouldExtractCurrentPage = Boolean(
-    pdfDoc ||
-      effectiveBook?.structured_pages ||
+    effectiveBook?.structured_pages ||
       isAudioOpen ||
-      audioSnapshot.playerState === "playing" ||
-      audioSnapshot.playerState === "loading" ||
-      audioSnapshot.playerState === "paused"
+      audioPlayerState === "playing" ||
+      audioPlayerState === "loading" ||
+      audioPlayerState === "paused"
   );
 
   // Extract & process current page text when Smart Reader is opened or active
@@ -402,6 +418,8 @@ export default function ProBookViewer({
     if (!shouldExtractCurrentPage) return;
 
     let cancelled = false;
+    let idleTimerId = null;
+    let startRafId = null;
     const isPassive = isPassiveScrollRef.current;
 
     const processCurrentPage = async () => {
@@ -454,18 +472,19 @@ export default function ProBookViewer({
           setPageDataMap((prev) => ({ ...prev, [currentPage]: data }));
         }
 
-        // Background-extract adjacent pages (currentPage + 1 and currentPage - 1) so vertical stream word clicking is ready on neighboring pages
-        if (pdfDoc) {
-          const adjPages = [currentPage + 1, currentPage - 1].filter(
-            (p) =>
-              p >= 1 &&
-              p <= (totalPages || 9999) &&
-              !pageDataMapRef.current?.[p]
-          );
-          for (const adjP of adjPages) {
+        // Defer background-extraction of next page (currentPage + 1) so the main thread stays 60fps responsive
+        const nextP = currentPage + 1;
+        if (
+          pdfDoc &&
+          nextP >= 1 &&
+          nextP <= (totalPages || 9999) &&
+          !pageDataMapRef.current?.[nextP]
+        ) {
+          idleTimerId = setTimeout(() => {
+            if (cancelled) return;
             extractAndProcessPdfPage({
               pdfDoc,
-              pageNumber: adjP,
+              pageNumber: nextP,
               bookId,
               autoOcrEnabled: false,
               forceOcr: false,
@@ -475,12 +494,12 @@ export default function ProBookViewer({
               .then((adjData) => {
                 if (!cancelled && adjData) {
                   setPageDataMap((prev) =>
-                    prev[adjP] ? prev : { ...prev, [adjP]: adjData }
+                    prev[nextP] ? prev : { ...prev, [nextP]: adjData }
                   );
                 }
               })
               .catch(() => {});
-          }
+          }, 550);
         }
 
         intelligentAudioEngine.setContext({
@@ -543,9 +562,14 @@ export default function ProBookViewer({
       }
     };
 
-    processCurrentPage();
+    // Yield one animation frame so opening the reader bar paints instantaneously without click freeze
+    startRafId = requestAnimationFrame(() => {
+      if (!cancelled) processCurrentPage();
+    });
     return () => {
       cancelled = true;
+      if (startRafId) cancelAnimationFrame(startRafId);
+      if (idleTimerId) clearTimeout(idleTimerId);
     };
   }, [
     pdfDoc,
@@ -643,40 +667,50 @@ export default function ProBookViewer({
     (b) => (typeof b === "number" ? b : b.page) === currentPage
   );
 
-  const toggleBookmark = () => {
-    let updated;
-    if (isCurrentBookmarked) {
-      updated = bookmarks.filter(
-        (b) => (typeof b === "number" ? b : b.page) !== currentPage
+  const toggleBookmark = useCallback(() => {
+    setBookmarks((prev) => {
+      const exists = prev.some(
+        (b) => (typeof b === "number" ? b : b.page) === currentPageRef.current
       );
-    } else {
-      updated = [
-        ...bookmarks,
-        {
-          page: currentPage,
-          label: `${t.pageNo || "ص"} ${currentPage}`,
-          timestamp: Date.now(),
-        },
-      ].sort((a, b) => (a.page || a) - (b.page || b));
-    }
-    setBookmarks(updated);
-    try {
-      localStorage.setItem(`dau_bookmarks_${bookId}`, JSON.stringify(updated));
-    } catch {}
-  };
+      let updated;
+      if (exists) {
+        updated = prev.filter(
+          (b) => (typeof b === "number" ? b : b.page) !== currentPageRef.current
+        );
+      } else {
+        updated = [
+          ...prev,
+          {
+            page: currentPageRef.current,
+            label: `${t.pageNo || "ص"} ${currentPageRef.current}`,
+            timestamp: Date.now(),
+          },
+        ].sort((a, b) => (a.page || a) - (b.page || b));
+      }
+      try {
+        localStorage.setItem(`dau_bookmarks_${bookId}`, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  }, [bookId, t.pageNo]);
 
-  const removeBookmark = (page) => {
-    const updated = bookmarks.filter(
-      (b) => (typeof b === "number" ? b : b.page) !== page
-    );
-    setBookmarks(updated);
-    try {
-      localStorage.setItem(`dau_bookmarks_${bookId}`, JSON.stringify(updated));
-    } catch {}
-  };
+  const removeBookmark = useCallback(
+    (page) => {
+      setBookmarks((prev) => {
+        const updated = prev.filter(
+          (b) => (typeof b === "number" ? b : b.page) !== page
+        );
+        try {
+          localStorage.setItem(`dau_bookmarks_${bookId}`, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    },
+    [bookId]
+  );
 
   // Fullscreen toggle
-  const toggleFullscreen = () => {
+  const toggleFullscreen = useCallback(() => {
     const el = viewerRootRef.current;
     if (!el) return;
     if (!document.fullscreenElement) {
@@ -686,29 +720,29 @@ export default function ProBookViewer({
       document.exitFullscreen?.().catch(() => {});
       setIsFullscreen(false);
     }
-  };
+  }, []);
 
   // Undo, Redo & Clear annotations on current page
-  const handleUndoAnnotation = () => {
-    if (undoPageAnnotation(bookId, currentPage)) {
+  const handleUndoAnnotation = useCallback(() => {
+    if (undoPageAnnotation(bookId, currentPageRef.current)) {
       setAnnotationRevision((r) => r + 1);
       syncAnnotationMeta();
     }
-  };
+  }, [bookId, syncAnnotationMeta]);
 
-  const handleRedoAnnotation = () => {
-    if (redoPageAnnotation(bookId, currentPage)) {
+  const handleRedoAnnotation = useCallback(() => {
+    if (redoPageAnnotation(bookId, currentPageRef.current)) {
       setAnnotationRevision((r) => r + 1);
       syncAnnotationMeta();
     }
-  };
+  }, [bookId, syncAnnotationMeta]);
 
-  const handleClearPageAnnotations = () => {
-    if (clearPageAnnotations(bookId, currentPage)) {
+  const handleClearPageAnnotations = useCallback(() => {
+    if (clearPageAnnotations(bookId, currentPageRef.current)) {
       setAnnotationRevision((r) => r + 1);
       syncAnnotationMeta();
     }
-  };
+  }, [bookId, syncAnnotationMeta]);
 
   // In-Book Full-Text Search
   const handleSearchChange = async (q) => {
@@ -802,30 +836,124 @@ export default function ProBookViewer({
     }
   };
 
-  const togglePanel = (panelName) => {
+  const togglePanel = useCallback((panelName) => {
     setActivePanel((prev) => (prev === panelName ? null : panelName));
-  };
+  }, []);
 
-  const isAudioActive =
-    audioSnapshot.playerState === "playing" ||
-    audioSnapshot.playerState === "paused" ||
-    audioSnapshot.playerState === "loading";
+  const handleVisiblePageChange = useCallback(
+    (p) => updateCurrentPage(p, false, true),
+    [updateCurrentPage]
+  );
+
+  const handleToggleViewMode = useCallback(() => {
+    handleSelectViewMode(viewMode === "vertical" ? "single" : "vertical");
+  }, [viewMode, handleSelectViewMode]);
+
+  const handleToggleAnnotation = useCallback(() => {
+    setIsAnnotationActive((v) => !v);
+  }, []);
+
+  const handleCloseAnnotation = useCallback(() => {
+    setIsAnnotationActive(false);
+  }, []);
+
+  const handleToggleAudioOpen = useCallback(() => {
+    const next = !isAudioOpenRef.current;
+    setIsAudioOpen(next);
+    const snap = intelligentAudioEngine.getSnapshot();
+    if (!next) {
+      if (snap.playerState === "playing" || snap.playerState === "loading") {
+        intelligentAudioEngine.pause("immediate");
+      }
+      return;
+    }
+    // Defer playback start by one animation frame so the bar opens instantly with zero UI freeze
+    const hasCachedPage = Boolean(pageDataMapRef.current?.[currentPageRef.current]);
+    if (snap.playerState !== "playing") {
+      if (hasCachedPage) {
+        requestAnimationFrame(() => {
+          const latestSnap = intelligentAudioEngine.getSnapshot();
+          if (isAudioOpenRef.current && latestSnap.playerState !== "playing") {
+            intelligentAudioEngine.playFrom({
+              sentenceIndex: latestSnap.sentenceIndex || 0,
+              wordIndex: latestSnap.wordIndex || 0,
+            });
+          }
+        });
+      } else {
+        autoContinueNextPageRef.current = {
+          targetSentencePosition: "first",
+          targetSegmentCategory: null,
+        };
+      }
+    }
+  }, []);
+
+  const handleCloseAudio = useCallback(() => {
+    intelligentAudioEngine.pause("immediate");
+    setIsAudioOpen(false);
+  }, []);
+
+  const handleAudioPlay = useCallback((opts) => {
+    intelligentAudioEngine.playFrom(opts);
+  }, []);
+
+  const handleAudioPause = useCallback(() => {
+    intelligentAudioEngine.pause("immediate");
+  }, []);
+
+  const handleAudioStop = useCallback(() => {
+    intelligentAudioEngine.stop();
+  }, []);
+
+  const handleAudioPrev = useCallback(() => {
+    intelligentAudioEngine.prevSentence();
+  }, []);
+
+  const handleAudioNext = useCallback(() => {
+    intelligentAudioEngine.nextSentence();
+  }, []);
+
+  const handleAudioChangeSpeed = useCallback(
+    (spd) => {
+      intelligentAudioEngine.setPlaybackRate(spd);
+      handleUpdateReaderSettings({ defaultSpeed: spd });
+    },
+    [handleUpdateReaderSettings]
+  );
+
+  const handleZoomIn = useCallback(() => {
+    setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)));
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)));
+  }, []);
+
+  const handleResetZoom = useCallback(() => {
+    setZoom(1.0);
+  }, []);
+
+  const handleOpenGoTo = useCallback(() => {
+    setGoToInput(String(currentPageRef.current));
+    togglePanel("goto");
+  }, [togglePanel]);
 
   const handleSelectWordOnPage = useCallback(
     (sIdx, wIdx, clickedPageNum, clickedPageData) => {
       setIsAudioOpen(true);
-      if (clickedPageNum && Number(clickedPageNum) !== Number(currentPage)) {
+      if (clickedPageNum && Number(clickedPageNum) !== Number(currentPageRef.current)) {
         updateCurrentPage(Number(clickedPageNum), false);
       }
       const targetData =
         clickedPageData ||
-        (clickedPageNum ? pageDataMap[clickedPageNum] : null) ||
+        (clickedPageNum ? pageDataMapRef.current?.[clickedPageNum] : null) ||
         activePageData;
       if (targetData) {
         setActivePageData(targetData);
         intelligentAudioEngine.setContext({
           book: effectiveBook,
-          pageNumber: Number(clickedPageNum || currentPage),
+          pageNumber: Number(clickedPageNum || currentPageRef.current),
           totalPages:
             totalPages ||
             effectiveBook?.pages_count ||
@@ -843,7 +971,7 @@ export default function ProBookViewer({
             goToPage(targetPage);
           },
           onEnsurePageExtracted: async (pageNum) => {
-            return await ensurePageExtracted(pageNum || currentPage, false);
+            return await ensurePageExtracted(pageNum || currentPageRef.current, false);
           },
         });
       }
@@ -853,9 +981,7 @@ export default function ProBookViewer({
       });
     },
     [
-      currentPage,
       updateCurrentPage,
-      pageDataMap,
       activePageData,
       effectiveBook,
       totalPages,
@@ -874,17 +1000,14 @@ export default function ProBookViewer({
         color: themeCfg.text,
       }}
     >
-      {/* 1. Classic Top Header Bar */}
+      {/* 1. Clean Top Viewer Bar */}
       <TopHeaderBar
         title={effectiveBook?.title}
         themeCfg={themeCfg}
         currentPage={currentPage}
         totalPages={totalPages}
         isBookmarked={isCurrentBookmarked}
-        viewMode={viewMode}
-        onToggleViewMode={() =>
-          handleSelectViewMode(viewMode === "vertical" ? "single" : "vertical")
-        }
+        activePanel={activePanel}
         onBack={onBack}
         onTogglePanel={togglePanel}
         onToggleBookmark={toggleBookmark}
@@ -892,7 +1015,7 @@ export default function ProBookViewer({
 
       {/* 2. Main Book Viewport (Largest element on screen, responsive across all devices) */}
       <div
-        className="relative flex-1 flex flex-col items-center justify-center overflow-hidden"
+        className="relative flex-1 min-h-0 flex flex-col items-center justify-center overflow-hidden"
         style={{
           filter: brightness < 100 ? `brightness(${brightness}%)` : undefined,
         }}
@@ -924,7 +1047,7 @@ export default function ProBookViewer({
             pdfDoc={pdfDoc}
             totalPages={totalPages}
             currentPage={currentPage}
-            onVisiblePageChange={(p) => updateCurrentPage(p, false, true)}
+            onVisiblePageChange={handleVisiblePageChange}
             zoom={zoom}
             fitMode={fitMode}
             theme={theme}
@@ -939,9 +1062,7 @@ export default function ProBookViewer({
             scrollTriggerPage={scrollTriggerPage}
             activePageData={activePageData}
             pageDataMap={pageDataMap}
-            activeSentenceIndex={audioSnapshot.sentenceIndex}
-            activeWordIndex={audioSnapshot.wordIndex}
-            isAudioActive={isAudioActive && isAudioOpen}
+            isAudioOpen={isAudioOpen}
             wordHighlightEnabled={readerSettings.wordHighlightEnabled !== false}
             sentenceHighlightEnabled={
               readerSettings.sentenceHighlightEnabled !== false
@@ -953,7 +1074,7 @@ export default function ProBookViewer({
           /* Single Page View - Responsive across mobile, tablet, and desktop */
           <div className="w-full h-full overflow-auto flex items-start justify-center p-1 sm:p-3">
             <div className="flex items-center justify-center gap-3 my-auto max-w-full">
-              <div className="relative inline-block shadow-xl rounded-lg overflow-hidden transition-transform max-w-full">
+              <div className="relative inline-block shadow-xl rounded-lg overflow-hidden max-w-full">
                 <PdfPageRenderer
                   pdfDoc={pdfDoc}
                   pageNumber={currentPage}
@@ -963,32 +1084,22 @@ export default function ProBookViewer({
                   themeFilter={themeCfg.pageFilter}
                   themeBg={themeCfg.pageBg}
                 >
-                  {!isAnnotationActive && (
-                    <SmartWordHighlightLayer
-                      pageData={activePageData}
-                      activeSentenceIndex={audioSnapshot.sentenceIndex}
-                      activeWordIndex={audioSnapshot.wordIndex}
-                      isPlayingOrPaused={isAudioActive && isAudioOpen}
-                      wordHighlightEnabled={
-                        readerSettings.wordHighlightEnabled !== false
-                      }
-                      sentenceHighlightEnabled={
-                        readerSettings.sentenceHighlightEnabled !== false
-                      }
-                      highlightColorId={
-                        readerSettings.highlightColorId || "cyan"
-                      }
-                      isAnnotationActive={isAnnotationActive}
-                      onSelectSentenceOrWord={(sIdx, wIdx, pNum) =>
-                        handleSelectWordOnPage(
-                          sIdx,
-                          wIdx,
-                          pNum || currentPage,
-                          activePageData
-                        )
-                      }
-                    />
-                  )}
+                  <SmartWordHighlightLayer
+                    pageData={activePageData}
+                    pageNumber={currentPage}
+                    isAudioOpen={isAudioOpen}
+                    wordHighlightEnabled={
+                      readerSettings.wordHighlightEnabled !== false
+                    }
+                    sentenceHighlightEnabled={
+                      readerSettings.sentenceHighlightEnabled !== false
+                    }
+                    highlightColorId={
+                      readerSettings.highlightColorId || "cyan"
+                    }
+                    isAnnotationActive={isAnnotationActive}
+                    onSelectSentenceOrWord={handleSelectWordOnPage}
+                  />
                   <PageAnnotationLayer
                     bookId={bookId}
                     pageNumber={currentPage}
@@ -1136,53 +1247,44 @@ export default function ProBookViewer({
           />
         )}
 
-        {/* Classic Pen / Annotation Dock */}
-        {isAnnotationActive && (
-          <AnnotationDock
-            activeTool={annotationTool}
-            onSelectTool={setAnnotationTool}
-            activeColor={annotationColor}
-            onSelectColor={setAnnotationColor}
-            strokeWidth={annotationStrokeWidth}
-            onChangeStrokeWidth={setAnnotationStrokeWidth}
-            onUndo={handleUndoAnnotation}
-            onRedo={handleRedoAnnotation}
-            canRedo={canRedoAnnot}
-            onClearPage={handleClearPageAnnotations}
-            hasAnnotations={pageAnnotationCount > 0}
-            onClose={() => setIsAnnotationActive(false)}
-            themeCfg={themeCfg}
-          />
-        )}
       </div>
 
-      {/* 3. Simple Smart Reader Bar (ONLY shown when user clicks the single Smart Reader button) */}
+      {/* 3. Docked Pen / Annotation Bar (Stacks cleanly above Reader Bar & Bottom Bar with ZERO overlap) */}
+      {isAnnotationActive && (
+        <AnnotationDock
+          activeTool={annotationTool}
+          onSelectTool={setAnnotationTool}
+          activeColor={annotationColor}
+          onSelectColor={setAnnotationColor}
+          strokeWidth={annotationStrokeWidth}
+          onChangeStrokeWidth={setAnnotationStrokeWidth}
+          onUndo={handleUndoAnnotation}
+          onRedo={handleRedoAnnotation}
+          canRedo={canRedoAnnot}
+          onClearPage={handleClearPageAnnotations}
+          hasAnnotations={pageAnnotationCount > 0}
+          onClose={handleCloseAnnotation}
+        />
+      )}
+
+      {/* 4. Docked Smart Audio Reader Bar */}
       <IntelligentAudioPlayer
         pageData={activePageData}
-        audioState={audioSnapshot}
         readerSettings={readerSettings}
         isOpen={isAudioOpen}
-        onClose={() => {
-          intelligentAudioEngine.pause();
-          setIsAudioOpen(false);
-        }}
-        onPlay={(opts) => intelligentAudioEngine.playFrom(opts)}
-        onPause={() => intelligentAudioEngine.pause()}
-        onStop={() => intelligentAudioEngine.stop()}
-        onPrevSentence={() => intelligentAudioEngine.prevSentence()}
-        onNextSentence={() => intelligentAudioEngine.nextSentence()}
-        onChangeSpeed={(spd) => {
-          intelligentAudioEngine.setPlaybackRate(spd);
-          handleUpdateReaderSettings({ defaultSpeed: spd });
-        }}
+        onClose={handleCloseAudio}
+        onPlay={handleAudioPlay}
+        onPause={handleAudioPause}
+        onStop={handleAudioStop}
+        onPrevSentence={handleAudioPrev}
+        onNextSentence={handleAudioNext}
+        onChangeSpeed={handleAudioChangeSpeed}
         onUpdateSettings={handleUpdateReaderSettings}
         onRetryExtract={handleRunOcrRefresh}
         isRunningOcr={isRunningOcr}
-        themeCfg={themeCfg}
-        darkMode={theme === "dark" || theme === "dusk"}
       />
 
-      {/* 4. Classic Bottom Toolbar with All Original Controls + 1 Smart Reader Button */}
+      {/* 5. Clean Bottom Viewer Bar */}
       <BottomControlBar
         currentPage={currentPage}
         totalPages={totalPages}
@@ -1190,41 +1292,19 @@ export default function ProBookViewer({
         themeCfg={themeCfg}
         isFullscreen={isFullscreen}
         viewMode={viewMode}
-        onToggleViewMode={() =>
-          handleSelectViewMode(viewMode === "vertical" ? "single" : "vertical")
-        }
+        onToggleViewMode={handleToggleViewMode}
         isAudioOpen={isAudioOpen}
-        onToggleAudioOpen={() => {
-          setIsAudioOpen((prev) => {
-            const next = !prev;
-            if (!next && audioSnapshot.playerState === "playing") {
-              intelligentAudioEngine.pause("immediate");
-            } else if (next && audioSnapshot.playerState !== "playing") {
-              intelligentAudioEngine.playFrom({
-                sentenceIndex: audioSnapshot.sentenceIndex || 0,
-                wordIndex: audioSnapshot.wordIndex || 0,
-              });
-            }
-            return next;
-          });
-        }}
+        onToggleAudioOpen={handleToggleAudioOpen}
         onPrevPage={prevPage}
         onNextPage={nextPage}
-        onOpenGoTo={() => {
-          setGoToInput(String(currentPage));
-          togglePanel("goto");
-        }}
-        onZoomIn={() => setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)))}
-        onZoomOut={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
-        onResetZoom={() => setZoom(1.0)}
-        onTogglePanel={togglePanel}
-        activePanel={activePanel}
-        onToggleBookmark={toggleBookmark}
-        isBookmarked={isCurrentBookmarked}
+        onOpenGoTo={handleOpenGoTo}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onResetZoom={handleResetZoom}
         onToggleFullscreen={toggleFullscreen}
-        onToggleAnnotation={() => setIsAnnotationActive((v) => !v)}
+        onToggleAnnotation={handleToggleAnnotation}
         isAnnotationActive={isAnnotationActive}
-        audioState={audioSnapshot}
+        audioPlayerState={audioPlayerState}
       />
     </div>
   );

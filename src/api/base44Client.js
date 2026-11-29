@@ -223,17 +223,20 @@ function readLocalSettingValue(key) {
 async function fetchServerCatalogStore(collectionName) {
   try {
     const res = await Promise.race([
-      fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}`)),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 2500)),
+      fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}`), {
+        cache: "no-store",
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 4000)),
     ]);
-    if (!res || !res.ok) return { items: [], deletedIds: [] };
+    if (!res || !res.ok) return { items: [], deletedIds: [], ok: false };
     const data = await res.json();
     return {
+      ok: data?.ok !== false,
       items: Array.isArray(data?.items) ? data.items : [],
       deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds : [],
     };
   } catch {
-    return { items: [], deletedIds: [] };
+    return { items: [], deletedIds: [], ok: false };
   }
 }
 
@@ -245,11 +248,19 @@ async function saveToServerCatalogStore(collectionName, item) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ item }),
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("server save timeout")), 3000)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("server save timeout")), 6000)),
     ]);
-    return Boolean(res && res.ok);
-  } catch {
-    return false;
+    if (!res || !res.ok) {
+      const errBody = await res?.json?.().catch(() => null);
+      return { ok: false, error: errBody?.error || `HTTP ${res?.status || 0}` };
+    }
+    const data = await res.json().catch(() => null);
+    if (data && data.ok === true) {
+      return { ok: true, verified: Boolean(data.verified) };
+    }
+    return { ok: false, error: data?.error || "Unverified server response" };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Server save network error" };
   }
 }
 
@@ -259,11 +270,19 @@ async function deleteFromServerCatalogStore(collectionName, docId) {
       fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`), {
         method: "DELETE",
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("server delete timeout")), 3000)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("server delete timeout")), 6000)),
     ]);
-    return Boolean(res && res.ok);
-  } catch {
-    return false;
+    if (!res || !res.ok) {
+      const errBody = await res?.json?.().catch(() => null);
+      return { ok: false, error: errBody?.error || `HTTP ${res?.status || 0}` };
+    }
+    const data = await res.json().catch(() => null);
+    if (data && data.ok === true) {
+      return { ok: true, verified: Boolean(data.verified) };
+    }
+    return { ok: false, error: data?.error || "Unverified server delete response" };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Server delete network error" };
   }
 }
 
@@ -708,38 +727,6 @@ function createPublicCatalogEntity({
           }
         }
 
-        // Auto-backup any locally cached items (e.g. books or settings saved in browser IndexedDB)
-        // that are not yet present in the server disk store (data-export/live_catalog_store.json)
-        if (Array.isArray(cached) && cached.length > 0) {
-          const serverKeys = new Set(
-            (serverStore.items || []).map((it) =>
-              collectionName === "app_settings"
-                ? String(it?.setting_key || it?.id || "")
-                : String(it?.id || "")
-            )
-          );
-          const deletedSet = getDeletedIds();
-          const missingOnServer = cached.filter((it) => {
-            if (!it) return false;
-            const k =
-              collectionName === "app_settings"
-                ? String(it.setting_key || it.id || "")
-                : String(it.id || "");
-            if (!k || deletedSet.has(k) || deletedSet.has(sanitizeId(k))) return false;
-            if (collectionName === "app_settings" && it.updated_date === SEED_BASELINE_ISO) {
-              return false;
-            }
-            return !serverKeys.has(k);
-          });
-          if (missingOnServer.length > 0) {
-            fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}`), {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ items: missingOnServer }),
-            }).catch(() => {});
-          }
-        }
-
         const mergedWithServer = mergeServerStoreItems(cached, serverStore.items);
         const base = mergeSeedWithItems(mergedWithServer);
         const withPending = applyPendingOpsToCatalogList(collectionName, base, sanitizeFn);
@@ -863,19 +850,21 @@ function createPublicCatalogEntity({
     if (ops.length === 0) return;
 
     for (const op of ops) {
-      // Always push pending operations to the 100% free local Express server store first
-      let serverOk = false;
+      let serverRes = { ok: false };
       if (op.op === "delete") {
-        serverOk = await deleteFromServerCatalogStore(collectionName, op.docId).catch(() => false);
+        serverRes = await deleteFromServerCatalogStore(collectionName, op.docId).catch(() => ({ ok: false }));
       } else if ((op.op === "create" || op.op === "update") && op.payload) {
-        serverOk = await saveToServerCatalogStore(collectionName, op.payload).catch(() => false);
+        serverRes = await saveToServerCatalogStore(collectionName, op.payload).catch(() => ({ ok: false }));
       }
-      if (serverOk && (collectionName === "app_settings" || !canAttemptFirestoreWrite())) {
+      if (serverRes.ok && !canAttemptFirestoreWrite()) {
         clearPendingCatalogOp(collectionName, op.docId);
         continue;
       }
 
-      if (!canAttemptFirestoreWrite() || collectionName === "app_settings") continue;
+      if (!canAttemptFirestoreWrite()) {
+        if (serverRes.ok) clearPendingCatalogOp(collectionName, op.docId);
+        continue;
+      }
       try {
         if (op.op === "delete") {
           await deleteDoc(doc(db, collectionName, op.docId)).catch((e) => {
@@ -894,7 +883,11 @@ function createPublicCatalogEntity({
       } catch (err) {
         if (isQuotaExceededError(err)) {
           markWriteQuotaExhausted();
+          if (serverRes.ok) clearPendingCatalogOp(collectionName, op.docId);
           break;
+        }
+        if (serverRes.ok) {
+          clearPendingCatalogOp(collectionName, op.docId);
         }
       }
     }
@@ -1030,7 +1023,7 @@ function createPublicCatalogEntity({
         const deleted = getDeletedIds();
 
         let docs = localBefore;
-        if (canAttemptFirestoreWrite() && collectionName !== "app_settings") {
+        if (canAttemptFirestoreWrite()) {
           try {
             const snap = await Promise.race([
               getDocs(collection(db, collectionName)),
@@ -1039,12 +1032,6 @@ function createPublicCatalogEntity({
             const remoteDocs = extractDocsFromSnapshot(snap, deleted);
             if (Array.isArray(remoteDocs) && remoteDocs.length > 0) {
               docs = remoteDocs;
-              // Automatically back up any cloud records to the 100% free local server store (data-export/*.json)
-              fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}`), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ items: remoteDocs }),
-              }).catch(() => {});
             }
           } catch (err) {
             if (isQuotaExceededError(err)) {
@@ -1169,34 +1156,59 @@ function createPublicCatalogEntity({
           (x) => x.id !== item.id && (collectionName !== "app_settings" || x.setting_key !== item.setting_key)
         ),
       ]);
-      const [, serverSaved] = await Promise.all([
+      const [, serverRes] = await Promise.all([
         cacheAll([item]).catch(() => false),
-        saveToServerCatalogStore(collectionName, item).catch(() => false),
+        saveToServerCatalogStore(collectionName, item),
       ]);
-      if (serverSaved) {
-        clearPendingCatalogOp(collectionName, item.id);
-      }
-      dispatchChanged();
 
-      if (canAttemptFirestoreWrite() && collectionName !== "app_settings") {
-        writeDocSafelyToFirestore(item.id, item, item)
-          .then((saved) => {
-            clearPendingCatalogOp(collectionName, item.id);
-            if (saved && saved.updated_date !== item.updated_date) {
-              memCache = deduplicateSettingsIfNeeded([
-                saved,
-                ...(memCache || []).filter(
-                  (x) => x.id !== saved.id && (collectionName !== "app_settings" || x.setting_key !== saved.setting_key)
-                ),
-              ]);
-              cacheAll([saved]).catch(() => {});
-              saveToServerCatalogStore(collectionName, saved).catch(() => {});
-            }
-          })
-          .catch((error) => {
+      let firestoreSaved = false;
+      let firestoreErr = null;
+      if (canAttemptFirestoreWrite()) {
+        if (serverRes.ok) {
+          // Server disk persistence already verified; mirror to Firestore asynchronously
+          writeDocSafelyToFirestore(item.id, item, item)
+            .then((saved) => {
+              clearPendingCatalogOp(collectionName, item.id);
+              if (saved && saved.updated_date !== item.updated_date) {
+                memCache = deduplicateSettingsIfNeeded([
+                  saved,
+                  ...(memCache || []).filter(
+                    (x) => x.id !== saved.id && (collectionName !== "app_settings" || x.setting_key !== saved.setting_key)
+                  ),
+                ]);
+                cacheAll([saved]).catch(() => {});
+              }
+            })
+            .catch((error) => {
+              if (isQuotaExceededError(error)) markWriteQuotaExhausted();
+            });
+        } else {
+          // Server store failed — await Firestore as backup persistence
+          try {
+            const saved = await writeDocSafelyToFirestore(item.id, item, item);
+            firestoreSaved = Boolean(saved);
+          } catch (error) {
+            firestoreErr = error;
             if (isQuotaExceededError(error)) markWriteQuotaExhausted();
-          });
+          }
+        }
       }
+
+      if (serverRes.ok || firestoreSaved) {
+        clearPendingCatalogOp(collectionName, item.id);
+        dispatchChanged();
+        return item;
+      }
+
+      // If browser is online and BOTH server persistence and Firestore failed, surface real failure
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      if (isOnline) {
+        throw new Error(
+          `تعذر حفظ البيانات في الخادم (${serverRes.error || firestoreErr?.message || "خطأ غير معروف"})`
+        );
+      }
+
+      dispatchChanged();
       return item;
     },
 
@@ -1256,36 +1268,58 @@ function createPublicCatalogEntity({
           (collectionName !== "app_settings" || x.setting_key !== updated.setting_key)
       );
       memCache = [updated, ...filtered];
-      const [, serverSaved] = await Promise.all([
+      const [, serverRes] = await Promise.all([
         cacheAll([updated]).catch(() => false),
-        saveToServerCatalogStore(collectionName, updated).catch(() => false),
+        saveToServerCatalogStore(collectionName, updated),
       ]);
-      if (serverSaved) {
-        clearPendingCatalogOp(collectionName, updated.id);
-      }
-      dispatchChanged();
 
-      if (canAttemptFirestoreWrite() && collectionName !== "app_settings") {
-        writeDocSafelyToFirestore(updated.id, updated, existing)
-          .then((saved) => {
-            clearPendingCatalogOp(collectionName, updated.id);
-            if (saved && (saved.updated_date !== updated.updated_date || saved.created_date !== updated.created_date)) {
-              memCache = [
-                saved,
-                ...(memCache || []).filter(
-                  (x) =>
-                    x.id !== saved.id &&
-                    (collectionName !== "app_settings" || x.setting_key !== saved.setting_key)
-                ),
-              ];
-              cacheAll([saved]).catch(() => {});
-              saveToServerCatalogStore(collectionName, saved).catch(() => {});
-            }
-          })
-          .catch((error) => {
+      let firestoreSaved = false;
+      let firestoreErr = null;
+      if (canAttemptFirestoreWrite()) {
+        if (serverRes.ok) {
+          writeDocSafelyToFirestore(updated.id, updated, existing)
+            .then((saved) => {
+              clearPendingCatalogOp(collectionName, updated.id);
+              if (saved && (saved.updated_date !== updated.updated_date || saved.created_date !== updated.created_date)) {
+                memCache = [
+                  saved,
+                  ...(memCache || []).filter(
+                    (x) =>
+                      x.id !== saved.id &&
+                      (collectionName !== "app_settings" || x.setting_key !== saved.setting_key)
+                  ),
+                ];
+                cacheAll([saved]).catch(() => {});
+              }
+            })
+            .catch((error) => {
+              if (isQuotaExceededError(error)) markWriteQuotaExhausted();
+            });
+        } else {
+          try {
+            const saved = await writeDocSafelyToFirestore(updated.id, updated, existing);
+            firestoreSaved = Boolean(saved);
+          } catch (error) {
+            firestoreErr = error;
             if (isQuotaExceededError(error)) markWriteQuotaExhausted();
-          });
+          }
+        }
       }
+
+      if (serverRes.ok || firestoreSaved) {
+        clearPendingCatalogOp(collectionName, updated.id);
+        dispatchChanged();
+        return updated;
+      }
+
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      if (isOnline) {
+        throw new Error(
+          `تعذر تحديث البيانات في الخادم (${serverRes.error || firestoreErr?.message || "خطأ غير معروف"})`
+        );
+      }
+
+      dispatchChanged();
       return updated;
     },
 
@@ -1301,19 +1335,17 @@ function createPublicCatalogEntity({
         memCache = memCache.filter((x) => x.id !== rawId && x.id !== cleanId);
       }
       enqueueCatalogOp({ collectionName, op: "delete", docId: rawId, cleanId });
-      const [, , serverDelOk] = await Promise.all([
+      const [, , serverDelRes] = await Promise.all([
         deleteCached ? deleteCached(rawId).catch(() => false) : Promise.resolve(true),
         deleteCached && cleanId !== rawId ? deleteCached(cleanId).catch(() => false) : Promise.resolve(true),
-        deleteFromServerCatalogStore(collectionName, rawId).catch(() => false),
-        cleanId !== rawId ? deleteFromServerCatalogStore(collectionName, cleanId).catch(() => false) : Promise.resolve(true),
+        deleteFromServerCatalogStore(collectionName, rawId),
+        cleanId !== rawId ? deleteFromServerCatalogStore(collectionName, cleanId) : Promise.resolve({ ok: true }),
       ]);
-      if (serverDelOk) {
-        clearPendingCatalogOp(collectionName, rawId);
-      }
-      dispatchChanged();
 
-      if (canAttemptFirestoreWrite() && collectionName !== "app_settings") {
-        (async () => {
+      let firestoreDeleted = false;
+      let firestoreErr = null;
+      if (canAttemptFirestoreWrite()) {
+        const doFirestoreDelete = async () => {
           let lastErr = null;
           try {
             await deleteDoc(doc(db, collectionName, rawId));
@@ -1328,25 +1360,47 @@ function createPublicCatalogEntity({
               lastErr = lastErr || error;
             }
           }
-          if (!lastErr) {
-            clearPendingCatalogOp(collectionName, rawId);
-          } else if (isQuotaExceededError(lastErr)) {
-            markWriteQuotaExhausted();
+          if (lastErr) {
+            if (isQuotaExceededError(lastErr)) markWriteQuotaExhausted();
+            throw lastErr;
           }
-        })();
+          return true;
+        };
+
+        if (serverDelRes.ok) {
+          doFirestoreDelete().catch(() => {});
+        } else {
+          try {
+            firestoreDeleted = await doFirestoreDelete();
+          } catch (error) {
+            firestoreErr = error;
+          }
+        }
       }
-      return { id: rawId, deleted: true };
+
+      if (serverDelRes.ok || firestoreDeleted) {
+        clearPendingCatalogOp(collectionName, rawId);
+        dispatchChanged();
+        return { id: rawId, deleted: true, verified: true };
+      }
+
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      if (isOnline) {
+        throw new Error(
+          `تعذر حذف العنصر من الخادم (${serverDelRes.error || firestoreErr?.message || "خطأ غير معروف"})`
+        );
+      }
+
+      dispatchChanged();
+      return { id: rawId, deleted: true, verified: false };
     },
     flushPending: flushPendingForThisCollection,
     syncFromServer: () => fetchFromFirestore({ notifyOnDiff: true }),
     subscribeRealtime() {
-      // Poll the 100% free local server catalog store instead of opening costly Firestore collection onSnapshot listeners
+      // Sync is driven cleanly by contentSyncEngine (visibility/online/explicit refresh)
+      // instead of aggressive background polling timers per collection.
       if (realtimeUnsub) return realtimeUnsub;
-      const timer = setInterval(() => {
-        fetchFromFirestore({ notifyOnDiff: true }).catch(() => {});
-      }, 60000);
       realtimeUnsub = () => {
-        clearInterval(timer);
         realtimeUnsub = null;
       };
       return realtimeUnsub;

@@ -11,9 +11,33 @@
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
-import Tesseract from "tesseract.js";
+import {
+  processPdfImageOcr,
+  rejoinFragmentedUrduArabicLettersServer,
+  detectIsUrduScriptServer,
+  canonicalizeTextForLanguageServer,
+  scoreRtlPlausibilityServer,
+  cleanAndNormalizeOcrText,
+} from "./ocrService";
+import {
+  diacritizeArabicContextually,
+  processArabicLinguisticsAndVocalization,
+  processUrduLinguisticsAndPhonetics,
+} from "../src/lib/intelligentReader/linguisticAccuracyAndQA.js";
+
+export {
+  processPdfImageOcr,
+  rejoinFragmentedUrduArabicLettersServer,
+  detectIsUrduScriptServer,
+  canonicalizeTextForLanguageServer,
+  scoreRtlPlausibilityServer,
+  cleanAndNormalizeOcrText,
+  diacritizeArabicContextually,
+  processArabicLinguisticsAndVocalization,
+  processUrduLinguisticsAndPhonetics,
+};
 
 export const intelligentReaderRouter = express.Router();
 
@@ -544,710 +568,46 @@ setTimeout(() => {
   getFullQuranIndex().catch(() => {});
 }, 250);
 
-// ─── Helper: Server-side Presentation Forms Normalization, Visual LTR Reversal Fix & Letter Rejoiner ───
-const STRICTLY_WORD_FINAL_SERVER = new Set(["ے", "ں", "ة", "ى", "ۃ"]);
-const NON_CONNECTING_AFTER_SERVER = new Set([
-  "ا", "آ", "أ", "إ", "ٱ", "د", "ڈ", "ذ", "ر", "ڑ", "ز", "ژ", "و", "ؤ", "ے", "ں", "ة", "ۃ", "ى",
-]);
-
-const KNOWN_WORDS_SERVER_LIST = [
-  "کے", "کی", "کا", "کو", "سے", "نے", "پر", "میں", "ہے", "ہیں",
-  "تھا", "تھے", "تھی", "اور", "یہ", "وہ", "اس", "ان", "اب", "جب",
-  "تب", "سب", "رب", "دل", "دم", "غم", "کم", "ہم", "تم", "جو", "تو",
-  "بھی", "ہی", "نہ", "نا", "کہ", "ہر", "اک", "ایک", "دو", "تین", "چار", "پانچ",
-  "آپ", "خود", "کچھ", "کوئی", "کس", "کسی", "کون", "کیا", "کیوں", "کیسے",
-  "کہاں", "جہاں", "وہاں", "یہاں", "اگر", "مگر", "لیکن", "بلکہ", "تاکہ",
-  "کیونکہ", "چونکہ", "لہذا", "یعنی", "صرف", "فقط", "بالکل",
-  "بہت", "زیادہ", "تھوڑا", "پورا", "سارا", "سارے", "ساری", "اپنا", "اپنے", "اپنی",
-  "ہمارا", "ہمارے", "ہماری", "تمہارا", "تمہارے", "تمہاری", "جن", "جنہیں", "جس", "جسے",
-  "اندر", "باہر", "اوپر", "نیچے", "آگے", "پیچھے", "پہلے", "بعد", "ساتھ", "بغیر", "لیے",
-  "ہو", "ہوا", "ہوئے", "ہوئی", "ہوتا", "ہوتے", "ہوتی", "ہونا", "ہونے", "ہوگا", "ہوگی", "ہوں",
-  "کر", "کرا", "کرے", "کریں", "کرتا", "کرتے", "کرتی", "کرنا", "کرنے", "کیے",
-  "رہا", "رہے", "رہی", "رہنا", "رہتا", "رہتے", "رہتی", "جائے", "جائیں", "جاتا", "جاتے", "جاتی",
-  "آیا", "آئے", "آئی", "آتا", "آتے", "آتی", "آنا", "آنے", "لانا", "لانے", "لاتا", "لاتے",
-  "دیا", "دیے", "دیتا", "دیتے", "دیتی", "دینا", "دینے", "لیا", "لیتا", "لیتے", "لینا",
-  "کہا", "کہتے", "کہتا", "کہتی", "کہنا", "فرمایا", "فرماتے", "سمجھنا", "سمجھتا", "سمجھتے",
-  "چاہیے", "سکتا", "سکتے", "سکتی", "لگا", "لگے", "لگی", "پڑا", "پڑے", "پڑی", "پیدا",
-  "وسوسہ", "وسوسے", "وساوس", "شیطان", "شیاطین", "انسان", "مسلمان", "مسلمانوں",
-  "مومن", "مومنین", "ایمان", "اسلام", "قرآن", "حدیث", "سنت", "نماز", "روزہ", "زکوۃ", "حج",
-  "علاج", "شفا", "ذکر", "اذکار", "دعا", "دعائیں", "توبہ", "استغفار", "اللہ", "تعالیٰ", "تعالی",
-  "رسول", "نبی", "کریم", "صحابہ", "کرام", "رضی", "عنہ", "عنہم", "عنہا", "رحمہ",
-  "ہتھیار", "ذریعے", "ذریعہ", "دلوں", "شکوک", "شبہات", "شک", "شبہ", "اتنا", "مضبوط",
-  "متاثر", "نہیں", "کبھی", "ایسے", "ایسا", "ایسی", "خیالات", "خیال", "زبان", "گوارا",
-  "عرض", "برا", "خوفزدہ", "خوف", "خالص", "علامت", "بات", "روشن", "دلیل", "طریقہ",
-  "عقیدہ", "فائدہ", "قاعدہ", "مسئلہ", "مسائل", "حکم", "احکام", "علم", "علماء", "کتاب",
-  "من", "عن", "في", "فى", "على", "إلى", "مع", "بين", "عند", "حتى", "قد", "لا", "ما", "هو", "هي", "هم",
-  "ثم", "بل", "أن", "إن", "قال", "كان", "كانت", "ذلك", "ذلک", "هذا", "هذه", "الذي", "التي", "الذين",
-  "الحمد", "للہ", "لله", "الله", "اللهم", "العالمین", "العالمين", "الرحمن", "الرحیم", "الرحيم",
-  "صریح", "صريح", "الایمان", "الإيمان", "شر", "الوسواس", "الخناس", "یوسوس", "يوسوس",
-  "صدور", "الناس", "اعوذ", "أعوذ", "برب", "كيف", "کیف", "تنقذ", "نفسك", "نفسک", "ورطة", "ورطۃ",
-  "الوسوسة", "الوسوسۃ", "الشيطان", "واضع", "خطمه", "قلب", "ابن", "آدم", "حاشية", "حاشیہ",
-  "نیت", "نیتوں", "نیتیں", "اخلاص", "اعمال", "عمل", "مقصد", "مقاصد", "بندہ", "بندے", "ثواب", "اجر", "ہجرت", "دنیا", "آخرت",
-];
-
-const KNOWN_WORDS_SERVER_SET = new Set(KNOWN_WORDS_SERVER_LIST);
-const SORTED_KNOWN_WORDS_SERVER = [...KNOWN_WORDS_SERVER_LIST]
-  .filter((w) => w.length >= 2)
-  .sort((a, b) => b.length - a.length);
-
-const DUAL_JOINING_SERVER_REGEX = /^[بپتٹثجچحخسشصضطظعغفقکكگلمنہهھیيئ]$/;
-const SINGLE_LETTER_SERVER_REGEX = /^[\u0600-\u06FF\u0750-\u077F][\u064B-\u065F\u0670]*$/;
-
-export function canonicalizeTextForLanguageServer(text: string, isArabic: boolean): string {
-  if (!text) return "";
-  const s = String(text);
-  if (isArabic) {
-    return s
-      .replace(/\u06C1/g, "\u0647") // ہ -> ه
-      .replace(/\u06A9/g, "\u0643") // ک -> ك
-      .replace(/\u06CC/g, "\u064A") // ی -> ي
-      .replace(/\u06D2/g, "\u0649") // ے -> ى
-      .replace(/[\u06C2\u06C3]/g, "\u0629") // ۂ/ۃ -> ة
-      .replace(/\u06D4/g, "."); // ۔ -> .
-  }
-  return s
-    .replace(/\u0643/g, "\u06A9") // ك -> ک
-    .replace(/[\u0649\u064A]/g, "\u06CC") // ى / ي -> ی (critical so ur-PK-AsadNeural never reads Alef Maksura ى as Fatha/Alif)
-    .replace(/\u0647/g, "\u06C1"); // ه -> ہ
-}
-
-function scoreRtlPlausibilityServer(text: string): {
-  score: number;
-  recognizedWords: number;
-  totalWords: number;
-  initialFinalViolations: number;
-} {
-  const clean = String(text || "")
-    .replace(/[\u064B-\u065F\u0670]/g, "")
-    .trim();
-  if (!clean) return { score: 0, recognizedWords: 0, totalWords: 0, initialFinalViolations: 0 };
-
-  const words = clean
-    .split(/\s+/)
-    .map((w) => w.replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]—–-]/g, ""))
-    .filter((w) => w.length >= 2);
-
-  if (words.length === 0) {
-    return { score: 0, recognizedWords: 0, totalWords: 0, initialFinalViolations: 0 };
-  }
-
-  let score = 0;
-  let recognizedWords = 0;
-  let initialFinalViolations = 0;
-
-  for (const w of words) {
-    const asAr = canonicalizeTextForLanguageServer(w, true);
-    const asUr = canonicalizeTextForLanguageServer(w, false);
-
-    if (KNOWN_WORDS_SERVER_SET.has(w) || KNOWN_WORDS_SERVER_SET.has(asAr) || KNOWN_WORDS_SERVER_SET.has(asUr)) {
-      score += 4;
-      recognizedWords++;
-      continue;
-    }
-
-    if (/^[ےںةۃ]/.test(w)) {
-      score -= 6;
-      initialFinalViolations++;
-      continue;
-    }
-
-    if (/^(?:ال|وال|بال|فال|كال|لل)[\u0621-\u06D3]{2,}$/.test(asAr)) {
-      score += 3;
-      recognizedWords++;
-      continue;
-    }
-
-    if (/[ےںةۃى]$/.test(w) || /(?:وں|یں|ات|ان|ین|ين|ون|ہا|ها|ہم|هم|کم|كم|نا|تہ|نہ|یہ)$/.test(w)) {
-      score += 2;
-      recognizedWords++;
-      continue;
-    }
-
-    if (w.length >= 4 && w.endsWith("لا") && !w.startsWith("ال")) {
-      score -= 3;
-    }
-  }
-
-  return { score, recognizedWords, totalWords: words.length, initialFinalViolations };
-}
-
-function detectAndFixVisualRtlReversalServer(lineText: string): string {
-  const line = String(lineText || "").trim();
-  if (!line || line.length < 3 || !/[\u0600-\u06FF\u0750-\u077F]/.test(line)) {
-    return line;
-  }
-
-  const forwardStats = scoreRtlPlausibilityServer(line);
-  // If there are no word-initial [ےںةۃ] violations, NEVER reverse tokens (which could turn "نیت" into "تین")
-  if (forwardStats.initialFinalViolations === 0) {
-    return line;
-  }
-
-  const wholeReversed = [...line].reverse().join("");
-  const wholeRevStats = scoreRtlPlausibilityServer(wholeReversed);
-
-  const perTokenReversed = line
-    .split(/\s+/)
-    .map((tk) => (/[\u0600-\u06FF\u0750-\u077F]/.test(tk) ? [...tk].reverse().join("") : tk))
-    .join(" ");
-  const tokenRevStats = scoreRtlPlausibilityServer(perTokenReversed);
-
-  let bestText = line;
-  let bestScore = forwardStats.score;
-
-  if (
-    wholeRevStats.initialFinalViolations === 0 &&
-    wholeRevStats.score >= bestScore + 6 &&
-    wholeRevStats.recognizedWords > forwardStats.recognizedWords
-  ) {
-    bestText = wholeReversed;
-    bestScore = wholeRevStats.score;
-  }
-  if (
-    tokenRevStats.initialFinalViolations === 0 &&
-    tokenRevStats.score >= bestScore + 6 &&
-    tokenRevStats.recognizedWords > forwardStats.recognizedWords
-  ) {
-    bestText = perTokenReversed;
-  }
-
-  return bestText;
-}
-
-function segmentLetterRunServer(letterTokens: string[]): string[] {
-  const n = letterTokens.length;
-  if (n === 0) return [];
-  if (n === 1) return [letterTokens[0]];
-
-  const bases = letterTokens.map((t) =>
-    t.replace(/[\u064B-\u065F\u0670۔،؛؟!:"'«»﴿﴾\(\)\[\]]/g, "")
-  );
-
-  const matchKnownWordAt = (startIdx: number): number => {
-    if (letterTokens.length - startIdx < 2) return 0;
-    const sub = bases.slice(startIdx, Math.min(letterTokens.length, startIdx + 10)).join("");
-    for (const kw of SORTED_KNOWN_WORDS_SERVER) {
-      if (sub.startsWith(kw)) {
-        const afterIdx = startIdx + kw.length;
-        const nextTwo = bases.slice(afterIdx, afterIdx + 2).join("");
-        if ((nextTwo === "وں" || nextTwo === "یں") && kw.length >= 3) {
-          return kw.length + 2;
-        }
-        return kw.length;
-      }
-    }
-    return 0;
-  };
-
-  const resultWords: string[] = [];
-  let currentWord = "";
-  let currentClean = "";
-  let idx = 0;
-
-  while (idx < letterTokens.length) {
-    if (!currentWord) {
-      const matchLen = matchKnownWordAt(idx);
-      if (matchLen >= 2) {
-        let built = "";
-        for (let m = 0; m < matchLen; m++) {
-          built += letterTokens[idx + m];
-          if (/[۔،؛؟!:]$/.test(letterTokens[idx + m])) {
-            idx += m + 1;
-            resultWords.push(built);
-            built = "";
-            break;
-          }
-        }
-        if (built) {
-          resultWords.push(built);
-          idx += matchLen;
-        }
-        continue;
-      }
-    }
-
-    const piece = letterTokens[idx];
-    const baseChar = bases[idx];
-    const hasTrailingPunct = /[۔،؛؟!:]$/.test(piece);
-
-    currentWord += piece;
-    currentClean += baseChar;
-    idx++;
-
-    if (hasTrailingPunct) {
-      resultWords.push(currentWord);
-      currentWord = "";
-      currentClean = "";
-      continue;
-    }
-
-    if (STRICTLY_WORD_FINAL_SERVER.has(baseChar) && currentClean.length >= 2) {
-      resultWords.push(currentWord);
-      currentWord = "";
-      currentClean = "";
-      continue;
-    }
-
-    if (baseChar === "ہ" && currentClean.length >= 3) {
-      resultWords.push(currentWord);
-      currentWord = "";
-      currentClean = "";
-      continue;
-    }
-
-    if (KNOWN_WORDS_SERVER_SET.has(currentClean) && idx < letterTokens.length) {
-      const nextTwo = bases.slice(idx, idx + 2).join("");
-      if (nextTwo !== "وں" && nextTwo !== "یں") {
-        resultWords.push(currentWord);
-        currentWord = "";
-        currentClean = "";
-        continue;
-      }
-    }
-
-    if (
-      currentClean.length >= 2 &&
-      idx < letterTokens.length &&
-      (NON_CONNECTING_AFTER_SERVER.has(baseChar) || currentClean.length >= 3)
-    ) {
-      if (matchKnownWordAt(idx) >= 2) {
-        resultWords.push(currentWord);
-        currentWord = "";
-        currentClean = "";
-        continue;
-      }
-    }
-  }
-
-  if (currentWord) resultWords.push(currentWord);
-  return resultWords;
-}
-
-export function rejoinFragmentedUrduArabicLettersServer(rawText: string): string {
-  if (!rawText) return "";
-  const s = String(rawText)
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
-    .replace(/[\uFBA6-\uFBA9]/g, "ہ")
-    .replace(/[\uFBAA-\uFBAD]/g, "ھ")
-    .replace(/[\uFBFC-\uFBFF]/g, "ی")
-    .replace(/[\uFBAE\uFBAF]/g, "ے")
-    .replace(/[\uFB8E-\uFB91]/g, "ک")
-    .replace(/[\uFB92-\uFB95]/g, "گ")
-    .replace(/[\uFB9E\uFB9F]/g, "ں")
-    .replace(/[\uFB66-\uFB69]/g, "ٹ")
-    .replace(/[\uFB88\uFB89]/g, "ڈ")
-    .replace(/[\uFB8C\uFB8D]/g, "ڑ")
-    .replace(/[\uFB56-\uFB59]/g, "پ")
-    .replace(/[\uFB7A-\uFB7D]/g, "چ")
-    .replace(/[\uFB8A\uFB8B]/g, "ژ")
-    .replace(/[\uFB50-\uFDF9\uFDFC\uFDFE-\uFDFF\uFE70-\uFEFF]+/g, (m) =>
-      m.normalize("NFKC")
-    );
-
-  const lines = s.split(/\n+/);
-  return lines
-    .map((rawLine) => {
-      const line = detectAndFixVisualRtlReversalServer(rawLine.trim());
-      const rawTokens = line.split(/\s+/).filter(Boolean);
-      if (rawTokens.length < 2) return line;
-      const isSingle = (tk: string) =>
-        SINGLE_LETTER_SERVER_REGEX.test(tk.replace(/[۔،؛؟!:"'«»﴿﴾\(\)\[\]]/g, ""));
-      if (rawTokens.filter(isSingle).length < 2) {
-        return detectAndFixVisualRtlReversalServer(rawTokens.join(" "));
-      }
-
-      const out: string[] = [];
-      let i = 0;
-      while (i < rawTokens.length) {
-        if (isSingle(rawTokens[i])) {
-          let j = i;
-          while (j < rawTokens.length && isSingle(rawTokens[j])) j++;
-          if (j - i === 1) {
-            const ch = rawTokens[i];
-            if (
-              ch !== "و" &&
-              out.length > 0 &&
-              DUAL_JOINING_SERVER_REGEX.test(out[out.length - 1].slice(-1))
-            ) {
-              out[out.length - 1] += ch;
-            } else {
-              out.push(ch);
-            }
-            i++;
-            continue;
-          }
-          const reconstructed = segmentLetterRunServer(rawTokens.slice(i, j));
-          out.push(...reconstructed);
-          i = j;
-        } else {
-          out.push(rawTokens[i]);
-          i++;
-        }
-      }
-      return detectAndFixVisualRtlReversalServer(out.join(" "));
-    })
-    .join("\n")
-    .trim();
-}
-
-export function detectIsUrduScriptServer(text: string): boolean {
-  const s = rejoinFragmentedUrduArabicLettersServer(text);
-  if (!s) return false;
-  const sUrNorm = s
-    .replace(/\u0643/g, "\u06A9")
-    .replace(/[\u0649\u064A]/g, "\u06CC")
-    .replace(/\u0647/g, "\u06C1");
-  const strictUrduChars = (s.match(/[ٹڈڑںےھپچژگ]/g) || []).length;
-  const exclusiveUrduWords = (
-    sUrNorm.match(
-      /(?:^|\s)(?:کے|کی|کا|میں|ہے|ہیں|تھا|تھے|تھی|تھیں|اور|پر|سے|کو|نے|بھی|کیونکہ|لیکن|تاکہ|ہوتا|ہوتی|ہوتے|ہوئی|ہوئے|ہوگا|ہوگی|ہوں|کرتا|کرتے|کرتی|کیا|کیے|کئے|گیا|گئی|گئے|رہا|رہی|رہے|جائے|والا|والے|والی|لیے|لئے|ساتھ|بغیر|ذریعہ|ذریعے|تحت|متعلق|اندر|باہر|پہلے|فرمایا|فرماتے|وسوسے|آپ|اپنے|اپنی|اپنا|نہیں|کبھی|ایسے|جنہیں|سمجھنا|ہونا|چاہیے|چاہئے|سکتا|سکتے|سکتی|کیوں|کیسے|کہاں|یہاں|وہاں|معلومات|وضاحت|تعریف|رہنمائیاں|نشانیاں|بیماریاں|طریقے)(?=\s|$|[۔،؟!:])/g
-    ) || []
-  ).length;
-
-  const arabicAlMatches = (
-    s.match(/(?:^|\s)(?:ال|وال|بال|كال|فال|لل)[\u0621-\u064A\u0671-\u06D3]{2,}/g) || []
-  ).length;
-  const arabicMarkers = (
-    s.match(
-      /(?:^|\s)(?:الحمد|لله|للہ|رب|العالمين|العالمین|قال|رسول|النبي|صلى|صلی|وسلم|رضي|رضی|اللهم|أعوذ|اعوذ|بالله|باللہ|من|في|على|إلى|عن|مع|بين|عند|حتى|أن|إن|قد|لم|لن|لا|ما|هو|هي|هم|كان|كانت|ذلك|ذَلِكَ|ذلک|هذا|هذه|الذي|التي|الذين|صريح|صَرِيحُ|الإيمان|الْإِيمَانِ|كيف|کیف|تنقذ|نفسك|نفسک|ورطة|ورطۃ|الوسوسة|الوسوسۃ|إغاثة|القاعدة|الفقهية|الدعاء)(?=\s|$|[۔.،؛؟!:"'»﴾])/g
-    ) || []
-  ).length;
-  const strictArabicChars = (s.match(/[ةإأؤئ]/g) || []).length;
-  const tashkeelCount = (s.match(/[\u064B-\u0652\u0670]/g) || []).length;
-
-  const urduScore = strictUrduChars * 2.5 + exclusiveUrduWords * 3.5;
-  const arabicScore =
-    arabicMarkers * 2.5 +
-    arabicAlMatches * 2.5 +
-    strictArabicChars * 1.5 +
-    (tashkeelCount >= 3 ? 3 : 0);
-
-  if (urduScore === 0) return false;
-  if (exclusiveUrduWords >= 1 && strictUrduChars >= 1 && tashkeelCount < 4) {
-    return true;
-  }
-  if (exclusiveUrduWords >= 2 && arabicAlMatches <= 1 && tashkeelCount < 4) {
-    return true;
-  }
-  return urduScore >= arabicScore;
-}
-
-// Persistent Tesseract Worker Pool for fast server-side visual OCR with bounding boxes
-let _tesseractWorkerPromise: Promise<any> | null = null;
-async function getTesseractWorker() {
-  if (!_tesseractWorkerPromise) {
-    _tesseractWorkerPromise = Tesseract.createWorker("urd+ara").catch((err) => {
-      _tesseractWorkerPromise = null;
-      throw err;
-    });
-  }
-  return _tesseractWorkerPromise;
-}
-
-// ─── 1. POST /api/reader/ocr-page — Nastaliq & Multilingual OCR via Gemini Vision + Tesseract.js Bounding-Box OCR ───
-intelligentReaderRouter.post("/ocr-page", express.json({ limit: "18mb" }), async (req, res) => {
-  try {
-    const {
-      imageBase64,
-      mimeType = "image/jpeg",
-      pageNumber = 1,
-      imageWidth = 1190,
-      imageHeight = 1684,
-      rawPdfTextHint = "",
-    } = req.body || {};
-    if (!imageBase64) {
-      return res.status(400).json({ error: "Missing imageBase64 payload" });
-    }
-
-    const repairedHint = rejoinFragmentedUrduArabicLettersServer(String(rawPdfTextHint || ""));
-    const cleanBase64 = String(imageBase64).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
-
-    // 1. Primary Vision Engine: Gemini Vision OCR (when GEMINI_API_KEY is configured)
-    const ai = getAiClient();
-    if (ai) {
-      const prompt = `أنت محرك استخراج نصوص (OCR) علمي متخصص في الكتب الإسلامية الأردية (بخط نستعليق Nastaliq) والعربية داخل تطبيق DAR AL TAWHID.
-افحص صورة الصفحة رقم ${pageNumber} بدقة عالية واستخرج جميع النصوص مع الحفاظ التام على نص المؤلف الأصلي دون أي تغيير أو ترجمة أو تلخيص.
-
-المطلوب:
-1. استخرج الفقرات والجمل بالترتيب الصحيح للقراءة من اليمين إلى اليسار (RTL) ومن الأعلى إلى الأسفل.
-2. حدد نوع كل كتلة نصية بدقة:
-   - "heading": عنوان رئيسي أو فرعي
-   - "quran": آية قرآنية كريمة (إن وجدت، واذكر رقم السورة ورقم الآية إن أمكن التحقق منها بدقة)
-   - "hadith": حديث نبوي شريف أو أثر
-   - "dua": دعاء مأثور
-   - "arabic_quote": اقتباس أو عبارة باللغة العربية داخل النص الأردي
-   - "urdu_body": نص أردي عادي (خط نستعليق أو نسخ)
-   - "footnote": حاشية أو مرجع في أسفل الصفحة
-3. لا تدمج أرقام الصفحات أو الهوامش داخل الجمل.
-4. صحح أخطاء تقطع الحروف الأردية (مثل: ی، ے، ہ، ھ، ک، گ، ں) مع الحفاظ الكامل على كلمات المؤلف الأصلية.
-5. حدد إحداثيات كل فقرة في الصفحة كنسب مئوية تقريبية (ymin, xmin, ymax, xmax من 0 إلى 1000).
-6. قيّم جودة الاستخراج من 0 إلى 100.`;
-
-      const ocrSchema = {
-        type: Type.OBJECT,
-        properties: {
-          pageNumber: { type: Type.INTEGER },
-          primaryLanguage: { type: Type.STRING },
-          qualityScore: { type: Type.INTEGER },
-          hasOcrWarnings: { type: Type.BOOLEAN },
-          ocrWarningMessage: { type: Type.STRING },
-          detectedAnomalies: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          blocks: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                blockType: { type: Type.STRING },
-                language: { type: Type.STRING },
-                originalText: { type: Type.STRING },
-                cleanedPronunciationText: { type: Type.STRING },
-                surahNumber: { type: Type.INTEGER },
-                ayahNumber: { type: Type.INTEGER },
-                box2d: {
-                  type: Type.ARRAY,
-                  items: { type: Type.INTEGER },
-                },
-              },
-              required: [
-                "blockType",
-                "language",
-                "originalText",
-                "cleanedPronunciationText",
-                "box2d",
-              ],
-            },
-          },
-        },
-        required: ["qualityScore", "primaryLanguage", "blocks"],
-      };
-
-      const candidateModels = [
-        "gemini-3-flash-preview",
-        "gemini-2.5-flash",
-      ];
-      let parsed: any = null;
-      let usedModel = candidateModels[0];
-
-      for (const modelName of candidateModels) {
-        try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType,
-                      data: cleanBase64,
-                    },
-                  },
-                  { text: prompt },
-                ],
-              },
-            ],
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: ocrSchema,
-            },
-          });
-          const candidateJson = JSON.parse(response.text || "{}");
-          if (candidateJson && Array.isArray(candidateJson.blocks) && candidateJson.blocks.length > 0) {
-            parsed = candidateJson;
-            usedModel = modelName;
-            break;
-          }
-        } catch {
-          // Try next model
-        }
-      }
-
-      if (parsed) {
-        return res.json({
-          ok: true,
-          engine: usedModel,
-          pageNumber,
-          ...parsed,
-        });
-      }
-    }
-
-    // 2. Primary Local Visual OCR Engine: Server-side Tesseract.js (urd+ara) with Real Bounding Boxes
+// ─── 1. POST /api/reader/ocr-page — Nastaliq & Multilingual OCR via Backend OCR Service (`server/ocrService.ts`) ───
+intelligentReaderRouter.post(
+  "/ocr-page",
+  express.json({ limit: "18mb" }),
+  async (req, res) => {
     try {
-      const imgBuffer = Buffer.from(cleanBase64, "base64");
-      const imgW = Math.max(100, Number(imageWidth) || 1190);
-      const imgH = Math.max(100, Number(imageHeight) || 1684);
+      const {
+        imageBase64,
+        mimeType = "image/jpeg",
+        pageNumber = 1,
+        imageWidth = 1190,
+        imageHeight = 1684,
+        rawPdfTextHint = "",
+        preferLocalOcr = false,
+      } = req.body || {};
 
-      const worker = await getTesseractWorker();
-      const tessResult = await worker.recognize(imgBuffer, {}, { blocks: true, tsv: true });
-
-      const structuredBlocks: any[] = [];
-      const rawBlocks = Array.isArray(tessResult?.data?.blocks) ? tessResult.data.blocks : [];
-
-      for (const blk of rawBlocks) {
-        const paragraphs = Array.isArray(blk?.paragraphs) ? blk.paragraphs : [blk];
-        for (const para of paragraphs) {
-          const rawParaText = rejoinFragmentedUrduArabicLettersServer(para?.text || "")
-            .replace(/[~^|¦§¨©ª¬®°±²³´µ¶·¸¹º¼½¾¿×÷]+/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          if (rawParaText.length < 4 || !/[\u0600-\u06FF\u0750-\u077F]/.test(rawParaText)) {
-            continue;
-          }
-
-          const bbox = para?.bbox || blk?.bbox;
-          const ymin = bbox ? Math.max(0, Math.min(980, Math.round((bbox.y0 / imgH) * 1000))) : 80;
-          const xmin = bbox ? Math.max(0, Math.min(980, Math.round((bbox.x0 / imgW) * 1000))) : 70;
-          const ymax = bbox ? Math.max(ymin + 25, Math.min(995, Math.round((bbox.y1 / imgH) * 1000))) : 200;
-          const xmax = bbox ? Math.max(xmin + 40, Math.min(995, Math.round((bbox.x1 / imgW) * 1000))) : 930;
-
-          // Extract exact per-word bounding boxes from Tesseract lines -> words
-          const lineItems: any[] = [];
-          const paraLines = Array.isArray(para?.lines) ? para.lines : [];
-          for (const ln of paraLines) {
-            const lnWords = Array.isArray(ln?.words) ? ln.words : [];
-            for (const wObj of lnWords) {
-              const wStr = rejoinFragmentedUrduArabicLettersServer(wObj?.text || "").trim();
-              if (!wStr || !/[\u0600-\u06FF\u0750-\u077F\w]/.test(wStr)) continue;
-              const wb = wObj?.bbox;
-              if (wb) {
-                lineItems.push({
-                  str: wStr,
-                  normX: Math.max(0, Math.min(985, Math.round((wb.x0 / imgW) * 1000))),
-                  normY: Math.max(0, Math.min(985, Math.round((wb.y0 / imgH) * 1000))),
-                  normW: Math.max(12, Math.min(950, Math.round(((wb.x1 - wb.x0) / imgW) * 1000))),
-                  normH: Math.max(16, Math.min(250, Math.round(((wb.y1 - wb.y0) / imgH) * 1000))),
-                });
-              }
-            }
-          }
-
-          const isUr = detectIsUrduScriptServer(rawParaText);
-          const cleanText = canonicalizeTextForLanguageServer(rawParaText, !isUr);
-
-          structuredBlocks.push({
-            blockType:
-              structuredBlocks.length === 0 && cleanText.length < 75
-                ? "heading"
-                : ymin > 830
-                ? "footnote"
-                : isUr
-                ? "urdu_body"
-                : "arabic_quote",
-            language: isUr ? "ur" : "ar",
-            originalText: cleanText,
-            cleanedPronunciationText: cleanText,
-            surahNumber: 0,
-            ayahNumber: 0,
-            box2d: [ymin, xmin, ymax, xmax],
-            lineItems: lineItems.length > 0 ? lineItems : undefined,
-          });
-        }
+      if (!imageBase64) {
+        return res.status(400).json({ error: "Missing imageBase64 payload" });
       }
 
-      // If `data.blocks` was empty, fall back to splitting `tessResult.data.text`
-      if (structuredBlocks.length === 0 && tessResult?.data?.text) {
-        const rawOcrText = rejoinFragmentedUrduArabicLettersServer(tessResult.data.text || "");
-        const ocrParagraphs = rawOcrText
-          .split(/\n{2,}|\r\n{2,}/)
-          .map((p) =>
-            p
-              .replace(/[~^|¦§¨©ª¬®°±²³´µ¶·¸¹º¼½¾¿×÷]+/g, " ")
-              .replace(/\s+/g, " ")
-              .trim()
-          )
-          .filter((p) => p.length > 3 && /[\u0600-\u06FF\u0750-\u077F]/.test(p));
-
-        ocrParagraphs.forEach((para, idx) => {
-          const isUr = detectIsUrduScriptServer(para);
-          const cleanPara = canonicalizeTextForLanguageServer(para, !isUr);
-          const yStart = Math.min(900, 70 + idx * Math.floor(820 / Math.max(1, ocrParagraphs.length)));
-          const yEnd = Math.min(960, yStart + Math.max(45, Math.floor(780 / Math.max(1, ocrParagraphs.length))));
-          structuredBlocks.push({
-            blockType: idx === 0 && cleanPara.length < 75 ? "heading" : isUr ? "urdu_body" : "arabic_quote",
-            language: isUr ? "ur" : "ar",
-            originalText: cleanPara,
-            cleanedPronunciationText: cleanPara,
-            surahNumber: 0,
-            ayahNumber: 0,
-            box2d: [yStart, 70, yEnd, 930],
-          });
-        });
-      }
-
-      if (structuredBlocks.length > 0) {
-        const urCount = structuredBlocks.filter((b) => b.language === "ur").length;
-        return res.json({
-          ok: true,
-          engine: "tesseract-urd-ara-ocr",
-          pageNumber,
-          primaryLanguage: urCount >= structuredBlocks.length / 2 ? "ur" : "ar",
-          qualityScore: Math.max(75, Math.round(tessResult?.data?.confidence || 84)),
-          hasOcrWarnings: false,
-          ocrWarningMessage: "",
-          detectedAnomalies: [],
-          blocks: structuredBlocks,
-        });
-      }
-    } catch (tessErr: any) {
-      console.warn("[DAR AL TAWHID Tesseract Fallback Warning]:", tessErr?.message || tessErr);
-    }
-
-    // 3. Last-resort fallback: Reconstruct from repaired PDF hint lines ONLY if image OCR yielded 0 blocks
-    const hintLines = repairedHint
-      .split(/\n+/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 1 && scoreRtlPlausibilityServer(l).score >= 0);
-
-    if (hintLines.length > 0) {
-      const blocks = hintLines.map((line, idx) => {
-        const isUr = detectIsUrduScriptServer(line);
-        const cleanLine = canonicalizeTextForLanguageServer(line, !isUr);
-        const yStart = Math.min(900, 80 + idx * Math.floor(800 / Math.max(1, hintLines.length)));
-        const yEnd = Math.min(960, yStart + Math.max(40, Math.floor(750 / Math.max(1, hintLines.length))));
-        return {
-          blockType: idx === 0 && cleanLine.length < 70 ? "heading" : isUr ? "urdu_body" : "arabic_quote",
-          language: isUr ? "ur" : "ar",
-          originalText: cleanLine,
-          cleanedPronunciationText: cleanLine,
-          surahNumber: 0,
-          ayahNumber: 0,
-          box2d: [yStart, 70, yEnd, 930],
-        };
+      const ocrResult = await processPdfImageOcr({
+        imageBase64,
+        mimeType,
+        pageNumber: Number(pageNumber) || 1,
+        imageWidth: Number(imageWidth) || 1190,
+        imageHeight: Number(imageHeight) || 1684,
+        rawPdfTextHint: String(rawPdfTextHint || ""),
+        preferLocalOcr: Boolean(preferLocalOcr),
       });
-      const urCount = blocks.filter((b) => b.language === "ur").length;
-      return res.json({
-        ok: true,
-        engine: "server-hint-recovery",
-        pageNumber,
-        primaryLanguage: urCount >= blocks.length / 2 ? "ur" : "ar",
-        qualityScore: 82,
-        hasOcrWarnings: false,
-        ocrWarningMessage: "",
-        detectedAnomalies: [],
-        blocks,
+
+      return res.json(ocrResult);
+    } catch (err: any) {
+      console.error("[DAR AL TAWHID OCR Error]:", err?.message || err);
+      return res.status(500).json({
+        ok: false,
+        error: err?.message || "OCR processing failed",
       });
     }
-
-    return res.json({
-      pageNumber,
-      primaryLanguage: "ar",
-      qualityScore: 0,
-      hasOcrWarnings: false,
-      fallbackToRawText: true,
-      blocks: [],
-    });
-  } catch (err: any) {
-    console.error("[DAR AL TAWHID OCR Error]:", err?.message || err);
-    return res.status(500).json({
-      ok: false,
-      error: err?.message || "OCR processing failed",
-    });
   }
-});
+);
 
 function charBigramDiceNoSpace(a: string, b: string): number {
   if (!a || !b) return 0;
@@ -2234,18 +1594,32 @@ export function proofreadArabicTashkeelForTts(text: string, segmentType = "arabi
 
   // Normalize common unvocalized or typoed Islamic honorifics, Hadith chains & scholarly expressions
   s = s
+    .replace(/الل([هہ])([\u064B-\u0650\u0652\u0670]*)\u0651\u0670?([\u064B-\u0650\u0652]*)/g, "اللَّ$1$2$3")
+    .replace(/لِ?ل([هہ])([\u064B-\u0650\u0652\u0670]*)\u0651\u0670?([\u064B-\u0650\u0652]*)/g, "لِلَّ$1ِ")
     .replace(/ﷺ/g, " صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ ")
     .replace(/ﷻ/g, " جَلَّ جَلَالُهُ ")
+    .replace(/(?:^|\s)صلى\s+الله\s+عليه\s+وآله\s+وصحبه\s+وسلم(?=\s|$|[۔.،؛؟!:])/g, " صَلَّى اللَّهُ عَلَيْهِ وَآلِهِ وَصَحْبِهِ وَسَلَّمَ")
+    .replace(/(?:^|\s)صلى\s+الله\s+عليه\s+وآله\s+وسلم(?=\s|$|[۔.،؛؟!:])/g, " صَلَّى اللَّهُ عَلَيْهِ وَآلِهِ وَسَلَّمَ")
     .replace(/(?:^|\s)صلى\s+الله\s+عليه\s+وسلم(?=\s|$|[۔.،؛؟!:])/g, " صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ")
+    .replace(/(?:^|\s)عليه\s+الصل[اوٰ]+[ةه]\s+والسلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهِ الصَّلَاةُ وَالسَّلَامُ")
+    .replace(/(?:^|\s)عليهم\s+الصل[اوٰ]+[ةه]\s+والسلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهِمُ الصَّلَاةُ وَالسَّلَامُ")
+    .replace(/(?:^|\s)عليهما\s+الصل[اوٰ]+[ةه]\s+والسلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهِمَا الصَّلَاةُ وَالسَّلَامُ")
     .replace(/(?:^|\s)عز\s+وجل(?=\s|$|[۔.،؛؟!:])/g, " عَزَّ وَجَلَّ")
+    .replace(/(?:^|\s)جل\s+جلاله(?=\s|$|[۔.،؛؟!:])/g, " جَلَّ جَلَالُهُ")
+    .replace(/(?:^|\s)تبارك\s+وتعالى(?=\s|$|[۔.،؛؟!:])/g, " تَبَارَكَ وَتَعَالَى")
     .replace(/(?:^|\s)رضي\s+الله\s+عنهما(?=\s|$|[۔.،؛؟!:])/g, " رَضِيَ اللَّهُ عَنْهُمَا")
     .replace(/(?:^|\s)رضي\s+الله\s+عنهم(?=\s|$|[۔.،؛؟!:])/g, " رَضِيَ اللَّهُ عَنْهُمْ")
     .replace(/(?:^|\s)رضي\s+الله\s+عنها(?=\s|$|[۔.،؛؟!:])/g, " رَضِيَ اللَّهُ عَنْهَا")
+    .replace(/(?:^|\s)رضي\s+الله\s+عنهن(?=\s|$|[۔.،؛؟!:])/g, " رَضِيَ اللَّهُ عَنْهُنَّ")
     .replace(/(?:^|\s)رضي\s+الله\s+عنه(?=\s|$|[۔.،؛؟!:])/g, " رَضِيَ اللَّهُ عَنْهُ")
     .replace(/(?:^|\s)رحمه\s+الله(?=\s|$|[۔.،؛؟!:])/g, " رَحِمَهُ اللَّهُ")
+    .replace(/(?:^|\s)رحمها\s+الله(?=\s|$|[۔.،؛؟!:])/g, " رَحِمَهَا اللَّهُ")
     .replace(/(?:^|\s)رحمهم\s+الله(?=\s|$|[۔.،؛؟!:])/g, " رَحِمَهُمُ اللَّهُ")
+    .replace(/(?:^|\s)رحمهما\s+الله(?=\s|$|[۔.،؛؟!:])/g, " رَحِمَهُمَا اللَّهُ")
+    .replace(/(?:^|\s)حفظه\s+الله(?=\s|$|[۔.،؛؟!:])/g, " حَفِظَهُ اللَّهُ")
     .replace(/(?:^|\s)عليه\s+السلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهِ السَّلَامُ")
     .replace(/(?:^|\s)عليها\s+السلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهَا السَّلَامُ")
+    .replace(/(?:^|\s)عليهما\s+السلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهِمَا السَّلَامُ")
     .replace(/(?:^|\s)عليهم\s+السلام(?=\s|$|[۔.،؛؟!:])/g, " عَلَيْهِمُ السَّلَامُ")
     .replace(/(?:^|\s)سبحانه\s+وتعالى(?=\s|$|[۔.،؛؟!:])/g, " سُبْحَانَهُ وَتَعَالَى")
     .replace(/(?:^|\s)أما\s+بعد(?=\s|$|[۔.،؛؟!:])/g, " أَمَّا بَعْدُ")
@@ -2273,11 +1647,17 @@ export function proofreadArabicTashkeelForTts(text: string, segmentType = "arabi
     .replace(/(?:^|\s)عن\s+ابن\s+عباس(?=\s|$|[۔.،؛؟!:])/g, " عَنِ ابْنِ عَبَّاسٍ")
     .replace(/(?:^|\s)عن\s+عائشة(?=\s|$|[۔.،؛؟!:])/g, " عَنْ عَائِشَةَ")
     .replace(/(?:^|\s)عن\s+أنس(?=\s|$|[۔.،؛؟!:])/g, " عَنْ أَنَسٍ")
-    .replace(/لا\s+إله\s+إلا\s+الله/g, "لَا إِلَٰهَ إِلَّا اللَّهُ")
+    .replace(/لا[\u064B-\u065F\u0670]*\s+[إا][\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*ه[\u064B-\u065F\u0670]*\s+[إا][\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*ا[\u064B-\u065F\u0670]*\s+الل[\u064B-\u065F\u0670]*ه[\u064B-\u065F\u0670]*/g, "لَا إِلَٰهَ إِلَّا اللَّهُ")
     .replace(/سبحان\s+الله/g, "سُبْحَانَ اللَّهِ")
     .replace(/أعوذ\s+بالله/g, "أَعُوذُ بِاللَّهِ")
     .replace(/بإذن\s+الله/g, "بِإِذْنِ اللَّهِ")
     .replace(/في\s+سبيل\s+الله/g, "فِي سَبِيلِ اللَّهِ")
+    .replace(/(^|\s)لله(?=\s|$|[۔.،؛؟!:])/g, "$1لِلَّهِ")
+    .replace(/(^|\s)بالله(?=\s|$|[۔.،؛؟!:])/g, "$1بِاللَّهِ")
+    .replace(/(^|\s)والله(?=\s|$|[۔.،؛؟!:])/g, "$1وَاللَّهِ")
+    .replace(/(^|\s)تالله(?=\s|$|[۔.،؛؟!:])/g, "$1تَاللَّهِ")
+    .replace(/(^|\s)اللهم(?=\s|$|[۔.،؛؟!:])/g, "$1اللَّهُمَّ")
+    .replace(/(^|\s)الله(?=\s|$|[۔.،؛؟!:])/g, "$1اللَّه")
     .replace(/(?:^|\s)صريح\s+الإيمان(?=\s|$|[۔.،؛؟!:])/g, " صَرِيحُ الْإِيمَانِ")
     .replace(/(?:^|\s)الوسوسة(?=\s|$|[۔.،؛؟!:])/g, " الْوَسْوَسَة");
 
@@ -2290,12 +1670,19 @@ export function proofreadArabicTashkeelForTts(text: string, segmentType = "arabi
     s = s.replace(/\s*[:：]\s*/g, "، ");
   }
 
-  return s.replace(/\s+/g, " ").replace(/\s+([،؛.؟!])/g, "$1").trim();
+  const normalized = s.replace(/\s+/g, " ").replace(/\s+([،؛.؟!])/g, "$1").trim();
+  // Apply contextual Arabic grammatical & syntactic diacritizer so unvocalized or partially vocalized words get accurate contextual harakat
+  const diacritized = diacritizeArabicContextually(normalized, segmentType);
+  return (diacritized?.diacritizedText || normalized)
+    .replace(/\s+/g, " ")
+    .replace(/\s+([،؛.؟!])/g, "$1")
+    .trim();
 }
 
 /**
  * Urdu Linguistic Proofreading for TTS:
  * - Fixes canonical Pakistani Urdu glyphs (ک/ی/ہ + preserves diacritics like کِبر / لُغت / ذکرِ الٰہی),
+ *   applies contextual Urdu homograph disambiguation & Nastaliq glued-word repairs,
  *   expands honorifics cleanly in Pakistani Urdu articulation, and adds rhythmic comma phrasing.
  */
 export function proofreadUrduLinguisticForTts(text: string): string {
@@ -2305,14 +1692,31 @@ export function proofreadUrduLinguisticForTts(text: string): string {
   s = s
     .replace(/^([٠-٩۰-۹\d]+)\s*[۔.]\s*/g, "$1، ")
     .replace(/ا(اللہ|الله)/g, "اللہ")
+    .replace(/(^|\s)ا?الل[\u064B-\u065F\u0670]*[ہه][\u064B-\u065F\u0670]*(?=\s|$|[۔.،؛؟!:])/g, "$1اللہ")
+    .replace(/(^|\s)ل[\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*[ہه][\u064B-\u065F\u0670]*(?=\s|$|[۔.،؛؟!:])/g, "$1لِلہ")
+    .replace(/(^|\s)ب[\u064B-\u065F\u0670]*الل[\u064B-\u065F\u0670]*[ہه][\u064B-\u065F\u0670]*(?=\s|$|[۔.،؛؟!:])/g, "$1بِاللہ")
+    .replace(/(^|\s)و[\u064B-\u065F\u0670]*الل[\u064B-\u065F\u0670]*[ہه][\u064B-\u065F\u0670]*(?=\s|$|[۔.،؛؟!:])/g, "$1واللہ")
+    .replace(/لا\s*[اأإآ][\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*[ہه][\u064B-\u065F\u0670]*\s*[اأإآ][\u064B-\u065F\u0670]*ل[\u064B-\u065F\u0670]*ا\s*الل[\u064B-\u065F\u0670]*[ہه][\u064B-\u065F\u0670]*/g, "لا الٰہ الا اللہ")
     .replace(/ﷺ/g, " صلی اللہ علیہ وسلم ")
     .replace(/ﷻ/g, " جل جلالہ ")
-    .replace(/صلى\s+الله\s+عليه\s+وسلم/g, "صلی اللہ علیہ وسلم")
-    .replace(/رضي\s+الله\s+عنهم/g, "رضی اللہ عنہم")
-    .replace(/رضي\s+الله\s+عنها/g, "رضی اللہ عنہا")
-    .replace(/رضي\s+الله\s+عنه/g, "رضی اللہ عنہ")
-    .replace(/رحمه\s+الله/g, "رحمہ اللہ")
-    .replace(/عليه\s+السلام/g, "علیہ السلام")
+    .replace(/صل[یى]\s+الل[ہه]\s+عل[یي][ہه]\s+و\s*آل[ہه]\s+و\s*سلم/g, "صلی اللہ علیہ وآلہ وسلم")
+    .replace(/صل[یى]\s+الل[ہه]\s+عل[یي][ہه]\s+و\s*سلم/g, "صلی اللہ علیہ وسلم")
+    .replace(/عل[یي][ہه]\s+الصل[وٰا]+[ۃةهہ]\s+و\s*السلام/g, "علیہ الصلاۃ والسلام")
+    .replace(/عل[یي][ہه]م\s+الصل[وٰا]+[ۃةهہ]\s+و\s*السلام/g, "علیہم الصلاۃ والسلام")
+    .replace(/عل[یي][ہه]ما\s+الصل[وٰا]+[ۃةهہ]\s+و\s*السلام/g, "علیہما الصلاۃ والسلام")
+    .replace(/رض[یي]\s+الل[ہه]\s+عن[ہه]ما/g, "رضی اللہ عنہما")
+    .replace(/رض[یي]\s+الل[ہه]\s+عن[ہه]م/g, "رضی اللہ عنہم")
+    .replace(/رض[یي]\s+الل[ہه]\s+عن[ہه]ا/g, "رضی اللہ عنہا")
+    .replace(/رض[یي]\s+الل[ہه]\s+عن[ہه]ن/g, "رضی اللہ عنہن")
+    .replace(/رض[یي]\s+الل[ہه]\s+عن[ہه](?=\s|$|[۔.،؛؟!:])/g, "رضی اللہ عنہ")
+    .replace(/رحم[ہه]م\s+الل[ہه]/g, "رحمہم اللہ")
+    .replace(/رحم[ہه]ما\s+الل[ہه]/g, "رحمہما اللہ")
+    .replace(/رحم[ہه]ا\s+الل[ہه]/g, "رحمہا اللہ")
+    .replace(/رحم[ہه]\s+الل[ہه]/g, "رحمہ اللہ")
+    .replace(/عل[یي][ہه]\s+السلام/g, "علیہ السلام")
+    .replace(/عل[یي][ہه]ا\s+السلام/g, "علیہا السلام")
+    .replace(/عل[یي][ہه]ما\s+السلام/g, "علیہما السلام")
+    .replace(/عل[یي][ہه]م\s+السلام/g, "علیہم السلام")
     .replace(/(^|\s)تعالی(?=\s|$|[۔.،؛؟!:])/g, "$1تعالیٰ")
     .replace(/(^|\s)لہذا(?=\s|$|[۔.،؛؟!:])/g, "$1لہٰذا")
     .replace(/(^|\s)مثلا(?=\s|$|[۔.،؛؟!:])/g, "$1مثلاً")
@@ -2326,9 +1730,14 @@ export function proofreadUrduLinguisticForTts(text: string): string {
     .replace(/(^|\s)عقلا(?=\s|$|[۔.،؛؟!:])/g, "$1عقلاً")
     .replace(/(^|\s)نقلا(?=\s|$|[۔.،؛؟!:])/g, "$1نقلاً")
     .replace(/(^|\s)شرعا(?=\s|$|[۔.،؛؟!:])/g, "$1شرعاً")
-    .replace(/(^|\s)زکوٰۃ|زکوۃ(?=\s|$|[۔.،؛؟!:])/g, "$1زکات")
-    .replace(/(^|\s)صلوٰۃ|صلوۃ(?=\s|$|[۔.،؛؟!:])/g, "$1صلات")
-    .replace(/(^|\s)حیوٰۃ|حیوۃ(?=\s|$|[۔.،؛؟!:])/g, "$1حیات")
+    .replace(/(^|\s)(?:الزکوٰۃ|الزکوۃ|الزكوة|الزكوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1الزکاۃ")
+    .replace(/(^|\s)(?:زکوٰۃ|زکوۃ|زكوة|زكوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1زکات")
+    .replace(/(^|\s)(?:الصلوٰۃ|الصلوۃ|الصلوة|الصلوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1الصلاۃ")
+    .replace(/(^|\s)(?:صلوٰۃ|صلوۃ|صلوة|صلوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1صلات")
+    .replace(/(^|\s)(?:الحیوٰۃ|الحیوۃ|الحيوة|الحيوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1الحیاۃ")
+    .replace(/(^|\s)(?:حیوٰۃ|حیوۃ|حيوة|حيوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1حیات")
+    .replace(/(^|\s)(?:مشکوٰۃ|مشكوة|مشكوٰة)(?=\s|$|[۔.،؛؟!:])/g, "$1مشکات")
+    .replace(/(^|\s)(?:توراۃ|تورٰۃ|تورية)(?=\s|$|[۔.،؛؟!:])/g, "$1تورات")
     .replace(/(^|\s)ان\s+شاء\s+اللہ(?=\s|$|[۔.،؛؟!:])/g, "$1ان شاء اللہ")
     .replace(/(^|\s)ما\s+شاء\s+اللہ(?=\s|$|[۔.،؛؟!:])/g, "$1ما شاء اللہ")
     .replace(/(^|\s)پیش\s+اب(?=\s|$|[۔.،؛؟!:])/g, "$1پیشاب")
@@ -2336,7 +1745,8 @@ export function proofreadUrduLinguisticForTts(text: string): string {
     .replace(/(^|\s)اس\s*لئے(?=\s|$|[۔.،؛؟!:])/g, "$1اس لیے")
     .replace(/\s*[:：]\s*/g, "، ");
 
-  return s.replace(/\s+/g, " ").replace(/\s+([۔،؛.؟!])/g, "$1").trim();
+  const urRes = processUrduLinguisticsAndPhonetics(s);
+  return (urRes?.ttsInputText || s).replace(/\s+/g, " ").replace(/\s+([۔،؛.؟!])/g, "$1").trim();
 }
 
 function parsePercentDelta(val?: string): number {
@@ -2663,6 +2073,45 @@ async function synthesizeEdgeNeuralTts(
     } catch {}
   }
 }
+
+// ─── 3b. POST /api/reader/diacritize — Independent Arabic & Urdu Linguistic Processing API ───
+intelligentReaderRouter.post("/diacritize", express.json({ limit: "1mb" }), async (req, res) => {
+  try {
+    const { text = "", language = "auto", segmentType = "arabic_quote" } = req.body || {};
+    const rawText = String(text || "").trim();
+    if (!rawText) {
+      return res.status(400).json({ ok: false, error: "النص فارغ." });
+    }
+    const isUrdu =
+      language === "ur" ||
+      language === "ur-PK" ||
+      (language === "auto" && detectIsUrduScriptServer(rawText));
+
+    if (isUrdu) {
+      const urRes = processUrduLinguisticsAndPhonetics(rawText);
+      return res.json({
+        ok: true,
+        language: "ur",
+        originalText: rawText,
+        processedText: urRes.urduPronunciationText,
+        ttsReadyText: urRes.ttsInputText,
+        layer: urRes.urduPronunciationLayer,
+      });
+    } else {
+      const arRes = processArabicLinguisticsAndVocalization(rawText, segmentType);
+      return res.json({
+        ok: true,
+        language: "ar",
+        originalText: rawText,
+        diacritizedText: arRes.arabicDiacritizedText,
+        ttsReadyText: arRes.ttsInputText,
+        layer: arRes.diacritizationLayer,
+      });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Diacritization failed" });
+  }
+});
 
 // ─── 4. POST /api/reader/tts — Multi-Provider Urdu (Pakistan) & Arabic Male TTS Engine ───
 intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req, res) => {
