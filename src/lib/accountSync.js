@@ -108,23 +108,37 @@ export function startAccountSyncEngine() {
     try { await pushAccountData(user); } finally { pushing = false; }
   };
 
-  base44.auth.me()
-    .then(async (u) => {
-      if (!u) return;
-      user = u;
-      await restoreAccountData(u);
-      push();
-    })
-    .catch(() => {});
+  const syncForCurrentUser = () => {
+    base44.auth
+      .me()
+      .then(async (u) => {
+        if (!u) {
+          user = null;
+          return;
+        }
+        user = u;
+        await restoreAccountData(u);
+        push();
+      })
+      .catch(() => {});
+  };
+
+  syncForCurrentUser();
 
   const interval = setInterval(push, 120 * 1000);
-  const onHide = () => { if (document.visibilityState === "hidden") push(); };
+  const onHide = () => {
+    if (document.visibilityState === "hidden") push();
+  };
   document.addEventListener("visibilitychange", onHide);
   window.addEventListener("pagehide", push);
+  window.addEventListener("dau-email-verified", syncForCurrentUser);
+  window.addEventListener("dau-email-change", syncForCurrentUser);
 
   return () => {
     clearInterval(interval);
     document.removeEventListener("visibilitychange", onHide);
     window.removeEventListener("pagehide", push);
+    window.removeEventListener("dau-email-verified", syncForCurrentUser);
+    window.removeEventListener("dau-email-change", syncForCurrentUser);
   };
 }

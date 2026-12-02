@@ -7,7 +7,6 @@ import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import Layout from './components/Layout';
-import SaveStatusIndicator from './components/SaveStatusIndicator';
 import { Component, useEffect, lazy, Suspense, useState } from 'react';
 import { loadSettings } from '@/lib/settingsStore';
 import { initThemeEngine } from '@/lib/themeEngine';
@@ -180,7 +179,6 @@ const AuthenticatedApp = () => {
   return (
     <>
     <ScrollToTop />
-    <SaveStatusIndicator />
     <SyncStatusBadge />
     <InstallPrompt />
     <Suspense fallback={<PageLoader />}>

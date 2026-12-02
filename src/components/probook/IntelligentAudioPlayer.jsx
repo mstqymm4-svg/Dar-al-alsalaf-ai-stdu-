@@ -79,6 +79,7 @@ function IntelligentAudioPlayer({
     () => readerSettingsProp || loadReaderSettings()
   );
   const [showOptions, setShowOptions] = useState(false);
+  const [showDiacritizedLayer, setShowDiacritizedLayer] = useState(false);
   const sentenceScrollRef = useRef(null);
   const activeWordRef = useRef(null);
 
@@ -187,6 +188,18 @@ function IntelligentAudioPlayer({
       ? SEGMENT_BADGE_MAP.urdu_body
       : SEGMENT_BADGE_MAP.arabic_quote);
 
+  const diacritizedPreviewText =
+    currentSentence?.arabicDiacritizedText ||
+    currentSentence?.diacritizationLayer?.diacritizedText ||
+    currentSentence?.urduPronunciationText ||
+    currentSentence?.linguisticProcessedText ||
+    currentSentence?.originalText ||
+    "";
+
+  const diacritizedTokens = diacritizedPreviewText
+    ? diacritizedPreviewText.split(/\s+/).filter(Boolean)
+    : [];
+
   const handleTogglePlay = () => {
     if (isPlaying) {
       if (onPause) onPause();
@@ -288,6 +301,29 @@ function IntelligentAudioPlayer({
                     {segmentBadge.label}
                   </span>
 
+                  <button
+                    type="button"
+                    onClick={() => setShowDiacritizedLayer((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                      showDiacritizedLayer
+                        ? "bg-violet-500/25 border-violet-400/50 text-violet-200"
+                        : "bg-white/5 hover:bg-white/10 border-white/15 text-slate-300"
+                    }`}
+                    title="التبديل بين النص الأصلي للكتاب وطبقة التشكيل والمعالجة اللغوية المستقلة"
+                  >
+                    <span>
+                      {showDiacritizedLayer
+                        ? "طبقة التشكيل والنطق المستقلة"
+                        : "النص الأصلي"}
+                    </span>
+                  </button>
+
+                  {currentSentence.continuesToNextPage && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold">
+                      متصل بالصفحة التالية
+                    </span>
+                  )}
+
                   {hasActiveCompletionMode && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
                       <Clock className="w-3 h-3" />
@@ -302,7 +338,7 @@ function IntelligentAudioPlayer({
                   )}
                 </div>
 
-                {/* Local-scrolling active sentence preview */}
+                {/* Local-scrolling active sentence preview (Original Layer vs Independent Diacritized Layer) */}
                 <div
                   ref={sentenceScrollRef}
                   dir="rtl"
@@ -317,10 +353,15 @@ function IntelligentAudioPlayer({
                 >
                   {(currentSentence.words || []).length > 0
                     ? currentSentence.words.map((wObj, idx) => {
-                        const wordText =
+                        const origWordText =
                           typeof wObj === "string"
                             ? wObj
                             : wObj.text || wObj.word || "";
+                        const wordText =
+                          showDiacritizedLayer &&
+                          diacritizedTokens.length === currentSentence.words.length
+                            ? diacritizedTokens[idx]
+                            : origWordText;
                         const isActiveWord =
                           idx === snap.wordIndex && (isPlaying || isPaused);
                         return (
@@ -336,6 +377,8 @@ function IntelligentAudioPlayer({
                             className={`inline-block mx-0.5 px-1 py-0.2 rounded cursor-pointer transition-colors ${
                               isActiveWord
                                 ? "bg-amber-400 text-slate-950 font-bold"
+                                : showDiacritizedLayer
+                                ? "text-violet-200 hover:bg-white/10"
                                 : "hover:bg-white/10"
                             }`}
                           >
@@ -343,6 +386,8 @@ function IntelligentAudioPlayer({
                           </span>
                         );
                       })
+                    : showDiacritizedLayer
+                    ? diacritizedPreviewText
                     : currentSentence.originalText || currentSentence.text}
                 </div>
               </div>

@@ -507,7 +507,7 @@ const localFallback = {
   },
 };
 
-const WRITE_OPS = new Set(["create", "update", "delete"]);
+const WRITE_OPS = new Set(["create", "update", "batchUpdate", "delete"]);
 
 function createResilientEntities(primary, fallback) {
   return new Proxy(primary || {}, {

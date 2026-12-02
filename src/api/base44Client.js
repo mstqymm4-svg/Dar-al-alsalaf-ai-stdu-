@@ -18,7 +18,7 @@ import {
 import firebaseConfig from "../../firebase-applet-config.json";
 import * as offlineDB from "@/lib/offlineDB";
 import { sendGmailMessage } from "@/lib/gmailService";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, getApiCandidateUrls } from "@/lib/apiBase";
 
 import seedBooks from "../../data-export/Books.json";
 import seedVideos from "../../data-export/Videos.json";
@@ -50,19 +50,28 @@ try {
 export const db = firestoreDb;
 export const auth = getAuth(app);
 
-// Validate connection to Firestore on boot (with retry for iframe/WebChannel warm-up)
+// Validate connection to Firestore on boot without wasting daily read quota if exhausted
 async function testConnection() {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  if (!canAttemptFirestoreRead()) return;
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      markReadQuotaExhausted();
+      return;
+    }
     if (error instanceof Error && error.message.includes("the client is offline")) {
-      // Retry once after long-polling auto-detection settles
       await new Promise((r) => setTimeout(r, 2500));
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (!canAttemptFirestoreRead()) return;
       try {
         await getDocFromServer(doc(db, "test", "connection"));
       } catch (retryError) {
+        if (isQuotaExceededError(retryError)) {
+          markReadQuotaExhausted();
+          return;
+        }
         if (
           retryError instanceof Error &&
           retryError.message.includes("the client is offline") &&
@@ -74,7 +83,6 @@ async function testConnection() {
     }
   }
 }
-setTimeout(testConnection, 2500);
 
 // ─── Firestore Error Handler (Mandatory Schema) ───────────────────────────────
 export const OperationType = {
@@ -124,7 +132,15 @@ function sanitizeId(rawId, prefix = "doc") {
 }
 
 const PENDING_CATALOG_OPS_KEY = "dau_pending_catalog_ops_v1";
-const WRITE_QUOTA_UNTIL_KEY = "dau_fs_write_quota_until";
+const READ_QUOTA_UNTIL_KEY = "dau_fs_read_quota_v2_until";
+const WRITE_QUOTA_UNTIL_KEY = "dau_fs_write_quota_v2_until";
+
+// Clear legacy poisoned write-quota flag that was previously triggered by read-quota errors
+try {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem("dau_fs_write_quota_until");
+  }
+} catch {}
 
 function safeNum(val, fallback = 0) {
   const n = Number(val);
@@ -142,10 +158,41 @@ export function isQuotaExceededError(err) {
   );
 }
 
+export function isReadQuotaExceededError(err) {
+  if (!isQuotaExceededError(err)) return false;
+  const msg = String(err?.message || err || "").toLowerCase();
+  return msg.includes("read") && !msg.includes("write");
+}
+
+export function isWriteQuotaExceededError(err) {
+  if (!isQuotaExceededError(err)) return false;
+  return !isReadQuotaExceededError(err);
+}
+
+export function markReadQuotaExhausted() {
+  try {
+    // Pause Firestore reads for 30 minutes (server store + IndexedDB + writes continue working)
+    localStorage.setItem(READ_QUOTA_UNTIL_KEY, String(Date.now() + 30 * 60 * 1000));
+  } catch {}
+}
+
+export function isReadQuotaExhausted() {
+  try {
+    const until = Number(localStorage.getItem(READ_QUOTA_UNTIL_KEY) || 0);
+    if (until > Date.now()) return true;
+    if (until > 0) localStorage.removeItem(READ_QUOTA_UNTIL_KEY);
+  } catch {}
+  return false;
+}
+
+function canAttemptFirestoreRead() {
+  return (typeof navigator === "undefined" || navigator.onLine !== false) && !isReadQuotaExhausted();
+}
+
 export function markWriteQuotaExhausted() {
   try {
-    // Pause cloud writes for 60 minutes (all changes remain persisted locally in localStorage + IndexedDB)
-    localStorage.setItem(WRITE_QUOTA_UNTIL_KEY, String(Date.now() + 60 * 60 * 1000));
+    // Pause Firestore writes for 30 minutes (server store + localStorage + IndexedDB keep all edits)
+    localStorage.setItem(WRITE_QUOTA_UNTIL_KEY, String(Date.now() + 30 * 60 * 1000));
   } catch {}
 }
 
@@ -166,7 +213,11 @@ function isNetworkLikeError(err) {
   const msg = String(err?.message || err || "").toLowerCase();
   const code = String(err?.code || "").toLowerCase();
   if (isQuotaExceededError(err)) {
-    markWriteQuotaExhausted();
+    if (isReadQuotaExceededError(err)) {
+      markReadQuotaExhausted();
+    } else {
+      markWriteQuotaExhausted();
+    }
     return true;
   }
   return (
@@ -221,69 +272,93 @@ function readLocalSettingValue(key) {
 }
 
 async function fetchServerCatalogStore(collectionName) {
-  try {
-    const res = await Promise.race([
-      fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}`), {
-        cache: "no-store",
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 4000)),
-    ]);
-    if (!res || !res.ok) return { items: [], deletedIds: [], ok: false };
-    const data = await res.json();
-    return {
-      ok: data?.ok !== false,
-      items: Array.isArray(data?.items) ? data.items : [],
-      deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds : [],
-    };
-  } catch {
-    return { items: [], deletedIds: [], ok: false };
+  const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
+  for (const url of urls) {
+    try {
+      const res = await Promise.race([
+        fetch(url, { cache: "no-store" }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 4500)),
+      ]);
+      if (!res || !res.ok) continue;
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (!ct.includes("application/json")) continue;
+      const data = await res.json();
+      if (data && data.ok !== false) {
+        return {
+          ok: true,
+          items: Array.isArray(data.items) ? data.items : [],
+          deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+        };
+      }
+    } catch {}
   }
+  return { items: [], deletedIds: [], ok: false };
 }
 
 async function saveToServerCatalogStore(collectionName, item) {
-  try {
-    const res = await Promise.race([
-      fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ item }),
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("server save timeout")), 6000)),
-    ]);
-    if (!res || !res.ok) {
-      const errBody = await res?.json?.().catch(() => null);
-      return { ok: false, error: errBody?.error || `HTTP ${res?.status || 0}` };
+  return saveBatchToServerCatalogStore(collectionName, [item]);
+}
+
+async function saveBatchToServerCatalogStore(collectionName, items) {
+  const payloadItems = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (payloadItems.length === 0) return { ok: true, verified: true };
+  const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
+  let lastErr = "Server save network error";
+  for (const url of urls) {
+    try {
+      const res = await Promise.race([
+        fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payloadItems.length === 1 ? { item: payloadItems[0] } : { items: payloadItems }),
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("server save timeout")), 6000)),
+      ]);
+      if (!res || !res.ok) {
+        const errBody = await res?.json?.().catch(() => null);
+        lastErr = errBody?.error || `HTTP ${res?.status || 0}`;
+        continue;
+      }
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (!ct.includes("application/json")) continue;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok === true) {
+        return { ok: true, verified: Boolean(data.verified) };
+      }
+      lastErr = data?.error || "Unverified server response";
+    } catch (err) {
+      lastErr = err?.message || "Server save network error";
     }
-    const data = await res.json().catch(() => null);
-    if (data && data.ok === true) {
-      return { ok: true, verified: Boolean(data.verified) };
-    }
-    return { ok: false, error: data?.error || "Unverified server response" };
-  } catch (err) {
-    return { ok: false, error: err?.message || "Server save network error" };
   }
+  return { ok: false, error: lastErr };
 }
 
 async function deleteFromServerCatalogStore(collectionName, docId) {
-  try {
-    const res = await Promise.race([
-      fetch(apiUrl(`/api/catalog-store/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`), {
-        method: "DELETE",
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("server delete timeout")), 6000)),
-    ]);
-    if (!res || !res.ok) {
-      const errBody = await res?.json?.().catch(() => null);
-      return { ok: false, error: errBody?.error || `HTTP ${res?.status || 0}` };
+  const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`);
+  let lastErr = "Server delete network error";
+  for (const url of urls) {
+    try {
+      const res = await Promise.race([
+        fetch(url, { method: "DELETE" }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("server delete timeout")), 6000)),
+      ]);
+      if (!res || !res.ok) {
+        const errBody = await res?.json?.().catch(() => null);
+        lastErr = errBody?.error || `HTTP ${res?.status || 0}`;
+        continue;
+      }
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (!ct.includes("application/json")) continue;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok === true) {
+        return { ok: true, verified: Boolean(data.verified) };
+      }
+      lastErr = data?.error || "Unverified server delete response";
+    } catch (err) {
+      lastErr = err?.message || "Server delete network error";
     }
-    const data = await res.json().catch(() => null);
-    if (data && data.ok === true) {
-      return { ok: true, verified: Boolean(data.verified) };
-    }
-    return { ok: false, error: data?.error || "Unverified server delete response" };
-  } catch (err) {
-    return { ok: false, error: err?.message || "Server delete network error" };
   }
+  return { ok: false, error: lastErr };
 }
 
 function readPendingCatalogOps() {
@@ -638,7 +713,7 @@ function createPublicCatalogEntity({
     return deduplicateSettingsIfNeeded(cleaned);
   }
 
-  function mergeSeedWithItems(items) {
+  function mergeSeedWithItems(items, hasAuthoritativeServerStore = false) {
     if (!seedList || seedList.length === 0) return items || [];
     if (collectionName === "app_settings") {
       // Keep the newest record per setting_key across seedList and local/server items
@@ -663,6 +738,15 @@ function createPublicCatalogEntity({
       }
       return Array.from(map.values());
     }
+    const isLocallyInitialized =
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem(`dau_${collectionName}_initialized`) === "true";
+
+    // If the live server catalog store is reachable or collection was already modified by the developer,
+    // do NOT resurrect deleted or old items from static seed JSON files!
+    if (hasAuthoritativeServerStore || isLocallyInitialized) {
+      return (items || []).map((x) => sanitizeFn(x, x));
+    }
     if (!items || items.length === 0) {
       return (seedList || []).map((x) => sanitizeFn(x));
     }
@@ -683,25 +767,69 @@ function createPublicCatalogEntity({
     return Array.from(byId.values());
   }
 
-  function mergeServerStoreItems(baseItems, serverItems) {
-    if (!Array.isArray(serverItems) || serverItems.length === 0) return baseItems;
+  function mergeServerStoreItems(baseItems, serverItems, serverAuthoritative = false) {
+    const deleted = getDeletedIds();
     const map = new Map();
     for (const item of baseItems || []) {
       if (!item) continue;
       const k = collectionName === "app_settings" ? String(item.setting_key || item.id || "") : String(item.id || "");
-      if (k) map.set(k, sanitizeFn(item, item));
+      if (!k || deleted.has(k) || deleted.has(sanitizeId(k))) continue;
+      map.set(k, sanitizeFn(item, item));
     }
-    for (const srvItem of serverItems) {
-      if (!srvItem) continue;
-      const k = collectionName === "app_settings" ? String(srvItem.setting_key || srvItem.id || "") : String(srvItem.id || "");
-      if (!k) continue;
-      const prev = map.get(k);
-      const cleanSrv = sanitizeFn(srvItem, prev || srvItem);
-      if (!prev || String(cleanSrv.updated_date || "") >= String(prev.updated_date || "")) {
-        map.set(k, cleanSrv);
+    if (Array.isArray(serverItems) && serverItems.length > 0) {
+      for (const srvItem of serverItems) {
+        if (!srvItem) continue;
+        const k = collectionName === "app_settings" ? String(srvItem.setting_key || srvItem.id || "") : String(srvItem.id || "");
+        if (!k || deleted.has(k) || deleted.has(sanitizeId(k))) continue;
+        const prev = map.get(k);
+        const cleanSrv = sanitizeFn(srvItem, prev || srvItem);
+        if (!prev || String(cleanSrv.updated_date || "") >= String(prev.updated_date || "")) {
+          map.set(k, cleanSrv);
+        }
       }
+    } else if (serverAuthoritative && collectionName !== "app_settings" && deleted.size > 0) {
+      // Server list is explicitly empty and deletions exist: honor deletedIds while keeping non-deleted local items
+      return Array.from(map.values());
     }
     return Array.from(map.values());
+  }
+
+  function upsertMemCacheItems(newItems) {
+    const list = Array.isArray(newItems) ? newItems.filter(Boolean) : [];
+    if (list.length === 0) return memCache || [];
+    const base = Array.isArray(memCache) ? memCache : [];
+    const byKey = new Map();
+    for (const row of base) {
+      if (!row) continue;
+      const k = collectionName === "app_settings" ? String(row.setting_key || row.id || "") : String(row.id || "");
+      if (k) byKey.set(k, row);
+    }
+    for (const item of list) {
+      const k = collectionName === "app_settings" ? String(item.setting_key || item.id || "") : String(item.id || "");
+      if (k) byKey.set(k, item);
+    }
+    // Keep newly upserted items at the front for newest-first display
+    const newKeys = new Set(
+      list.map((item) => (collectionName === "app_settings" ? String(item.setting_key || item.id || "") : String(item.id || "")))
+    );
+    const rest = [];
+    for (const [k, v] of byKey.entries()) {
+      if (!newKeys.has(k)) rest.push(v);
+    }
+    memCache = deduplicateSettingsIfNeeded([...list, ...rest]);
+    return memCache;
+  }
+
+  function removeMemCacheIds(ids) {
+    const idSet = new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String));
+    if (idSet.size === 0 || !Array.isArray(memCache)) return memCache || [];
+    memCache = memCache.filter((x) => {
+      if (!x) return false;
+      if (idSet.has(String(x.id))) return false;
+      if (collectionName === "app_settings" && x.setting_key && idSet.has(String(x.setting_key))) return false;
+      return true;
+    });
+    return memCache;
   }
 
   async function loadLocalList() {
@@ -727,8 +855,8 @@ function createPublicCatalogEntity({
           }
         }
 
-        const mergedWithServer = mergeServerStoreItems(cached, serverStore.items);
-        const base = mergeSeedWithItems(mergedWithServer);
+        const mergedWithServer = mergeServerStoreItems(cached, serverStore.items, Boolean(serverStore.ok));
+        const base = mergeSeedWithItems(mergedWithServer, Boolean(serverStore.ok));
         const withPending = applyPendingOpsToCatalogList(collectionName, base, sanitizeFn);
         const cleaned = filterDeleted(withPending);
         memCache = cleaned;
@@ -745,8 +873,9 @@ function createPublicCatalogEntity({
   loadLocalList().catch(() => {});
 
   async function readServerDoc(rawId, cleanId) {
+    if (!canAttemptFirestoreRead()) return null;
     async function fetchOne(id) {
-      if (!id) return null;
+      if (!id || !canAttemptFirestoreRead()) return null;
       const dRef = doc(db, collectionName, id);
       try {
         const snap = await Promise.race([
@@ -754,14 +883,20 @@ function createPublicCatalogEntity({
           new Promise((_, reject) => setTimeout(() => reject(new Error("readServerDoc timeout")), 4000)),
         ]);
         if (snap?.exists()) return { docId: snap.id, data: snap.data() };
-      } catch {
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markReadQuotaExhausted();
+          return null;
+        }
         try {
           const snap = await Promise.race([
             getDoc(dRef),
             new Promise((_, reject) => setTimeout(() => reject(new Error("readServerDoc timeout")), 3000)),
           ]);
           if (snap?.exists()) return { docId: snap.id, data: snap.data() };
-        } catch {}
+        } catch (err2) {
+          if (isQuotaExceededError(err2)) markReadQuotaExhausted();
+        }
       }
       return null;
     }
@@ -816,23 +951,27 @@ function createPublicCatalogEntity({
       const code = String(error?.code || "").toLowerCase();
       const msg = String(error?.message || "").toLowerCase();
       if (code === "permission-denied" || msg.includes("permission-denied") || msg.includes("insufficient permissions")) {
-        try {
-          const serverDoc = await readServerDoc(toWrite.id, docId);
-          if (serverDoc?.data) {
-            const matchedWrite = sanitizeFn(
-              {
-                ...serverDoc.data,
-                ...toWrite,
-                id: toWrite.id,
-                created_date: serverDoc.data.created_date || toWrite.created_date,
-                updated_date: nextMonotonicIso(toWrite.updated_date, serverDoc.data.updated_date),
-              },
-              serverDoc.data
-            );
-            await setDoc(ref, matchedWrite);
-            return matchedWrite;
+        if (canAttemptFirestoreRead()) {
+          try {
+            const serverDoc = await readServerDoc(toWrite.id, docId);
+            if (serverDoc?.data) {
+              const matchedWrite = sanitizeFn(
+                {
+                  ...serverDoc.data,
+                  ...toWrite,
+                  id: toWrite.id,
+                  created_date: serverDoc.data.created_date || toWrite.created_date,
+                  updated_date: nextMonotonicIso(toWrite.updated_date, serverDoc.data.updated_date),
+                },
+                serverDoc.data
+              );
+              await setDoc(ref, matchedWrite);
+              return matchedWrite;
+            }
+          } catch (readErr) {
+            if (isReadQuotaExceededError(readErr)) markReadQuotaExhausted();
           }
-        } catch {}
+        }
         try {
           await deleteDoc(ref);
           await setDoc(ref, toWrite);
@@ -868,11 +1007,11 @@ function createPublicCatalogEntity({
       try {
         if (op.op === "delete") {
           await deleteDoc(doc(db, collectionName, op.docId)).catch((e) => {
-            if (isQuotaExceededError(e)) throw e;
+            if (isWriteQuotaExceededError(e)) throw e;
           });
           if (op.cleanId && op.cleanId !== op.docId) {
             await deleteDoc(doc(db, collectionName, op.cleanId)).catch((e) => {
-              if (isQuotaExceededError(e)) throw e;
+              if (isWriteQuotaExceededError(e)) throw e;
             });
           }
           clearPendingCatalogOp(collectionName, op.docId);
@@ -881,7 +1020,7 @@ function createPublicCatalogEntity({
           clearPendingCatalogOp(collectionName, op.docId);
         }
       } catch (err) {
-        if (isQuotaExceededError(err)) {
+        if (isWriteQuotaExceededError(err)) {
           markWriteQuotaExhausted();
           if (serverRes.ok) clearPendingCatalogOp(collectionName, op.docId);
           break;
@@ -1023,7 +1162,10 @@ function createPublicCatalogEntity({
         const deleted = getDeletedIds();
 
         let docs = localBefore;
-        if (canAttemptFirestoreWrite()) {
+        // Only fall back to Firestore getDocs when the live server catalog store is unreachable!
+        // This guarantees zero daily Firestore read quota consumption and prevents stale Firestore
+        // documents from resurrecting deleted or modified items.
+        if (!serverStore.ok && canAttemptFirestoreRead()) {
           try {
             const snap = await Promise.race([
               getDocs(collection(db, collectionName)),
@@ -1035,17 +1177,17 @@ function createPublicCatalogEntity({
             }
           } catch (err) {
             if (isQuotaExceededError(err)) {
-              markWriteQuotaExhausted();
+              markReadQuotaExhausted();
             }
             docs = localBefore;
           }
         }
 
-        docs = mergeServerStoreItems(docs, serverStore.items);
+        docs = mergeServerStoreItems(docs, serverStore.items, Boolean(serverStore.ok));
         docs = deduplicateSettingsIfNeeded(docs);
 
-        // Merge with seed defaults (for missing keys) and local pending/newer items
-        docs = mergeSeedWithItems(docs);
+        // Merge with seed defaults (only when serverStore is not authoritative) and local pending/newer items
+        docs = mergeSeedWithItems(docs, Boolean(serverStore.ok));
         docs = applyPendingOpsToCatalogList(collectionName, docs, sanitizeFn);
         if (collectionName === "app_settings") {
           docs = mergeSettingsWithLocal(docs, localBefore);
@@ -1149,49 +1291,35 @@ function createPublicCatalogEntity({
       }
       // Queue as pending first in localStorage so any concurrent snapshot or list() preserves this item
       enqueueCatalogOp({ collectionName, op: "create", docId: item.id, cleanId: item.id, payload: item });
-
-      memCache = deduplicateSettingsIfNeeded([
-        item,
-        ...existingList.filter(
-          (x) => x.id !== item.id && (collectionName !== "app_settings" || x.setting_key !== item.setting_key)
-        ),
-      ]);
-      const [, serverRes] = await Promise.all([
-        cacheAll([item]).catch(() => false),
-        saveToServerCatalogStore(collectionName, item),
-      ]);
+      upsertMemCacheItems([item]);
 
       let firestoreSaved = false;
       let firestoreErr = null;
-      if (canAttemptFirestoreWrite()) {
-        if (serverRes.ok) {
-          // Server disk persistence already verified; mirror to Firestore asynchronously
-          writeDocSafelyToFirestore(item.id, item, item)
+      const fsPromise = canAttemptFirestoreWrite()
+        ? writeDocSafelyToFirestore(item.id, item, item)
             .then((saved) => {
-              clearPendingCatalogOp(collectionName, item.id);
+              firestoreSaved = Boolean(saved);
               if (saved && saved.updated_date !== item.updated_date) {
-                memCache = deduplicateSettingsIfNeeded([
-                  saved,
-                  ...(memCache || []).filter(
-                    (x) => x.id !== saved.id && (collectionName !== "app_settings" || x.setting_key !== saved.setting_key)
-                  ),
-                ]);
+                upsertMemCacheItems([saved]);
                 cacheAll([saved]).catch(() => {});
               }
+              return saved;
             })
             .catch((error) => {
-              if (isQuotaExceededError(error)) markWriteQuotaExhausted();
-            });
-        } else {
-          // Server store failed — await Firestore as backup persistence
-          try {
-            const saved = await writeDocSafelyToFirestore(item.id, item, item);
-            firestoreSaved = Boolean(saved);
-          } catch (error) {
-            firestoreErr = error;
-            if (isQuotaExceededError(error)) markWriteQuotaExhausted();
-          }
-        }
+              firestoreErr = error;
+              if (isWriteQuotaExceededError(error)) markWriteQuotaExhausted();
+              return null;
+            })
+        : Promise.resolve(null);
+
+      const [, serverRes] = await Promise.all([
+        cacheAll([item]).catch(() => false),
+        saveToServerCatalogStore(collectionName, item),
+        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 3500))]),
+      ]);
+
+      if (!serverRes.ok && !firestoreSaved && canAttemptFirestoreWrite()) {
+        await fsPromise;
       }
 
       if (serverRes.ok || firestoreSaved) {
@@ -1200,9 +1328,8 @@ function createPublicCatalogEntity({
         return item;
       }
 
-      // If browser is online and BOTH server persistence and Firestore failed, surface real failure
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline) {
+      if (isOnline && firestoreErr && !isQuotaExceededError(firestoreErr)) {
         throw new Error(
           `تعذر حفظ البيانات في الخادم (${serverRes.error || firestoreErr?.message || "خطأ غير معروف"})`
         );
@@ -1259,51 +1386,35 @@ function createPublicCatalogEntity({
         localStorage.setItem(`dau_${collectionName}_initialized`, "true");
       }
       enqueueCatalogOp({ collectionName, op: "update", docId: updated.id, cleanId: updated.id, payload: updated });
-
-      const filtered = existingList.filter(
-        (x) =>
-          x.id !== updated.id &&
-          x.id !== rawId &&
-          x.id !== cleanId &&
-          (collectionName !== "app_settings" || x.setting_key !== updated.setting_key)
-      );
-      memCache = [updated, ...filtered];
-      const [, serverRes] = await Promise.all([
-        cacheAll([updated]).catch(() => false),
-        saveToServerCatalogStore(collectionName, updated),
-      ]);
+      upsertMemCacheItems([updated]);
 
       let firestoreSaved = false;
       let firestoreErr = null;
-      if (canAttemptFirestoreWrite()) {
-        if (serverRes.ok) {
-          writeDocSafelyToFirestore(updated.id, updated, existing)
+      const fsPromise = canAttemptFirestoreWrite()
+        ? writeDocSafelyToFirestore(updated.id, updated, existing)
             .then((saved) => {
-              clearPendingCatalogOp(collectionName, updated.id);
+              firestoreSaved = Boolean(saved);
               if (saved && (saved.updated_date !== updated.updated_date || saved.created_date !== updated.created_date)) {
-                memCache = [
-                  saved,
-                  ...(memCache || []).filter(
-                    (x) =>
-                      x.id !== saved.id &&
-                      (collectionName !== "app_settings" || x.setting_key !== saved.setting_key)
-                  ),
-                ];
+                upsertMemCacheItems([saved]);
                 cacheAll([saved]).catch(() => {});
               }
+              return saved;
             })
             .catch((error) => {
-              if (isQuotaExceededError(error)) markWriteQuotaExhausted();
-            });
-        } else {
-          try {
-            const saved = await writeDocSafelyToFirestore(updated.id, updated, existing);
-            firestoreSaved = Boolean(saved);
-          } catch (error) {
-            firestoreErr = error;
-            if (isQuotaExceededError(error)) markWriteQuotaExhausted();
-          }
-        }
+              firestoreErr = error;
+              if (isWriteQuotaExceededError(error)) markWriteQuotaExhausted();
+              return null;
+            })
+        : Promise.resolve(null);
+
+      const [, serverRes] = await Promise.all([
+        cacheAll([updated]).catch(() => false),
+        saveToServerCatalogStore(collectionName, updated),
+        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 3500))]),
+      ]);
+
+      if (!serverRes.ok && !firestoreSaved && canAttemptFirestoreWrite()) {
+        await fsPromise;
       }
 
       if (serverRes.ok || firestoreSaved) {
@@ -1313,7 +1424,7 @@ function createPublicCatalogEntity({
       }
 
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline) {
+      if (isOnline && firestoreErr && !isQuotaExceededError(firestoreErr)) {
         throw new Error(
           `تعذر تحديث البيانات في الخادم (${serverRes.error || firestoreErr?.message || "خطأ غير معروف"})`
         );
@@ -1321,6 +1432,88 @@ function createPublicCatalogEntity({
 
       dispatchChanged();
       return updated;
+    },
+
+    async batchUpdate(entries) {
+      const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+      if (list.length === 0) return [];
+      const existingList = await loadLocalList().catch(() => []);
+      const existingByKey = new Map();
+      for (const row of existingList) {
+        if (!row) continue;
+        const k = collectionName === "app_settings" ? String(row.setting_key || row.id || "") : String(row.id || "");
+        if (k) existingByKey.set(k, row);
+      }
+
+      const sanitizedItems = [];
+      const pairs = [];
+      for (const entry of list) {
+        const rawId = String(entry.id || entry.setting_key || "");
+        const cleanId = sanitizeId(rawId, collectionName === "app_settings" ? "set" : "doc");
+        const existing = existingByKey.get(rawId) || existingByKey.get(cleanId) || { id: cleanId };
+        const targetId =
+          collectionName === "app_settings"
+            ? sanitizeId(entry.setting_key || existing.setting_key || cleanId, "set")
+            : existing.id || cleanId;
+        const updated = sanitizeFn(
+          {
+            ...existing,
+            ...entry,
+            id: targetId,
+            ...(existing.setting_key ? { setting_key: existing.setting_key } : {}),
+            ...(entry.setting_key ? { setting_key: entry.setting_key } : {}),
+            created_date: existing.created_date || new Date().toISOString(),
+            updated_date: nextMonotonicIso(existing.updated_date, entry.updated_date),
+          },
+          existing
+        );
+        unmarkDeletedId(updated.id);
+        enqueueCatalogOp({ collectionName, op: "update", docId: updated.id, cleanId: updated.id, payload: updated });
+        sanitizedItems.push(updated);
+        pairs.push({ updated, existing });
+      }
+
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(`dau_${collectionName}_initialized`, "true");
+      }
+      upsertMemCacheItems(sanitizedItems);
+
+      let firestoreSavedCount = 0;
+      const fsPromise = canAttemptFirestoreWrite()
+        ? Promise.allSettled(
+            pairs.map(({ updated, existing }) =>
+              writeDocSafelyToFirestore(updated.id, updated, existing).then((saved) => {
+                if (saved) firestoreSavedCount++;
+                return saved;
+              })
+            )
+          ).then((results) => {
+            for (const r of results) {
+              if (r.status === "rejected" && isWriteQuotaExceededError(r.reason)) {
+                markWriteQuotaExhausted();
+              }
+            }
+          })
+        : Promise.resolve();
+
+      const [, serverRes] = await Promise.all([
+        cacheAll(sanitizedItems).catch(() => false),
+        saveBatchToServerCatalogStore(collectionName, sanitizedItems),
+        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 4000))]),
+      ]);
+
+      if (!serverRes.ok && firestoreSavedCount === 0 && canAttemptFirestoreWrite()) {
+        await fsPromise;
+      }
+
+      if (serverRes.ok || firestoreSavedCount > 0) {
+        for (const item of sanitizedItems) {
+          clearPendingCatalogOp(collectionName, item.id);
+        }
+      }
+
+      dispatchChanged();
+      return sanitizedItems;
     },
 
     async delete(id) {
@@ -1331,51 +1524,47 @@ function createPublicCatalogEntity({
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(`dau_${collectionName}_initialized`, "true");
       }
-      if (memCache) {
-        memCache = memCache.filter((x) => x.id !== rawId && x.id !== cleanId);
-      }
+      removeMemCacheIds([rawId, cleanId]);
       enqueueCatalogOp({ collectionName, op: "delete", docId: rawId, cleanId });
+
+      let firestoreDeleted = false;
+      let firestoreErr = null;
+      const doFirestoreDelete = async () => {
+        if (!canAttemptFirestoreWrite()) return false;
+        let lastErr = null;
+        try {
+          await deleteDoc(doc(db, collectionName, rawId));
+        } catch (error) {
+          lastErr = error;
+        }
+        if (cleanId !== rawId && !isWriteQuotaExceededError(lastErr)) {
+          try {
+            await deleteDoc(doc(db, collectionName, cleanId));
+            lastErr = null;
+          } catch (error) {
+            lastErr = lastErr || error;
+          }
+        }
+        if (lastErr) {
+          if (isWriteQuotaExceededError(lastErr)) markWriteQuotaExhausted();
+          firestoreErr = lastErr;
+          return false;
+        }
+        firestoreDeleted = true;
+        return true;
+      };
+
+      const fsPromise = doFirestoreDelete();
       const [, , serverDelRes] = await Promise.all([
         deleteCached ? deleteCached(rawId).catch(() => false) : Promise.resolve(true),
         deleteCached && cleanId !== rawId ? deleteCached(cleanId).catch(() => false) : Promise.resolve(true),
         deleteFromServerCatalogStore(collectionName, rawId),
         cleanId !== rawId ? deleteFromServerCatalogStore(collectionName, cleanId) : Promise.resolve({ ok: true }),
+        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 3500))]),
       ]);
 
-      let firestoreDeleted = false;
-      let firestoreErr = null;
-      if (canAttemptFirestoreWrite()) {
-        const doFirestoreDelete = async () => {
-          let lastErr = null;
-          try {
-            await deleteDoc(doc(db, collectionName, rawId));
-          } catch (error) {
-            lastErr = error;
-          }
-          if (cleanId !== rawId && !isQuotaExceededError(lastErr)) {
-            try {
-              await deleteDoc(doc(db, collectionName, cleanId));
-              lastErr = null;
-            } catch (error) {
-              lastErr = lastErr || error;
-            }
-          }
-          if (lastErr) {
-            if (isQuotaExceededError(lastErr)) markWriteQuotaExhausted();
-            throw lastErr;
-          }
-          return true;
-        };
-
-        if (serverDelRes.ok) {
-          doFirestoreDelete().catch(() => {});
-        } else {
-          try {
-            firestoreDeleted = await doFirestoreDelete();
-          } catch (error) {
-            firestoreErr = error;
-          }
-        }
+      if (!serverDelRes.ok && !firestoreDeleted && canAttemptFirestoreWrite()) {
+        await fsPromise;
       }
 
       if (serverDelRes.ok || firestoreDeleted) {
@@ -1385,7 +1574,7 @@ function createPublicCatalogEntity({
       }
 
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline) {
+      if (isOnline && firestoreErr && !isQuotaExceededError(firestoreErr)) {
         throw new Error(
           `تعذر حذف العنصر من الخادم (${serverDelRes.error || firestoreErr?.message || "خطأ غير معروف"})`
         );
@@ -1428,10 +1617,29 @@ const FavoriteEntity = {
     }
 
     const syncFromCloud = async () => {
-      if (!navigator.onLine || !isVerifiedUser() || !auth.currentUser) return;
       if (inFlightFavSync) return inFlightFavSync;
       inFlightFavSync = (async () => {
         try {
+          const serverStore = await fetchServerCatalogStore("favorites");
+          if (serverStore?.items?.length) {
+            for (const data of serverStore.items) {
+              if (data?.book_id) {
+                const rec = {
+                  id: data.id || data.book_id,
+                  book_id: data.book_id,
+                  user_email: data.user_email || auth.currentUser?.email || OWNER_EMAIL,
+                  ownerUid: data.ownerUid || "local_user",
+                  created_date: data.created_date || new Date().toISOString(),
+                };
+                map.set(data.book_id, rec);
+                offlineDB.saveLocalFavorite(data.book_id, rec.user_email).catch(() => {});
+              }
+            }
+          }
+          if (!navigator.onLine || !canAttemptFirestoreRead() || !isVerifiedUser() || !auth.currentUser) {
+            lastFavFetchAt = Date.now();
+            return;
+          }
           const q = query(
             collection(db, "favorites"),
             where("ownerUid", "==", auth.currentUser.uid)
@@ -1453,7 +1661,9 @@ const FavoriteEntity = {
             }
           });
         } catch (error) {
-          if (error instanceof Error && error.message.includes("Missing or insufficient permissions")) {
+          if (isQuotaExceededError(error)) {
+            markReadQuotaExhausted();
+          } else if (error instanceof Error && error.message.includes("Missing or insufficient permissions")) {
             handleFirestoreError(error, OperationType.LIST, "favorites");
           }
         } finally {
@@ -1504,6 +1714,7 @@ const FavoriteEntity = {
       ownerUid: auth.currentUser?.uid || "local_user",
       created_date: now,
     };
+    await saveToServerCatalogStore("favorites", record).catch(() => {});
     if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
       setDoc(doc(db, "favorites", favId), record).catch((error) => {
         if (isQuotaExceededError(error)) markWriteQuotaExhausted();
@@ -1521,8 +1732,10 @@ const FavoriteEntity = {
     const found = localFavs.find((f) => f.bookId === id || f.id === id);
     const bookId = found?.bookId || id;
     await offlineDB.removeLocalFavorite(bookId).catch(() => {});
+    const favId = auth.currentUser ? sanitizeId(`${auth.currentUser.uid}_${bookId}`, "fav") : bookId;
+    await deleteFromServerCatalogStore("favorites", favId).catch(() => {});
+    await deleteFromServerCatalogStore("favorites", bookId).catch(() => {});
     if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
-      const favId = sanitizeId(`${auth.currentUser.uid}_${bookId}`, "fav");
       deleteDoc(doc(db, "favorites", favId)).catch((error) => {
         if (isQuotaExceededError(error)) markWriteQuotaExhausted();
       });
@@ -1550,8 +1763,19 @@ function saveLocalAccountRecords(records) {
 
 const AccountDataEntity = {
   async list() {
-    const local = getLocalAccountRecords();
-    if (navigator.onLine && isVerifiedUser() && auth.currentUser) {
+    let local = getLocalAccountRecords();
+    try {
+      const serverStore = await fetchServerCatalogStore("account_data");
+      if (serverStore?.items?.length) {
+        for (const item of serverStore.items) {
+          if (item && item.id) {
+            local = [item, ...local.filter((r) => r.id !== item.id && r.account_email !== item.account_email)];
+          }
+        }
+        saveLocalAccountRecords(local);
+      }
+    } catch {}
+    if (navigator.onLine && canAttemptFirestoreRead() && isVerifiedUser() && auth.currentUser) {
       try {
         const docId = sanitizeId(auth.currentUser.uid, "acc");
         const snap = await getDoc(doc(db, "account_data", docId));
@@ -1565,7 +1789,9 @@ const AccountDataEntity = {
           return merged;
         }
       } catch (error) {
-        if (error instanceof Error && error.message.includes("Missing or insufficient permissions")) {
+        if (isQuotaExceededError(error)) {
+          markReadQuotaExhausted();
+        } else if (error instanceof Error && error.message.includes("Missing or insufficient permissions")) {
           handleFirestoreError(error, OperationType.GET, "account_data");
         }
       }
@@ -1602,14 +1828,13 @@ const AccountDataEntity = {
     );
     all.unshift(rec);
     saveLocalAccountRecords(all);
+    await saveToServerCatalogStore("account_data", rec).catch(() => {});
 
     if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
       try {
         await setDoc(doc(db, "account_data", docId), rec);
       } catch (error) {
-        if (!isNetworkLikeError(error)) {
-          handleFirestoreError(error, OperationType.CREATE, `account_data/${docId}`);
-        }
+        if (isQuotaExceededError(error)) markWriteQuotaExhausted();
       }
     }
     return rec;
@@ -1623,11 +1848,13 @@ const AccountDataEntity = {
       ? sanitizeId(auth.currentUser.uid, "acc")
       : sanitizeId(id || existing.id, "acc");
     let serverData = null;
-    if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
+    if (canAttemptFirestoreRead() && canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
       try {
         const snap = await getDoc(doc(db, "account_data", docId));
         if (snap.exists()) serverData = snap.data();
-      } catch {}
+      } catch (err) {
+        if (isQuotaExceededError(err)) markReadQuotaExhausted();
+      }
     }
     const updated = {
       id: docId,
@@ -1646,14 +1873,13 @@ const AccountDataEntity = {
       ...all.filter((r) => r.id !== id && r.id !== docId && r.account_email !== updated.account_email),
     ];
     saveLocalAccountRecords(next);
+    await saveToServerCatalogStore("account_data", updated).catch(() => {});
 
     if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
       try {
         await setDoc(doc(db, "account_data", docId), updated);
       } catch (error) {
-        if (!isNetworkLikeError(error)) {
-          handleFirestoreError(error, OperationType.UPDATE, `account_data/${docId}`);
-        }
+        if (isQuotaExceededError(error)) markWriteQuotaExhausted();
       }
     }
     return updated;
@@ -1662,6 +1888,7 @@ const AccountDataEntity = {
   async delete(id) {
     const next = getLocalAccountRecords().filter((r) => r.id !== id);
     saveLocalAccountRecords(next);
+    await deleteFromServerCatalogStore("account_data", id).catch(() => {});
     if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
       const docId = sanitizeId(auth.currentUser.uid, "acc");
       try {
@@ -1846,7 +2073,7 @@ onAuthStateChanged(auth, async (fbUser) => {
   await UserEntity.update(syncedProfile.id, syncedProfile).catch(() => {});
 
   if (navigator.onLine && fbUser.emailVerified) {
-    if (canAttemptFirestoreWrite()) {
+    if (canAttemptFirestoreRead() && canAttemptFirestoreWrite()) {
       try {
         const userRef = doc(db, "users", syncedProfile.id);
         const snap = await getDoc(userRef);
@@ -1870,7 +2097,8 @@ onAuthStateChanged(auth, async (fbUser) => {
           await setDoc(userRef, toSave);
         }
       } catch (err) {
-        if (isQuotaExceededError(err)) markWriteQuotaExhausted();
+        if (isReadQuotaExceededError(err)) markReadQuotaExhausted();
+        else if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
       }
     }
     if (isOwner) {
@@ -1986,25 +2214,45 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
     }
   } catch {}
 
-  // 2. Check local Express server disk storage (/api/book-pdf/:fileId)
+  // 2. Check Express server disk storage (/api/book-pdf/:fileId) across all candidate backend URLs
+  // Works 100% free on all days for all books with ZERO Firestore quota usage!
   try {
-    const diskRes = await fetch(apiUrl(`/api/book-pdf/${encodeURIComponent(fileId)}`));
-    if (diskRes.ok) {
-      const diskBuf = await diskRes.arrayBuffer();
-      if (diskBuf && diskBuf.byteLength > 100) {
-        const repairedDisk = await repairTruncatedPdfBuffer(diskBuf);
-        await offlineDB.cachePdf(pdfUrl, repairedDisk, metadata?.bookId || pdfUrl, metadata?.title || "book.pdf").catch(() => {});
-        return repairedDisk;
-      }
+    const cleanTitle = String(metadata?.title || "")
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+      .replace(/\.pdf$/i, "")
+      .trim();
+    const querySuffix = cleanTitle ? `?title=${encodeURIComponent(cleanTitle)}` : "";
+    const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
+    for (const diskUrl of candidateUrls) {
+      try {
+        const diskRes = await fetch(diskUrl);
+        if (diskRes.ok) {
+          const ct = (diskRes.headers.get("content-type") || "").toLowerCase();
+          if (ct.includes("text/html")) continue;
+          const diskBuf = await diskRes.arrayBuffer();
+          if (diskBuf && diskBuf.byteLength > 100) {
+            const repairedDisk = await repairTruncatedPdfBuffer(diskBuf);
+            await offlineDB.cachePdf(pdfUrl, repairedDisk, metadata?.bookId || pdfUrl, metadata?.title || "book.pdf").catch(() => {});
+            onProgress?.({ received: repairedDisk.byteLength, total: repairedDisk.byteLength, percent: 100 });
+            return repairedDisk;
+          }
+        }
+      } catch {}
     }
   } catch {}
 
   let snap;
   try {
+    if (!canAttemptFirestoreRead()) {
+      throw new Error("resource-exhausted: local read quota cooldown");
+    }
     const q = query(collection(db, "book_files"), where("file_id", "==", fileId));
     snap = await getDocs(q);
   } catch (err) {
-    // If Firestore quota is exceeded, check if we had a cached buffer (even 1-page) in IndexedDB before throwing
+    if (isQuotaExceededError(err)) {
+      markReadQuotaExhausted();
+    }
+    // Check if we had a cached buffer in IndexedDB before throwing
     try {
       const fallbackCached = await offlineDB.findCachedPdfForBook({
         url: pdfUrl,
@@ -2016,7 +2264,7 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
       }
     } catch {}
     if (isQuotaExceededError(err)) {
-      throw new Error("تعذر تحميل ملف PDF من السحابة بسبب تجاوز حصة القراءة اليومية المجانية لـ Firestore. يرجى فتح الكتاب من المتصفح الذي تم رفع الملف منه أو إعادة المحاولة بعد تجدد الحصة.");
+      throw new Error("تعذر العثور على ملف PDF محلياً. يرجى إعادة رفع ملف PDF للكتاب من لوحة المطور ليتم حفظه على الخادم المحلي مجاناً.");
     }
     throw err;
   }
@@ -2036,41 +2284,6 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
         if (data.file_name) fileName = data.file_name;
       }
     });
-  }
-
-  // Fallback recovery: if chunks under this fileId are missing or incomplete, recover matching chunks from book_files
-  if (chunkMap.size === 0 || (expectedTotal > 0 && chunkMap.size < expectedTotal)) {
-    try {
-      const allSnap = await getDocs(collection(db, "book_files"));
-      const normMetaTitle = String(metadata?.title || "")
-        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
-        .replace(/\.pdf$/i, "")
-        .trim();
-      allSnap.forEach((d) => {
-        const data = d.data();
-        if (
-          data &&
-          typeof data.chunk_index === "number" &&
-          typeof data.chunk_data === "string"
-        ) {
-          const normFileName = String(data.file_name || "")
-            .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
-            .replace(/\.pdf$/i, "")
-            .trim();
-          const matchesTitle =
-            !normMetaTitle ||
-            !normFileName ||
-            normFileName.includes(normMetaTitle) ||
-            normMetaTitle.includes(normFileName);
-          if (matchesTitle && !chunkMap.has(data.chunk_index)) {
-            chunkMap.set(data.chunk_index, data);
-            if (!expectedTotal && data.total_chunks) expectedTotal = data.total_chunks;
-            if (!expectedSize && data.size_bytes) expectedSize = data.size_bytes;
-            if (data.file_name) fileName = data.file_name;
-          }
-        }
-      });
-    } catch {}
   }
 
   if (chunkMap.size === 0) {
@@ -2495,22 +2708,27 @@ export async function repairTruncatedPdfBuffer(input, options = {}) {
 
 export async function deleteFirestorePdfChunks(pdfUrl) {
   if (!pdfUrl || !String(pdfUrl).startsWith(FIRESTORE_PDF_PREFIX)) return;
-  if (!canAttemptFirestoreWrite()) return;
+  const fileId = sanitizeId(String(pdfUrl).slice(FIRESTORE_PDF_PREFIX.length), "pdf");
+  // Delete from server disk storage (/api/book-pdf/:fileId)
+  for (const url of getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}`)) {
+    fetch(url, { method: "DELETE" }).catch(() => {});
+  }
+  if (!canAttemptFirestoreRead() || !canAttemptFirestoreWrite()) return;
   try {
-    const fileId = sanitizeId(String(pdfUrl).slice(FIRESTORE_PDF_PREFIX.length), "pdf");
     const q = query(collection(db, "book_files"), where("file_id", "==", fileId));
     const snap = await getDocs(q);
     await Promise.allSettled(snap.docs.map((d) => deleteDoc(doc(db, "book_files", d.id))));
   } catch (err) {
-    if (isQuotaExceededError(err)) markWriteQuotaExhausted();
+    if (isReadQuotaExceededError(err)) markReadQuotaExhausted();
+    else if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
   }
 }
 
 async function handleLocalOrCloudUpload({ file, onProgress }) {
   if (!file) throw new Error("لم يتم اختيار ملف");
 
-  // PDF files: chunk and upload to Firestore (book_files) so ALL users can read the book anywhere,
-  // and also cache locally in IndexedDB and on the Express server disk for instant playback.
+  // PDF files: store directly on the persistent Express server disk (/api/upload-pdf)
+  // AND in local IndexedDB so all books are 100% free to read on all days with ZERO Firestore quota limit!
   if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
@@ -2526,62 +2744,60 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
     const safeFileName = truncStr(file.name || "book.pdf", 300);
     const pdfUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
 
-    onProgress?.({ percent: 45, loaded: Math.round(bytes.length * 0.45), total: bytes.length, speedText: "تجهيز..." });
+    onProgress?.({ percent: 35, loaded: Math.round(bytes.length * 0.35), total: bytes.length, speedText: "جاري الحفظ..." });
 
-    // 1. Store immediately in local IndexedDB so the book is 100% ready to save & read right away
+    // 1. Store immediately in local IndexedDB so the book is 100% ready to read right away
     await offlineDB.cachePdf(pdfUrl, buffer, pdfUrl, safeFileName).catch(() => {});
 
-    // 2. Also persist complete PDF on the server disk (/api/upload-pdf) so it works with zero Firestore quota
-    fetch(apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`), {
-      method: "POST",
-      headers: { "Content-Type": "application/pdf" },
-      body: buffer,
-    }).catch(() => {});
+    // 2. Persist complete PDF on the server disk (/api/upload-pdf) synchronously so all devices can read it for free forever
+    let uploadedToServer = false;
+    for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
+      try {
+        const res = await fetch(uploadUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/pdf" },
+          body: buffer,
+        });
+        if (res.ok) {
+          uploadedToServer = true;
+          break;
+        }
+      } catch {}
+    }
 
     onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
 
-    // 2. Sync chunks to Firestore in the background without blocking the user from saving the book
-    if (canAttemptFirestoreWrite()) {
+    // Only write to Firestore book_files if the server disk was unreachable AND the PDF is small (<= 3 chunks)
+    // so we never exhaust the daily free Firestore quota!
+    if (!uploadedToServer && totalChunks <= 3 && canAttemptFirestoreWrite()) {
       const now = new Date().toISOString();
       const uploadChunksInBackground = async () => {
-        const uploadSingleChunk = async (idx) => {
-          const start = idx * PDF_CHUNK_RAW_BYTES;
-          const end = Math.min(bytes.length, start + PDF_CHUNK_RAW_BYTES);
-          const chunkBytes = bytes.subarray(start, end);
-          const chunkData = uint8ToBase64(chunkBytes);
-          const chunkId = sanitizeId(`${fileId}_p${idx}`, "chk");
-          const docPayload = {
-            id: chunkId,
-            file_id: fileId,
-            chunk_index: idx,
-            total_chunks: totalChunks,
-            file_name: safeFileName,
-            mime_type: "application/pdf",
-            size_bytes: bytes.length,
-            chunk_data: chunkData,
-            created_date: now,
-          };
-          await setDoc(doc(db, "book_files", chunkId), docPayload);
-        };
-
         try {
-          const CONCURRENCY = 3;
-          for (let i = 0; i < totalChunks; i += CONCURRENCY) {
+          for (let idx = 0; idx < totalChunks; idx++) {
             if (!canAttemptFirestoreWrite()) break;
-            const batch = [];
-            for (let j = i; j < Math.min(totalChunks, i + CONCURRENCY); j++) {
-              batch.push(uploadSingleChunk(j));
-            }
-            await Promise.all(batch);
+            const start = idx * PDF_CHUNK_RAW_BYTES;
+            const end = Math.min(bytes.length, start + PDF_CHUNK_RAW_BYTES);
+            const chunkBytes = bytes.subarray(start, end);
+            const chunkData = uint8ToBase64(chunkBytes);
+            const chunkId = sanitizeId(`${fileId}_p${idx}`, "chk");
+            await setDoc(doc(db, "book_files", chunkId), {
+              id: chunkId,
+              file_id: fileId,
+              chunk_index: idx,
+              total_chunks: totalChunks,
+              file_name: safeFileName,
+              mime_type: "application/pdf",
+              size_bytes: bytes.length,
+              chunk_data: chunkData,
+              created_date: now,
+            });
           }
         } catch (err) {
           if (isQuotaExceededError(err)) {
             markWriteQuotaExhausted();
           }
-          // Keep already-uploaded chunks intact so partial uploads can be resumed or reconstructed
         }
       };
-
       uploadChunksInBackground().catch(() => {});
     }
 
@@ -2760,10 +2976,14 @@ export const base44 = {
       if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
         const docId = sanitizeId(auth.currentUser.uid, "usr");
         let serverUser = null;
-        try {
-          const snap = await getDoc(doc(db, "users", docId));
-          if (snap.exists()) serverUser = snap.data();
-        } catch {}
+        if (canAttemptFirestoreRead()) {
+          try {
+            const snap = await getDoc(doc(db, "users", docId));
+            if (snap.exists()) serverUser = snap.data();
+          } catch (err) {
+            if (isQuotaExceededError(err)) markReadQuotaExhausted();
+          }
+        }
         const isOwnerEmail = isOwnerAddress(
           serverUser?.email || updated.email || auth.currentUser.email || ""
         );
@@ -2788,9 +3008,7 @@ export const base44 = {
         try {
           await setDoc(doc(db, "users", docId), sanitizedUser);
         } catch (error) {
-          if (!isNetworkLikeError(error)) {
-            handleFirestoreError(error, OperationType.UPDATE, `users/${docId}`);
-          }
+          if (isQuotaExceededError(error)) markWriteQuotaExhausted();
         }
       }
       return updated;
@@ -2826,29 +3044,40 @@ export const base44 = {
     async signInWithVerifiedEmail(email, fullName) {
       const normalized = truncStr(String(email || "").trim().toLowerCase(), 256);
       if (!normalized) return null;
+      const current = readCurrentUserProfile() || {};
+      const isSameEmail = String(current.email || "").trim().toLowerCase() === normalized;
+      const now = new Date().toISOString();
+      const profileId = isSameEmail && current.id ? current.id : sanitizeId(`otp_${normalized}`, "usr");
+      const resolvedFullName = truncStr(
+        fullName ||
+          (isSameEmail ? current.full_name : "") ||
+          localStorage.getItem("dau_full_name") ||
+          normalized.split("@")[0] ||
+          "مستخدم DAR AL TAWHID",
+        200
+      );
       try {
         localStorage.removeItem("dau_logged_out");
         localStorage.setItem("dau_account_email", normalized);
+        localStorage.setItem("dau_full_name", resolvedFullName);
         localStorage.setItem(`email_verified_${normalized}`, "1");
       } catch {}
-      const current = readCurrentUserProfile() || {};
-      const now = new Date().toISOString();
-      const profileId = sanitizeId(`otp_${normalized}`, "usr");
       const profile = {
-        ...current,
-        id: current.id || profileId,
-        uid: current.uid || profileId,
+        ...(isSameEmail ? current : {}),
+        id: profileId,
+        uid: isSameEmail && current.uid ? current.uid : profileId,
         email: normalized,
-        full_name: truncStr(fullName || current.full_name || normalized.split("@")[0] || "مستخدم DAR AL TAWHID", 200),
-        role: isOwnerAddress(normalized) ? "admin" : current.role || "user",
-        notifications_enabled: current.notifications_enabled ?? true,
-        preferred_language: truncStr(current.preferred_language || "العربية", 64),
+        full_name: resolvedFullName,
+        role: isOwnerAddress(normalized) ? "admin" : isSameEmail && current.role ? current.role : "user",
+        notifications_enabled: isSameEmail ? (current.notifications_enabled ?? true) : true,
+        preferred_language: truncStr((isSameEmail && current.preferred_language) || "العربية", 64),
         verified: true,
-        created_date: truncStr(current.created_date || now, 64),
+        created_date: truncStr((isSameEmail && current.created_date) || now, 64),
         updated_date: now,
       };
       writeCurrentUserProfile(profile);
       await UserEntity.update(profile.id, profile).catch(() => {});
+      saveToServerCatalogStore("users", profile).catch(() => {});
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("dau-email-change"));
         window.dispatchEvent(new Event("dau-email-verified"));

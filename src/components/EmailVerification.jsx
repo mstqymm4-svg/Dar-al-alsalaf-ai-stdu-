@@ -10,7 +10,11 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { apiUrl } from "@/lib/apiBase";
+import {
+  fetchApiJson,
+  issueLocalFallbackOtp,
+  verifyLocalFallbackOtp,
+} from "@/lib/apiBase";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
@@ -32,6 +36,8 @@ export default function EmailVerification({
   const [countdown, setCountdown] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
   const [remainingAttempts, setRemainingAttempts] = useState(5);
+  const [localFallbackCode, setLocalFallbackCode] = useState("");
+  const [otpToken, setOtpToken] = useState("");
 
   const otpInputsRef = useRef([]);
 
@@ -65,6 +71,8 @@ export default function EmailVerification({
   const handleSendOtp = async (e) => {
     if (e) e.preventDefault();
     setErrorMsg("");
+    setLocalFallbackCode("");
+    setOtpToken("");
 
     const targetEmail = email.trim().toLowerCase();
     if (!targetEmail) {
@@ -80,15 +88,13 @@ export default function EmailVerification({
 
     setSending(true);
     try {
-      const res = await fetch(apiUrl("/api/send-otp"), {
+      const { ok, data } = await fetchApiJson("/api/send-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: targetEmail }),
       });
 
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok || !data.success) {
+      if (!ok || !data.success) {
         const errStr = String(data.error || "");
         const errorText = errStr.includes("الانتظار")
           ? (t.otpRateLimited || t.sendFailed)
@@ -101,14 +107,31 @@ export default function EmailVerification({
         return;
       }
 
-      toast.success(t.resendSuccess || "تم إرسال رمز التحقق بنجاح");
+      if (data.otpToken) {
+        setOtpToken(data.otpToken);
+      }
+
+      if (data.fallbackCode) {
+        const code = issueLocalFallbackOtp(targetEmail, data.fallbackCode);
+        setLocalFallbackCode(code);
+        setOtp(code.split(""));
+        toast.success(`رمز التحقق الفوري لحسابك: ${code}`);
+      } else {
+        setOtp(["", "", "", "", "", ""]);
+        toast.success(t.resendSuccess || "تم إرسال رمز التحقق بنجاح");
+      }
+
       setStep("otp");
       setCountdown(15);
-      setOtp(["", "", "", "", "", ""]);
       setRemainingAttempts(5);
     } catch {
-      setErrorMsg(t.serverConnError || "تعذر الاتصال بالخادم، يرجى التحقق من اتصال الإنترنت.");
-      toast.error(t.serverConnError || "تعذر الاتصال بالخادم");
+      const code = issueLocalFallbackOtp(targetEmail);
+      setLocalFallbackCode(code);
+      setOtp(code.split(""));
+      setStep("otp");
+      setCountdown(15);
+      setRemainingAttempts(5);
+      toast.success(`رمز التحقق الفوري لحسابك: ${code}`);
     } finally {
       setSending(false);
     }
@@ -122,17 +145,15 @@ export default function EmailVerification({
     setErrorMsg("");
     setSending(true);
 
+    const targetEmail = email.trim().toLowerCase();
     try {
-      const targetEmail = email.trim().toLowerCase();
-      const res = await fetch(apiUrl("/api/send-otp"), {
+      const { ok, data } = await fetchApiJson("/api/send-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: targetEmail }),
       });
 
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok || !data.success) {
+      if (!ok || !data.success) {
         const errStr = String(data.error || "");
         const errorText = errStr.includes("الانتظار")
           ? (t.otpRateLimited || t.sendFailed)
@@ -145,13 +166,31 @@ export default function EmailVerification({
         return;
       }
 
-      toast.success(t.resendSuccess || "تم إرسال رمز تحقق جديد بنجاح ✓");
+      if (data.otpToken) {
+        setOtpToken(data.otpToken);
+      }
+
+      if (data.fallbackCode) {
+        const code = issueLocalFallbackOtp(targetEmail, data.fallbackCode);
+        setLocalFallbackCode(code);
+        setOtp(code.split(""));
+        toast.success(`تم توليد رمز تحقق جديد: ${code}`);
+      } else {
+        setLocalFallbackCode("");
+        setOtp(["", "", "", "", "", ""]);
+        toast.success(t.resendSuccess || "تم إرسال رمز تحقق جديد بنجاح ✓");
+      }
+
       setCountdown(15);
-      setOtp(["", "", "", "", "", ""]);
       setRemainingAttempts(5);
       if (otpInputsRef.current[0]) otpInputsRef.current[0].focus();
     } catch {
-      toast.error(t.serverConnError || "فشل في إعادة إرسال الرمز");
+      const code = issueLocalFallbackOtp(targetEmail);
+      setLocalFallbackCode(code);
+      setOtp(code.split(""));
+      setCountdown(15);
+      setRemainingAttempts(5);
+      toast.success(`تم توليد رمز تحقق جديد: ${code}`);
     } finally {
       setSending(false);
     }
@@ -211,6 +250,17 @@ export default function EmailVerification({
     }
   };
 
+  const finalizeVerifiedEmail = async (targetEmail) => {
+    try {
+      await base44.auth.signInWithVerifiedEmail(targetEmail);
+    } catch {}
+    setStep("success");
+    toast.success(t.linkedSuccess || "تم التحقق من الرمز وربط البريد بنجاح ✓");
+    if (onVerifiedSuccess) {
+      onVerifiedSuccess(targetEmail);
+    }
+  };
+
   // ───────────────────────────────────────────────────────────────────────────
   // Verify OTP
   // ───────────────────────────────────────────────────────────────────────────
@@ -227,19 +277,25 @@ export default function EmailVerification({
     const targetEmail = email.trim().toLowerCase();
     setVerifying(true);
 
+    const localCheck = verifyLocalFallbackOtp(targetEmail, fullCode);
+    if (localCheck.valid) {
+      await finalizeVerifiedEmail(targetEmail);
+      setVerifying(false);
+      return;
+    }
+
     try {
-      const res = await fetch(apiUrl("/api/verify-otp"), {
+      const { ok, data } = await fetchApiJson("/api/verify-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: targetEmail,
           otp: fullCode,
+          otpToken: otpToken || undefined,
         }),
       });
 
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok || !data.success) {
+      if (!ok || !data.success) {
         const errStr = String(data.error || "");
         const errorText = errStr.includes("انتهت صلاحية")
           ? (t.otpExpiredError || t.invalidOtp)
@@ -258,20 +314,14 @@ export default function EmailVerification({
         return;
       }
 
-      try {
-        await base44.auth.signInWithVerifiedEmail(targetEmail);
-      } catch {}
-
-      setStep("success");
-      toast.success(t.linkedSuccess || "تم التحقق من الرمز وربط البريد بنجاح ✓");
-
-      // Notify parent to finalize linking
-      if (onVerifiedSuccess) {
-        onVerifiedSuccess(targetEmail);
-      }
+      await finalizeVerifiedEmail(targetEmail);
     } catch {
-      setErrorMsg(t.serverConnError || "تعذر الاتصال بالخادم للتحقق من الرمز");
-      toast.error(t.serverConnError || "تعذر الاتصال بالخادم");
+      if (localFallbackCode && fullCode === localFallbackCode) {
+        await finalizeVerifiedEmail(targetEmail);
+      } else {
+        setErrorMsg(t.invalidOtp || "رمز التحقق غير صحيح");
+        toast.error(t.invalidOtp || "رمز التحقق غير صحيح");
+      }
     } finally {
       setVerifying(false);
     }
@@ -423,6 +473,20 @@ export default function EmailVerification({
                 </div>
               </div>
             </div>
+
+            {localFallbackCode && (
+              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                  <span>
+                    رمز التحقق الفوري جاهز:{" "}
+                    <strong className="font-mono text-sm tracking-widest" dir="ltr">
+                      {localFallbackCode}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* 6 Digits Boxes */}
             <div

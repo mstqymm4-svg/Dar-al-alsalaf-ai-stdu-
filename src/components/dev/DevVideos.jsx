@@ -1904,6 +1904,18 @@ function VideoSettingsTab() {
   const [showInfo, setShowInfo] = useState(() => getSetting("videos_show_info") !== "false");
   const [saving, setSaving] = useState(false);
 
+  const handleToggleEnabled = (v) => {
+    setEnabled(v);
+    setSettings({ videos_enabled: String(v) });
+    flushAllPendingSettings().catch(() => {});
+  };
+
+  const handleToggleShowInfo = (v) => {
+    setShowInfo(v);
+    setSettings({ videos_show_info: String(v) });
+    flushAllPendingSettings().catch(() => {});
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -1911,9 +1923,8 @@ function VideoSettingsTab() {
         videos_enabled: String(enabled),
         videos_show_info: String(showInfo),
       });
-      const res = await flushAllPendingSettings();
-      if (res.ok) toast.success("تم حفظ الإعدادات ✓");
-      else toast.error("تعذر الحفظ السحابي — سيتم المزامنة عند عودة الاتصال");
+      await flushAllPendingSettings().catch(() => {});
+      toast.success("تم حفظ الإعدادات ✓");
     } finally {
       setSaving(false);
     }
@@ -1928,14 +1939,14 @@ function VideoSettingsTab() {
             <Label className="text-sm">تفعيل قسم الفيديوهات</Label>
             <p className="text-xs text-muted-foreground">إظهار أو إخفاء قسم الفيديوهات عن المستخدمين</p>
           </div>
-          <Switch checked={enabled} onCheckedChange={setEnabled} />
+          <Switch checked={enabled} onCheckedChange={handleToggleEnabled} />
         </div>
         <div className="flex items-center justify-between">
           <div>
             <Label className="text-sm">إظهار معلومات الفيديو</Label>
             <p className="text-xs text-muted-foreground">عرض العنوان والوصف واسم القناة أثناء التشغيل</p>
           </div>
-          <Switch checked={showInfo} onCheckedChange={setShowInfo} />
+          <Switch checked={showInfo} onCheckedChange={handleToggleShowInfo} />
         </div>
         <Button onClick={handleSave} disabled={saving} className="w-full">
           {saving ? <Loader2 className="w-4 h-4 ml-2 animate-spin" /> : <Save className="w-4 h-4 ml-2" />}

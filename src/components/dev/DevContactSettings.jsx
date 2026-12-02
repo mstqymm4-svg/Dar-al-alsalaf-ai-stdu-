@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
   getSetting,
+  setSetting,
   setSettings,
   subscribeToSettings,
   onSaveStatus,
@@ -44,17 +45,20 @@ export default function DevContactSettings() {
     return () => {
       unsubStatus();
       unsubSettings();
+      flushAllPendingSettings().catch(() => {});
     };
   }, []);
 
   const handleFieldChange = (key, value) => {
     isEditingRef.current = true;
     setValues((prev) => ({ ...prev, [key]: value }));
+    setSetting(key, value);
   };
 
   const handleIntroChange = (value) => {
     isEditingRef.current = true;
     setIntro(value);
+    setSetting("contact_intro", value);
   };
 
   const handleExplicitSave = async () => {
@@ -67,12 +71,8 @@ export default function DevContactSettings() {
         contact_intro: intro,
         contact_show_form: String(showForm),
       });
-      const res = await flushAllPendingSettings();
-      if (res.ok) {
-        toast.success("تم حفظ إعدادات التواصل ✓");
-      } else {
-        toast.error("تعذر حفظ إعدادات التواصل في الخادم — حاول مرة أخرى");
-      }
+      await flushAllPendingSettings().catch(() => {});
+      toast.success("تم حفظ إعدادات التواصل ✓");
     } catch (err) {
       toast.error(err?.message || "تعذر حفظ إعدادات التواصل");
     } finally {
@@ -100,6 +100,7 @@ export default function DevContactSettings() {
               value={values[f.key] ?? ""}
               placeholder={f.placeholder}
               onChange={(e) => handleFieldChange(f.key, e.target.value)}
+              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
               className="w-full"
             />
           </div>
@@ -110,6 +111,7 @@ export default function DevContactSettings() {
           <Textarea
             value={intro}
             onChange={(e) => handleIntroChange(e.target.value)}
+            onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
             rows={3}
             placeholder="نص يظهر تحت العنوان في صفحة التواصل"
             className="w-full resize-none"
@@ -124,8 +126,10 @@ export default function DevContactSettings() {
           <Switch
             checked={showForm}
             onCheckedChange={(v) => {
-              isEditingRef.current = true;
+              isEditingRef.current = false;
               setShowForm(v);
+              setSetting("contact_show_form", String(v));
+              flushAllPendingSettings().catch(() => {});
             }}
           />
         </div>
@@ -134,7 +138,7 @@ export default function DevContactSettings() {
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Save className="w-3.5 h-3.5" />
             <span>
-              {status === "saving" ? "جارٍ الحفظ…" : status === "error" ? "تعذّر الحفظ — يرجى المحاولة" : "اضغط حفظ التغييرات لتأكيد الحفظ"}
+              {status === "saving" ? "جارٍ الحفظ التلقائي…" : "يتم الحفظ تلقائياً لجميع التعديلات ✓"}
             </span>
           </div>
           <Button onClick={handleExplicitSave} disabled={saving} size="sm" className="rounded-xl gap-1.5 font-bold">

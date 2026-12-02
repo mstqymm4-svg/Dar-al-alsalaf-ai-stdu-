@@ -22,9 +22,9 @@ export default function Layout() {
   useEffect(() => {
     const unsub = subscribeToSettings((s) => {
       setShowDevNav(s.show_dev_nav !== "false");
-      setLogoUrl(s.logo_url || "");
-      setAppNameOverride(s.app_name || "");
-      setAppSubtitleOverride(s.app_subtitle || "");
+      setLogoUrl(s.logo_url ?? "");
+      setAppNameOverride(s.app_name ?? "");
+      setAppSubtitleOverride(s.app_subtitle ?? "");
       setNavConfig(readNavItems(s.nav_items));
     });
     const handler = () => setShowDevNav(getSetting("show_dev_nav") !== "false");

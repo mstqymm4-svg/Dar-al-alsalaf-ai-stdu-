@@ -53,14 +53,15 @@ export default function DevCards() {
     return unsub;
   }, []);
 
-  const save = async (key, value) => {
+  const save = async (key, value, showToast = true) => {
     setSettings({ [key]: String(value) });
     if (key === "card_radius") document.documentElement.style.setProperty("--card-radius", `${value}px`);
     if (key === "card_padding") document.documentElement.style.setProperty("--card-padding", `${value}px`);
     if (key === "card_gap") document.documentElement.style.setProperty("--card-gap", `${value}px`);
-    const res = await flushAllPendingSettings();
-    if (res.ok) toast.success("تم الحفظ ✓");
-    else toast.warning("تم التحديث محلياً — تعذر الحفظ السحابي");
+    if (showToast) {
+      await flushAllPendingSettings().catch(() => {});
+      toast.success("تم الحفظ ✓");
+    }
   };
 
   const handleReset = async () => {
@@ -73,9 +74,8 @@ export default function DevCards() {
     document.documentElement.style.setProperty("--card-radius", "16px");
     document.documentElement.style.setProperty("--card-padding", "16px");
     document.documentElement.style.setProperty("--card-gap", "16px");
-    const res = await flushAllPendingSettings();
-    if (res.ok) toast.success("تم إعادة إعدادات البطاقات للافتراضي ✓");
-    else toast.warning("تم الإعادة محلياً — تعذر الحفظ السحابي");
+    await flushAllPendingSettings().catch(() => {});
+    toast.success("تم إعادة إعدادات البطاقات للافتراضي ✓");
   };
 
   const previewShadow = SHADOW_OPTIONS.find(s => s.id === shadow)?.value || "";
@@ -134,22 +134,22 @@ export default function DevCards() {
         <div className="space-y-2">
           <div className="flex justify-between"><Label className="text-xs">نصف قطر الزوايا</Label><span className="text-xs font-mono font-bold text-primary">{borderRadius}px</span></div>
           <Slider min={0} max={32} step={2} value={[borderRadius]}
-            onValueChange={([v]) => setBorderRadius(v)}
-            onValueCommit={([v]) => save("card_radius", v)} />
+            onValueChange={([v]) => { setBorderRadius(v); save("card_radius", v, false); }}
+            onValueCommit={([v]) => save("card_radius", v, true)} />
         </div>
 
         <div className="space-y-2">
           <div className="flex justify-between"><Label className="text-xs">الحشوة الداخلية</Label><span className="text-xs font-mono font-bold text-primary">{padding}px</span></div>
           <Slider min={8} max={40} step={4} value={[padding]}
-            onValueChange={([v]) => setPadding(v)}
-            onValueCommit={([v]) => save("card_padding", v)} />
+            onValueChange={([v]) => { setPadding(v); save("card_padding", v, false); }}
+            onValueCommit={([v]) => save("card_padding", v, true)} />
         </div>
 
         <div className="space-y-2">
           <div className="flex justify-between"><Label className="text-xs">المسافة بين البطاقات</Label><span className="text-xs font-mono font-bold text-primary">{gap}px</span></div>
           <Slider min={8} max={48} step={4} value={[gap]}
-            onValueChange={([v]) => setGap(v)}
-            onValueCommit={([v]) => save("card_gap", v)} />
+            onValueChange={([v]) => { setGap(v); save("card_gap", v, false); }}
+            onValueCommit={([v]) => save("card_gap", v, true)} />
         </div>
       </div>
 

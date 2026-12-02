@@ -18,7 +18,7 @@ import {
   setCachedQuranVerification,
   READER_PIPELINE_VERSION,
 } from "./cacheManager";
-import { apiUrl } from "../../lib/apiBase.js";
+import { apiUrl, getApiCandidateUrls } from "../../lib/apiBase.js";
 import { WASWASA_STRUCTURED_PAGES } from "./sampleUrduBook";
 import {
   NOORI_GID_TO_UNI,
@@ -1038,10 +1038,10 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
   }
 
   // Step 1: Split out inline Quranic verses ﴿...﴾ (including cross-page unclosed ﴿... at end or ...﴾ at start)
-  // and (when block contains Urdu) inline quotes «...» / "..." / “...” (excluding any span that crosses ﴿ or ﴾ so multi-sentence Urdu quotes never swallow Quranic verses!)
+  // and inline quotes «...» / "..." / “...” (both in mixed Urdu blocks and in Arabic blocks so Hadith Matn «...» is cleanly separated from trailing Arabic commentary/Sharh!)
   const tokenRegex = blockContainsUrdu
     ? /(﴿[^﴾]{2,}﴾(?:\s*[\(\[]\s*[\d٠-٩۰-۹]+\s*[\)\]]|\s*\)\s*[\d٠-٩۰-۹]+\s*\()?[۔.؟!،؛]*|﴿[^﴾]{2,}$|^[^﴿]{2,}﴾(?:\s*[\(\[]\s*[\d٠-٩۰-۹]+\s*[\)\]]|\s*\)\s*[\d٠-٩۰-۹]+\s*\()?[۔.؟!،؛]*|«[^»﴿﴾]{6,}»[۔.؟!،؛]*|«[^»﴿﴾]{6,}$|^[^«﴿﴾]{6,}»[۔.؟!،؛]*|"[^"﴿﴾]{8,}"[۔.؟!،؛]*|“[^”﴿﴾]{8,}”[۔.؟!،؛]*)/g
-    : /(﴿[^﴾]{2,}﴾(?:\s*[\(\[]\s*[\d٠-٩۰-۹]+\s*[\)\]]|\s*\)\s*[\d٠-٩۰-۹]+\s*\()?[۔.؟!،؛]*|﴿[^﴾]{2,}$|^[^﴿]{2,}﴾(?:\s*[\(\[]\s*[\d٠-٩۰-۹]+\s*[\)\]]|\s*\)\s*[\d٠-٩۰-۹]+\s*\()?[۔.؟!،؛]*)/g;
+    : /(﴿[^﴾]{2,}﴾(?:\s*[\(\[]\s*[\d٠-٩۰-۹]+\s*[\)\]]|\s*\)\s*[\d٠-٩۰-۹]+\s*\()?[۔.؟!،؛]*|﴿[^﴾]{2,}$|^[^﴿]{2,}﴾(?:\s*[\(\[]\s*[\d٠-٩۰-۹]+\s*[\)\]]|\s*\)\s*[\d٠-٩۰-۹]+\s*\()?[۔.؟!،؛]*|«[^»﴿﴾]{6,}»(?:\s*(?:\[(?:رواه|أخرجه|متفق\s+عليه|صحيح)[^\]]*\]|\((?:رواه|أخرجه|متفق\s+عليه|صحيح)[^\)]*\)))?[۔.؟!،؛]*)/g;
   const parts = [];
   let lastIdx = 0;
   let match;
@@ -1057,8 +1057,9 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
         .trim();
 
       if (before && hasSpeakableLetters(before)) {
-        // If `token` is a non-Quran Arabic quote «...» and `before` is ALSO pure Arabic (e.g. "قال رسول الله ﷺ:"),
-        // merge `before` directly with `token` so the Arabic intro and Arabic quote are read as ONE seamless sentence!
+        // If `token` is a non-Quran Arabic quote «...» and `before` is a pure Arabic Hadith/Quote introducer (e.g. "قال رسول الله ﷺ:"),
+        // merge `before` directly with `token` so the Arabic intro and Arabic quote are read as ONE seamless Hadith segment,
+        // while any trailing commentary after `»` stays in a separate commentary segment!
         if (!isQuranToken) {
           const innerCheck = token
             .replace(/[۔.؟!،؛]+$/, "")
@@ -1072,7 +1073,8 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
             detectIsUrduScript(before) ||
             new RegExp(STRICT_URDU_ONLY_CHARS_REGEX.source).test(before) ||
             new RegExp(EXCLUSIVE_URDU_WORDS_REGEX.source).test(beforeUrNorm);
-          if (!beforeHasUrdu && !detectIsUrduScript(innerCheck)) {
+          const beforeWordCount = before.split(/\s+/).filter(Boolean).length;
+          if (!beforeHasUrdu && !detectIsUrduScript(innerCheck) && beforeWordCount <= 28) {
             const combinedAr = `${before} ${token.replace(/[۔.؟!،؛]+$/, "").trim()}`;
             const combinedNoTashkeel = combinedAr.replace(/[\u064B-\u065F\u0670]/g, "");
             const isDuaCtx =
@@ -1284,7 +1286,7 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       .filter((c) => c && hasSpeakableLetters(c));
 
     // Step 2: Intra-sentence & intra-paragraph mixed-language splitter:
-    // If any chunk contains an inline transition between Urdu and Arabic (or Hadith matn + trailing Takhrij),
+    // If any chunk contains an inline transition between Urdu and Arabic (or Hadith matn + trailing Takhrij/Commentary),
     // split it into ordered language-accurate sub-segments so Arabic is NEVER sent to Urdu TTS or vice versa.
     const rawChunks = [];
     for (const ic of initialChunks) {
@@ -1313,24 +1315,50 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       const chunkIsUrdu = detectIsUrduScript(chunk);
       const sameLanguage = bufferIsUrdu === chunkIsUrdu;
       const sameForcedType = bufferForcedType === chunkForcedType;
+      const bufferNoTash = buffer.replace(/[\u064B-\u065F\u0670]/g, "");
+      const chunkNoTash = chunk.replace(/[\u064B-\u065F\u0670]/g, "");
+      const bufferIsHadith = HADITH_ARABIC_MARKER_REGEX.test(bufferNoTash);
+      const chunkIsCommentary =
+        /^(?:وفي\s+هذا\s+الحديث|وهذا\s+الحديث\s+يدل|ومعنى\s+(?:الحديث|قوله)|قوله\s*[:：]|الشرح\s*[:：]|تفسيره\s*[:：]|المعنى\s*[:：]|فائدة\s*[:：]|تنبيه\s*[:：]|دل\s+هذا\s+الحديث|فيه\s+دليل\s+على)/.test(
+          chunkNoTash
+        ) ||
+        (!HADITH_ARABIC_MARKER_REGEX.test(chunkNoTash) && bufferIsHadith);
 
-      // Only merge short clauses if they share the EXACT SAME language and forced segment type (never merge Urdu into Arabic!)
+      // Only merge short clauses if they share the EXACT SAME language and forced segment type,
+      // and NEVER merge Arabic commentary (شرح) into an Arabic Hadith segment!
       if (
         sameLanguage &&
         sameForcedType &&
         !bufferForcedType &&
+        !(bufferIsHadith && chunkIsCommentary) &&
         buffer.length + chunk.length < 155 &&
         (!/[۔؟!\.]$/.test(buffer) || buffer.length < 22)
       ) {
         buffer = `${buffer} ${chunk}`;
       } else {
-        sentences.push(buildSentenceObject(buffer, block, blockIndex, bufferForcedType));
+        sentences.push(
+          buildSentenceObject(
+            buffer,
+            block,
+            blockIndex,
+            bufferForcedType || (bufferIsHadith ? "hadith" : null)
+          )
+        );
         buffer = chunk;
         bufferForcedType = chunkForcedType;
       }
     }
     if (buffer && hasSpeakableLetters(buffer)) {
-      sentences.push(buildSentenceObject(buffer, block, blockIndex, bufferForcedType));
+      const bufferNoTash = buffer.replace(/[\u064B-\u065F\u0670]/g, "");
+      const bufferIsHadith = HADITH_ARABIC_MARKER_REGEX.test(bufferNoTash);
+      sentences.push(
+        buildSentenceObject(
+          buffer,
+          block,
+          blockIndex,
+          bufferForcedType || (bufferIsHadith ? "hadith" : null)
+        )
+      );
     }
   }
 
@@ -1340,7 +1368,7 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
 /**
  * Multi-Level Intra-Sentence & Intra-Paragraph Language Splitter:
  * Detects transitions between Urdu and Arabic within the same sentence/clause
- * (e.g., Urdu commentary + unquoted Arabic Hadith/quote/dua, or Arabic Hadith + trailing Takhrij/Urdu explanation)
+ * (e.g., Urdu commentary + unquoted Arabic Hadith/quote/dua, or Arabic Hadith + trailing Takhrij/Urdu/Arabic explanation)
  * and splits them into ordered, single-language sub-segments.
  *
  * CRITICAL RULE:
@@ -1356,6 +1384,22 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
   if (!cleaned) return [];
   if (block?.blockType === "heading") {
     return [{ text: cleaned, forcedType: null }];
+  }
+
+  // 0. If an unquoted Arabic sentence contains BOTH a Hadith Matn AND an explicit Arabic Commentary (شرح) transition
+  // (e.g. "قال رسول الله ﷺ: إنما الأعمال بالنيات، وفي هذا الحديث دليل على أن الإخلاص شرط..."),
+  // split the Hadith segment cleanly from the Arabic commentary segment (`arabic_quote`)!
+  const cleanedNoTash = cleaned.replace(/[\u064B-\u065F\u0670]/g, "");
+  if (!detectIsUrduScript(cleaned) && HADITH_ARABIC_MARKER_REGEX.test(cleanedNoTash)) {
+    const commentarySplitMatch = cleaned.match(
+      /^(.*?(?:رواه\s+[^\s،.۔]+(?:\s+و[^\s،.۔]+)?|متفق\s+عليه|أخرجه\s+[^\s،.۔]+|»[۔.،؛]?|[^،.۔]{10,}[،.۔؛]))\s+((?:وفي\s+هذا\s+الحديث|وهذا\s+الحديث\s+يدل|ومعنى\s+(?:الحديث|قوله)|قوله\s*[:：]|الشرح\s*[:：]|المعنى\s*[:：]|فائدة\s*[:：]|تنبيه\s*[:：]|دل\s+هذا\s+الحديث|فيه\s+دليل\s+على)\s+.*)$/
+    );
+    if (commentarySplitMatch && commentarySplitMatch[1].trim().length >= 14) {
+      return [
+        { text: commentarySplitMatch[1].trim(), forcedType: "hadith" },
+        { text: commentarySplitMatch[2].trim(), forcedType: "arabic_quote" },
+      ];
+    }
   }
 
   // 1. Separate trailing Hadith Takhrij / citation brackets at the end of a Hadith or Arabic sentence
@@ -1522,12 +1566,19 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
 }
 
 function buildSentenceObject(text, block, blockIndex, forcedSegmentType = null) {
+  const cleanNoTash = String(text || "").replace(/[\u064B-\u065F\u0670]/g, "").trim();
+  const isCommentaryOrTakhrijClause =
+    /^(?:وفي\s+هذا\s+الحديث|وهذا\s+الحديث\s+يدل|ومعنى\s+(?:الحديث|قوله)|قوله\s*[:：]|الشرح\s*[:：]|تفسيره\s*[:：]|المعنى\s*[:：]|فائدة\s*[:：]|تنبيه\s*[:：]|دل\s+هذا\s+الحديث|فيه\s+دليل\s+على|رواه\s|أخرجه\s|متفق\s+عليه)/.test(
+      cleanNoTash
+    );
   const hint =
     forcedSegmentType ||
-    (block?.blockType === "heading" ||
-    block?.blockType === "footnote" ||
-    block?.blockType === "hadith" ||
-    block?.blockType === "dua"
+    (isCommentaryOrTakhrijClause
+      ? "arabic_quote"
+      : block?.blockType === "heading" ||
+        block?.blockType === "footnote" ||
+        block?.blockType === "hadith" ||
+        block?.blockType === "dua"
       ? block.blockType
       : "");
   const classification = classifyTextSegment(text, hint);
@@ -1542,7 +1593,9 @@ function buildSentenceObject(text, block, blockIndex, forcedSegmentType = null) 
 
   const resolvedSegmentType =
     forcedSegmentType ||
-    (classification.segmentType === "quran" && detectIsUrduScript(text)
+    (isCommentaryOrTakhrijClause && classification.language === "ar"
+      ? "arabic_quote"
+      : classification.segmentType === "quran" && detectIsUrduScript(text)
       ? "urdu_body"
       : classification.segmentType);
 
@@ -3250,8 +3303,6 @@ export async function extractAndProcessPdfPage({
 
       if (isSentenceContinuingAcrossPage && pageNumber < (pdfDoc.numPages || 9999)) {
         crossPageInfo.continuesToNextPage = true;
-        // Only decode nextPage operatorList immediately if there is an unclosed Quranic verse ﴿...
-        // or if nextPage is already in the cache; avoids 2x-3x main-thread PDF operator parsing per page!
         const cachedNext = await getCachedPageOcr(bookId, pageNumber + 1).catch(() => null);
         if (cachedNext?.data?.sentences?.length > 0) {
           crossPageInfo.nextPageFirstSentenceText = String(
@@ -3263,24 +3314,37 @@ export async function extractAndProcessPdfPage({
               .replace(/\s+/g, " ")
               .trim();
           }
-        } else if (isUnclosedQuran) {
+        } else {
           const nextPage = await pdfDoc.getPage(pageNumber + 1);
           const nextVp = nextPage.getViewport({ scale: 1.0 });
           const [nTc, nOp] = await Promise.all([
             nextPage.getTextContent({ disableCombineTextItems: true }),
-            nextPage.getOperatorList().catch(() => null),
+            isUnclosedQuran ? nextPage.getOperatorList().catch(() => null) : Promise.resolve(null),
           ]);
-          const nSepY = detectFootnoteSeparatorY(nOp);
-          const nItems = recoverTrueGlyphTextItems(nTc?.items || [], nOp, nextPage?.commonObjs || null);
+          const nSepY = isUnclosedQuran ? detectFootnoteSeparatorY(nOp) : null;
+          const nItems = isUnclosedQuran
+            ? recoverTrueGlyphTextItems(nTc?.items || [], nOp, nextPage?.commonObjs || null)
+            : nTc?.items || [];
           const nAnalysis = analyzeNativePdfTextLayer(nItems, nextVp, nSepY);
-          const firstNextLine = (nAnalysis.orderedLines || []).slice(0, 4).map((l) => l.text).join(" ");
-          const qTailMatch = firstNextLine.match(/^[^﴾]*﴾/);
-          const unclosedTail = lastTxt.slice(lastTxt.lastIndexOf("﴿"));
-          if (qTailMatch) {
-            lastBlk.crossPageQuranText = `${unclosedTail} ${qTailMatch[0]}`;
+          const firstNextLines = (nAnalysis.orderedLines || []).slice(0, 4).map((l) => l.text).join(" ").trim();
+          if (firstNextLines) {
+            const firstNextClause =
+              firstNextLines.match(/^[^۔.؟!]+[۔.؟!]?/)?.[0]?.trim() || firstNextLines;
+            crossPageInfo.nextPageFirstSentenceText = firstNextClause;
+            const tailClause = strippedLastTxt.split(/[۔.؟!]/).pop()?.trim() || strippedLastTxt;
+            crossPageInfo.combinedCrossPageText = `${tailClause} ${firstNextClause}`
+              .replace(/\s+/g, " ")
+              .trim();
           }
-          if (nAnalysis.footnoteQuranMap && Object.keys(lastBlk.footnoteQuranMap || {}).length === 0) {
-            lastBlk.footnoteQuranMap = { ...nAnalysis.footnoteQuranMap };
+          if (isUnclosedQuran) {
+            const qTailMatch = firstNextLines.match(/^[^﴾]*﴾/);
+            const unclosedTail = lastTxt.slice(lastTxt.lastIndexOf("﴿"));
+            if (qTailMatch) {
+              lastBlk.crossPageQuranText = `${unclosedTail} ${qTailMatch[0]}`;
+            }
+            if (nAnalysis.footnoteQuranMap && Object.keys(lastBlk.footnoteQuranMap || {}).length === 0) {
+              lastBlk.footnoteQuranMap = { ...nAnalysis.footnoteQuranMap };
+            }
           }
         }
       }
@@ -4240,24 +4304,33 @@ export async function runGeminiVisionOcrOnPdfPage(
   await pdfPage.render({ canvasContext: ctx, viewport }).promise;
   const imageBase64 = canvas.toDataURL("image/jpeg", 0.9);
 
-  const res = await fetch(apiUrl("/api/reader/ocr-page"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      imageBase64,
-      mimeType: "image/jpeg",
-      pageNumber,
-      imageWidth: canvas.width,
-      imageHeight: canvas.height,
-      rawPdfTextHint,
-    }),
-  });
-  if (!res.ok) {
-    const err = new Error(`OCR HTTP ${res.status}`);
-    err.code = "OCR_FAILED";
-    throw err;
+  let lastStatus = 500;
+  for (const ocrUrl of getApiCandidateUrls("/api/reader/ocr-page")) {
+    try {
+      const res = await fetch(ocrUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: "image/jpeg",
+          pageNumber,
+          imageWidth: canvas.width,
+          imageHeight: canvas.height,
+          rawPdfTextHint,
+          preferLocalOcr: true,
+        }),
+      });
+      lastStatus = res.status;
+      if (res.ok) {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("application/json")) continue;
+        return await res.json();
+      }
+    } catch {}
   }
-  return await res.json();
+  const err = new Error(`OCR HTTP ${lastStatus}`);
+  err.code = "OCR_FAILED";
+  throw err;
 }
 
 function normalizeTokenForCoordMatch(str) {
@@ -4869,33 +4942,37 @@ export async function verifyQuranBatchClient(
 
   if (uncachedPayload.length === 0) return results;
 
-  try {
-    const endpoint =
-      typeof window !== "undefined" && window.location?.origin
-        ? apiUrl("/api/reader/verify-quran-batch")
-        : "http://localhost:3000/api/reader/verify-quran-batch";
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        items: uncachedPayload.map((u) => u.item),
-        reciter,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const batchRes = Array.isArray(data?.results) ? data.results : [];
-      for (let b = 0; b < uncachedPayload.length; b++) {
-        const entry = uncachedPayload[b];
-        const r = batchRes[b] || { verified: false };
-        results[entry.index] = r;
-        if (r?.verified) {
-          await setCachedQuranVerification(entry.cacheKey, reciter, r);
+  const batchEndpoints =
+    typeof window !== "undefined" && window.location?.origin
+      ? getApiCandidateUrls("/api/reader/verify-quran-batch")
+      : ["http://localhost:3000/api/reader/verify-quran-batch"];
+  for (const endpoint of batchEndpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: uncachedPayload.map((u) => u.item),
+          reciter,
+        }),
+      });
+      if (res.ok) {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("application/json")) continue;
+        const data = await res.json();
+        const batchRes = Array.isArray(data?.results) ? data.results : [];
+        for (let b = 0; b < uncachedPayload.length; b++) {
+          const entry = uncachedPayload[b];
+          const r = batchRes[b] || { verified: false };
+          results[entry.index] = r;
+          if (r?.verified) {
+            await setCachedQuranVerification(entry.cacheKey, reciter, r);
+          }
         }
+        return results;
       }
-      return results;
-    }
-  } catch {}
+    } catch {}
+  }
 
   // Fallback to individual verifyQuranVerseClient calls
   for (const entry of uncachedPayload) {
@@ -4928,31 +5005,35 @@ export async function verifyQuranVerseClient(
     return cached;
   }
 
-  try {
-    const endpoint =
-      typeof window !== "undefined" && window.location?.origin
-        ? apiUrl("/api/reader/verify-quran")
-        : "http://localhost:3000/api/reader/verify-quran";
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text,
-        surahHint,
-        ayahHint,
-        endAyahHint,
-        hasQuranBrackets: Boolean(hasQuranBrackets || String(text || "").includes("﴿") || String(text || "").includes("﴾")),
-        reciter: reciterId,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.verified) {
-        await setCachedQuranVerification(cacheKey, reciterId, data);
+  const singleEndpoints =
+    typeof window !== "undefined" && window.location?.origin
+      ? getApiCandidateUrls("/api/reader/verify-quran")
+      : ["http://localhost:3000/api/reader/verify-quran"];
+  for (const endpoint of singleEndpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          surahHint,
+          ayahHint,
+          endAyahHint,
+          hasQuranBrackets: Boolean(hasQuranBrackets || String(text || "").includes("﴿") || String(text || "").includes("﴾")),
+          reciter: reciterId,
+        }),
+      });
+      if (res.ok) {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("application/json")) continue;
+        const data = await res.json();
+        if (data?.verified) {
+          await setCachedQuranVerification(cacheKey, reciterId, data);
+        }
+        return data;
       }
-      return data;
-    }
-  } catch {}
+    } catch {}
+  }
 
   const reciterFolderMap = {
     "ar.saoodshuraym": "Saood_ash-Shuraym_128kbps",

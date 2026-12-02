@@ -3013,21 +3013,48 @@ export function useT() {
   const activeTranslations = TRANSLATIONS[lang] || baseArabic;
   const t = { ...baseArabic, ...activeTranslations };
   const meta = LANG_META[lang] || LANG_META["ar"];
-  const customName = ls.get("dev_app_name", "").trim();
-  const customSub = ls.get("dev_app_subtitle", "").trim();
-  const useCustomName =
-    customName &&
-    customName !== "." &&
-    customName !== "المكتبة الدينية" &&
-    customName.toUpperCase() !== "DAR AL ULOOM";
-  const useCustomSub =
-    customSub &&
-    customSub !== "." &&
-    customSub !== "نور العلم والمعرفة";
+  const rawDevName = (() => {
+    try {
+      const s = localStorage.getItem("devs_app_name");
+      if (s !== null) return s;
+      const d = localStorage.getItem("dev_app_name");
+      if (d !== null) return d;
+    } catch {}
+    return null;
+  })();
+  const rawDevSub = (() => {
+    try {
+      const s = localStorage.getItem("devs_app_subtitle");
+      if (s !== null) return s;
+      const d = localStorage.getItem("dev_app_subtitle");
+      if (d !== null) return d;
+    } catch {}
+    return null;
+  })();
+  const customName = rawDevName !== null ? rawDevName.trim() : null;
+  const customSub = rawDevSub !== null ? rawDevSub.trim() : null;
+
+  const resolvedAppName =
+    customName === "" || customName === "."
+      ? ""
+      : customName &&
+        customName !== "المكتبة الدينية" &&
+        customName.toUpperCase() !== "DAR AL ULOOM"
+      ? customName
+      : t.brandName || t.appName;
+
+  const resolvedAppSubtitle =
+    customSub === "" || customSub === "."
+      ? ""
+      : customSub && customSub !== "نور العلم والمعرفة"
+      ? customSub
+      : t.appSubtitle;
+
   return {
     ...t,
     ...meta,
-    appName: useCustomName ? customName : (t.brandName || t.appName),
-    appSubtitle: useCustomSub ? customSub : t.appSubtitle,
+    appName: resolvedAppName,
+    brandName: resolvedAppName,
+    appSubtitle: resolvedAppSubtitle,
   };
 }

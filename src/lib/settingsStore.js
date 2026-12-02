@@ -16,7 +16,7 @@ import { apiUrl } from "@/lib/apiBase";
 export const DEFAULT_SETTINGS = {
   app_name:          "DAR AL TAWHID",
   app_subtitle:      ".",
-  logo_url:          "https://base44.app/api/apps/69c8e483a69a0d215eee4ef7/files/mp/public/69c8e483a69a0d215eee4ef7/d46293c8d_C06AC024-1230-4B65-91B9-B30DDE077171.png",
+  logo_url:          "/assets/app-logo.png",
   // Colors (HSL strings)
   color_bg:          "210 40% 98%",
   color_fg:          "222 47% 11%",
@@ -130,14 +130,13 @@ const SAVED_KEYS_LS = "devs__saved_keys";
 const SETTINGS_SCHEMA_VER_KEY = "devs__schema_v6";
 
 function normalizeLegacyAppName(val) {
-  if (val === undefined || val === null) return val;
+  if (val === undefined || val === null) return "";
   const trimmed = String(val).trim();
+  if (!trimmed) return "";
   const upper = trimmed.toUpperCase();
   if (
     upper === "DAR AL ULOOM" ||
     upper === "DAR AL-ULOOM" ||
-    upper === "DAR AL-TAWHID" ||
-    upper === "DAR AL TAWHID" ||
     trimmed === "دار العلوم"
   ) {
     return "DAR AL TAWHID";
@@ -313,6 +312,15 @@ const ls = {
     if ("app_name" in result) {
       result.app_name = normalizeLegacyAppName(result.app_name);
     }
+    if (
+      "logo_url" in result &&
+      result.logo_url &&
+      (String(result.logo_url).includes("d46293c8d_C06AC024") ||
+        String(result.logo_url).includes("679b37a0c_C06AC024") ||
+        String(result.logo_url).includes("54dd14ec4_generated_image"))
+    ) {
+      result.logo_url = "/assets/app-logo.png";
+    }
     return result;
   },
   setAll: (obj) => { Object.entries(obj).forEach(([k,v]) => ls.set(k, v)); },
@@ -327,10 +335,20 @@ async function dbGetAllWithMeta() {
     // rows are sorted newest-first (-updated_date): only take the first (newest) entry per setting_key
     rows.forEach((r) => {
       if (r.setting_key && !(r.setting_key in map)) {
-        map[r.setting_key] =
+        let val =
           r.setting_key === "app_name"
             ? normalizeLegacyAppName(r.setting_value ?? "")
             : (r.setting_value ?? "");
+        if (
+          r.setting_key === "logo_url" &&
+          val &&
+          (String(val).includes("d46293c8d_C06AC024") ||
+            String(val).includes("679b37a0c_C06AC024") ||
+            String(val).includes("54dd14ec4_generated_image"))
+        ) {
+          val = "/assets/app-logo.png";
+        }
+        map[r.setting_key] = val;
         if (r.updated_date) {
           timestamps[r.setting_key] = String(r.updated_date);
         }
@@ -618,11 +636,82 @@ export async function flushAllPendingSettings() {
   const pendingKeys = Object.keys(_pendingSaves);
   pendingKeys.forEach((k) => clearTimeout(_saveTimers[k]));
 
+  const existingFlights = Array.from(_inFlightSaves.entries())
+    .filter(([k]) => !pendingKeys.includes(k))
+    .map(([key, promise]) => ({ key, promise }));
+
+  // Fast atomic batch path when multiple keys are queued at once (Branding, Colors, Backgrounds, etc.)
+  if (pendingKeys.length > 0 && typeof entities.AppSettings.batchUpdate === "function") {
+    const batchEntries = [];
+    const batchValues = {};
+    for (const k of pendingKeys) {
+      const value = _pendingSaves[k];
+      delete _pendingSaves[k];
+      const previous = _prevValues[k] ?? ls.get(k) ?? "";
+      ls.set(k, value);
+      markKeyLocallySaved(k);
+      batchValues[k] = value;
+      batchEntries.push({
+        id: k,
+        setting_key: k,
+        setting_value: String(value ?? ""),
+        setting_type: "text",
+        previous_value: previous ? String(previous) : "",
+        changed_by: _userEmail || "admin",
+      });
+    }
+    emitStatus("saving");
+    let batchOk = false;
+    try {
+      const savedList = await entities.AppSettings.batchUpdate(batchEntries);
+      if (Array.isArray(savedList)) {
+        for (const row of savedList) {
+          if (row?.setting_key && row?.updated_date) {
+            recordKeyTimestamp(row.setting_key, String(row.updated_date));
+          }
+        }
+      }
+      batchOk = true;
+    } catch (e) {
+      console.error("Batch settings save failed, falling back to per-key save:", e?.message);
+      // Fallback: save individually
+      const fallbackResults = await Promise.all(
+        batchEntries.map((entry) =>
+          dbSet(entry.setting_key, entry.setting_value, entry.previous_value, entry.changed_by)
+        )
+      );
+      batchOk = fallbackResults.every(Boolean);
+    }
+
+    if (batchOk) {
+      Object.entries(batchValues).forEach(([k, v]) => clearDirtyKey(k, v));
+    }
+
+    const otherResults = await Promise.all(
+      existingFlights.map(async ({ key, promise }) => ({ key, ok: (await promise) !== false }))
+    );
+    const failedKeys = [
+      ...(batchOk ? [] : pendingKeys),
+      ...otherResults.filter((r) => !r.ok).map((r) => r.key),
+    ];
+
+    if (failedKeys.length === 0) {
+      emitStatus("saved");
+      setTimeout(() => { if (_saveStatus === "saved") emitStatus("idle"); }, 2000);
+    } else {
+      emitStatus("error");
+    }
+
+    return {
+      ok: failedKeys.length === 0,
+      failedKeys,
+      error: failedKeys.length > 0 ? `Failed to persist keys: ${failedKeys.join(", ")}` : undefined,
+    };
+  }
+
   const tracked = [
     ...pendingKeys.map((k) => ({ key: k, promise: flushSave(k) })),
-    ...Array.from(_inFlightSaves.entries())
-      .filter(([k]) => !pendingKeys.includes(k))
-      .map(([key, promise]) => ({ key, promise })),
+    ...existingFlights,
   ];
   if (tracked.length === 0) return { ok: true, failedKeys: [] };
 
@@ -661,6 +750,15 @@ export function getSetting(key) {
   return DEFAULT_SETTINGS[key] ?? "";
 }
 
+let _batchFlushTimer = null;
+function scheduleBatchFlush(delayMs = 120) {
+  if (_batchFlushTimer) clearTimeout(_batchFlushTimer);
+  _batchFlushTimer = setTimeout(() => {
+    _batchFlushTimer = null;
+    flushAllPendingSettings().catch(() => {});
+  }, delayMs);
+}
+
 /** Update a setting: applies instantly + persists locally & saves to DB */
 export function setSetting(key, value) {
   const strVal = String(value ?? "");
@@ -697,10 +795,10 @@ export function setSetting(key, value) {
   applySettingsToDom(_cache);
   dispatchChange();
 
-  // Debounced DB save
+  // Unified debounced batch save to server catalog store + IndexedDB + Firestore
   clearTimeout(_saveTimers[key]);
   _pendingSaves[key] = strVal;
-  _saveTimers[key] = setTimeout(() => { flushSave(key); }, 250);
+  scheduleBatchFlush(120);
 }
 
 /** Update multiple settings at once */
@@ -733,8 +831,10 @@ export function setSettings(obj) {
   changed.forEach(([k, strVal]) => {
     clearTimeout(_saveTimers[k]);
     _pendingSaves[k] = strVal;
-    _saveTimers[k] = setTimeout(() => { flushSave(k); }, 250);
   });
+  if (changed.length > 0) {
+    scheduleBatchFlush(120);
+  }
 }
 
 /** Load settings on app start — DB is authoritative for synced config, local developer edits always win */
@@ -773,7 +873,7 @@ export async function loadSettings(userEmail) {
       }
     });
 
-    // Only preserve locally saved keys that are genuinely newer than the server timestamp
+    // Always preserve locally saved developer edits unless the DB record has a strictly newer timestamp
     const localTsMap = readKeyTimestamps();
     const dbTsMap = dbRes?.timestamps || {};
     const allLocalSavedKeys = new Set([...Array.from(savedKeys), ...Array.from(latestSavedKeys)]);
@@ -781,7 +881,7 @@ export async function loadSettings(userEmail) {
       if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
         const localTs = localTsMap[k] || "";
         const dbTs = dbTsMap[k] || "";
-        if (!dbTs || (localTs && localTs > dbTs)) {
+        if (!dbTs || !localTs || localTs >= dbTs) {
           merged[k] = String(latestLocal[k]);
         }
       }
@@ -828,9 +928,15 @@ async function refreshSettingsFromRemote() {
         merged[k] = String(localVal);
       }
     });
+    const localTsMap = readKeyTimestamps();
+    const dbTsMap = dbRes?.timestamps || {};
     savedKeys.forEach((k) => {
       if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
-        merged[k] = String(latestLocal[k]);
+        const localTs = localTsMap[k] || "";
+        const dbTs = dbTsMap[k] || "";
+        if (!dbTs || !localTs || localTs >= dbTs || _inFlightSaves.has(k)) {
+          merged[k] = String(latestLocal[k]);
+        }
       }
     });
     Object.entries(readDirtyMap()).forEach(([k, v]) => {

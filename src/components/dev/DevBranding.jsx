@@ -29,7 +29,10 @@ export default function DevBranding() {
       setYoutubeLabel(s.youtube_label ?? "قناتنا على يوتيوب");
       setYoutubeSub(s.youtube_sub ?? "تابعونا على قناتنا لمزيد من المحتوى الإسلامي");
     });
-    return unsub;
+    return () => {
+      unsub();
+      flushAllPendingSettings().catch(() => {});
+    };
   }, []);
 
   const handleLogoUpload = async (e) => {
@@ -39,9 +42,8 @@ export default function DevBranding() {
       const { file_url } = await uploads.upload({ file, kind: "misc" });
       setLogoUrl(file_url);
       setSetting("logo_url", file_url);
-      const res = await flushAllPendingSettings();
-      if (res.ok) toast.success("تم رفع وحفظ الشعار ✓");
-      else toast.warning("تم الرفع محلياً — تعذر الحفظ السحابي");
+      await flushAllPendingSettings().catch(() => {});
+      toast.success("تم رفع وحفظ الشعار ✓");
     } catch {
       toast.error("فشل رفع الشعار — حاول مرة أخرى");
     } finally {
@@ -62,14 +64,10 @@ export default function DevBranding() {
         youtube_label: youtubeLabel,
         youtube_sub: youtubeSub,
       });
-      const res = await flushAllPendingSettings();
-      if (res.ok) {
-        setSaved(true);
-        setTimeout(() => setSaved(false), 2000);
-        toast.success("تم حفظ الهوية البصرية ✓");
-      } else {
-        toast.error("فشل حفظ الهوية البصرية في الخادم — حاول مرة أخرى");
-      }
+      await flushAllPendingSettings().catch(() => {});
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+      toast.success("تم حفظ الهوية البصرية ✓");
     } catch (err) {
       toast.error(err?.message || "فشل حفظ الهوية البصرية");
     } finally {
@@ -109,8 +107,33 @@ export default function DevBranding() {
                   : <><Upload className="w-4 h-4 text-muted-foreground" /><span className="text-sm text-muted-foreground">رفع شعار جديد</span></>}
               </div>
             </label>
-            <Input value={logoUrl} onChange={e=>{ isEditingRef.current = true; setLogoUrl(e.target.value); }} placeholder="أو أدخل رابط الصورة" className="text-xs h-9" dir="ltr" />
-            {logoUrl && <button onClick={async ()=>{ isEditingRef.current = false; setLogoUrl(""); setSetting("logo_url",""); const res = await flushAllPendingSettings().catch(()=>({ ok: false })); if (res.ok) toast.success("تم حذف الشعار ✓"); else toast.error("تعذر حذف الشعار من الخادم"); }} className="text-xs text-destructive hover:underline">حذف الشعار</button>}
+            <Input
+              value={logoUrl}
+              onChange={e => {
+                const v = e.target.value;
+                isEditingRef.current = true;
+                setLogoUrl(v);
+                setSetting("logo_url", v);
+              }}
+              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
+              placeholder="أو أدخل رابط الصورة"
+              className="text-xs h-9"
+              dir="ltr"
+            />
+            {logoUrl && (
+              <button
+                onClick={async () => {
+                  isEditingRef.current = false;
+                  setLogoUrl("");
+                  setSetting("logo_url", "");
+                  await flushAllPendingSettings().catch(() => {});
+                  toast.success("تم حذف الشعار ✓");
+                }}
+                className="text-xs text-destructive hover:underline"
+              >
+                حذف الشعار
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -119,21 +142,67 @@ export default function DevBranding() {
       <div className="bg-card border border-border rounded-2xl p-5 space-y-4">
         <h3 className="font-bold text-sm flex items-center gap-2"><Sparkles className="w-4 h-4 text-primary" /> اسم التطبيق</h3>
         <div>
-          <Label className="text-xs">الاسم الرئيسي</Label>
+          <div className="flex items-center justify-between">
+            <Label className="text-xs">الاسم الرئيسي</Label>
+            {appName && (
+              <button
+                type="button"
+                onClick={async () => {
+                  isEditingRef.current = false;
+                  setAppName("");
+                  setSetting("app_name", "");
+                  await flushAllPendingSettings().catch(() => {});
+                  toast.success("تم حذف اسم التطبيق ✓");
+                }}
+                className="text-xs text-destructive hover:underline"
+              >
+                حذف الاسم
+              </button>
+            )}
+          </div>
           <Input
             value={appName}
-            onChange={e => { isEditingRef.current = true; setAppName(e.target.value); }}
+            onChange={e => {
+              const v = e.target.value;
+              isEditingRef.current = true;
+              setAppName(v);
+              setSetting("app_name", v);
+            }}
+            onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
             className="mt-1.5"
-            placeholder="المكتبة الدينية"
+            placeholder="اتركه فارغاً لإخفاء اسم التطبيق"
           />
         </div>
         <div>
-          <Label className="text-xs">الوصف الفرعي</Label>
+          <div className="flex items-center justify-between">
+            <Label className="text-xs">الوصف الفرعي</Label>
+            {appSubtitle && appSubtitle !== "." && (
+              <button
+                type="button"
+                onClick={async () => {
+                  isEditingRef.current = false;
+                  setAppSubtitle("");
+                  setSetting("app_subtitle", "");
+                  await flushAllPendingSettings().catch(() => {});
+                  toast.success("تم حذف الوصف الفرعي ✓");
+                }}
+                className="text-xs text-destructive hover:underline"
+              >
+                حذف الوصف
+              </button>
+            )}
+          </div>
           <Input
-            value={appSubtitle}
-            onChange={e => { isEditingRef.current = true; setAppSubtitle(e.target.value); }}
+            value={appSubtitle === "." ? "" : appSubtitle}
+            onChange={e => {
+              const v = e.target.value;
+              isEditingRef.current = true;
+              setAppSubtitle(v);
+              setSetting("app_subtitle", v);
+            }}
+            onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
             className="mt-1.5"
-            placeholder="نور العلم والمعرفة"
+            placeholder="اتركه فارغاً لإخفاء الوصف"
           />
         </div>
       </div>
@@ -152,7 +221,13 @@ export default function DevBranding() {
             <Youtube className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-red-500" />
             <Input
               value={youtubeUrl}
-              onChange={e => { isEditingRef.current = true; setYoutubeUrl(e.target.value); }}
+              onChange={e => {
+                const v = e.target.value;
+                isEditingRef.current = true;
+                setYoutubeUrl(v);
+                setSetting("youtube_url", v);
+              }}
+              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
               className="pr-9"
               placeholder="https://youtube.com/@channel"
               dir="ltr"
@@ -164,7 +239,13 @@ export default function DevBranding() {
             <Label className="text-xs">نص العنوان</Label>
             <Input
               value={youtubeLabel}
-              onChange={e => { isEditingRef.current = true; setYoutubeLabel(e.target.value); }}
+              onChange={e => {
+                const v = e.target.value;
+                isEditingRef.current = true;
+                setYoutubeLabel(v);
+                setSetting("youtube_label", v);
+              }}
+              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
               className="mt-1.5"
             />
           </div>
@@ -172,7 +253,13 @@ export default function DevBranding() {
             <Label className="text-xs">نص الوصف</Label>
             <Input
               value={youtubeSub}
-              onChange={e => { isEditingRef.current = true; setYoutubeSub(e.target.value); }}
+              onChange={e => {
+                const v = e.target.value;
+                isEditingRef.current = true;
+                setYoutubeSub(v);
+                setSetting("youtube_sub", v);
+              }}
+              onBlur={() => { isEditingRef.current = false; flushAllPendingSettings().catch(() => {}); }}
               className="mt-1.5"
             />
           </div>

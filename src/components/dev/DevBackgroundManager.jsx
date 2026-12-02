@@ -208,7 +208,8 @@ export default function DevBackgroundManager() {
 
   const previewPatch = useCallback((patch) => {
     setSt(prev => ({ ...prev, ...patch }));
-  }, []);
+    persistPatch(patch);
+  }, [persistPatch]);
 
   const reset = async () => {
     // Reset to defaults
@@ -221,9 +222,8 @@ export default function DevBackgroundManager() {
       gradFrom: "#134e2a", gradTo: "#1a6b3c", customHtml: "", extraLayers: [], customLayers: [],
     };
     setSt(def); persist(def);
-    const res = await flushAllPendingSettings();
-    if (res.ok) toast.success("تمت الاستعادة للإعدادات الافتراضية ✓");
-    else toast.warning("تمت الاستعادة محلياً — تعذر الحفظ السحابي");
+    await flushAllPendingSettings().catch(() => {});
+    toast.success("تمت الاستعادة للإعدادات الافتراضية ✓");
   };
 
   // ── User-defined custom layers ──

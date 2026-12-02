@@ -212,13 +212,21 @@ export default function DevBooks() {
         ...(isPdf && derivedTitle && !p.title ? { title: derivedTitle } : {}),
       }));
 
+      // If editing an existing book, auto-save the new file URL immediately so closing the dialog never loses the uploaded file
+      if (editBook?.id) {
+        base44.entities.Book.update(editBook.id, {
+          [field]: file_url,
+          ...(isPdf && derivedTitle && !form.title ? { title: derivedTitle } : {}),
+        }).then(() => loadBooks()).catch(() => {});
+      }
+
       // Unlock the Save button immediately so the user can save without any delay
       if (isPdf) {
         setPdfUploading(false);
         setPdfProgress(0);
         setPdfProgressInfo("");
         setPdfSpeed("");
-        toast.success("تم رفع وتجهيز ملف PDF بنجاح ✓");
+        toast.success("تم رفع وحفظ ملف PDF بنجاح ✓");
 
         // 2. Extract authentic original embedded TOC (or [] if none) asynchronously without blocking
         Promise.race([
@@ -233,6 +241,12 @@ export default function DevBooks() {
               pages_count:
                 p.pages_count || (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : ""),
             }));
+            if (editBook?.id && (extractedMeta.numPages > 0 || extractedMeta.outline?.length > 0)) {
+              base44.entities.Book.update(editBook.id, {
+                ...(Array.isArray(extractedMeta.outline) && extractedMeta.outline.length > 0 ? { toc: extractedMeta.outline } : {}),
+                ...(extractedMeta.numPages > 0 ? { pages_count: Number(extractedMeta.numPages) } : {}),
+              }).then(() => loadBooks()).catch(() => {});
+            }
             if (extractedMeta.outline?.length > 0) {
               toast.success(`تم استخراج الفهرس الأصلي للكتاب (${extractedMeta.outline.length} قسم) ✓`);
             }
@@ -240,7 +254,7 @@ export default function DevBooks() {
           .catch(() => {});
       } else {
         setUploading(false);
-        toast.success("تم رفع الغلاف ✓");
+        toast.success("تم رفع وحفظ الغلاف ✓");
       }
     } catch (err) {
       toast.error("فشل الرفع: " + (err?.message || "خطأ غير معروف"));

@@ -109,6 +109,8 @@ export default function DevPanel() {
   const [keyAlias, setKeyAlias]           = useState("");
   const [keyPass, setKeyPass]             = useState("");
   const [resigningAab, setResigningAab]   = useState(false);
+  const [customVersionCode, setCustomVersionCode] = useState("");
+  const [bumpingVersion, setBumpingVersion] = useState(false);
 
   const loadAabInfo = async () => {
     try {
@@ -116,8 +118,37 @@ export default function DevPanel() {
       if (res.ok) {
         const data = await res.json();
         setAabInfo(data);
+        if (data?.versionCode) {
+          setCustomVersionCode(String(Number(data.versionCode) + 1));
+        }
       }
     } catch {}
+  };
+
+  const handleBumpAabVersion = async (targetVersionCode) => {
+    if (bumpingVersion) return;
+    setBumpingVersion(true);
+    try {
+      const nextCode = Number(targetVersionCode || customVersionCode) || ((Number(aabInfo?.versionCode) || 4) + 1);
+      const res = await fetch(apiUrl("/api/update-aab-version"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          versionCode: nextCode,
+          versionName: `1.${nextCode}`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "تعذر تحديث رقم الإصدار");
+      }
+      await loadAabInfo();
+      toast.success(`تم تحديث ملف AAB إلى الإصدار Version Code ${data.versionCode} (${data.versionName}) وتوقيعه بنجاح ✓`);
+    } catch (err) {
+      toast.error(err?.message || "حدث خطأ أثناء تحديث رقم الإصدار");
+    } finally {
+      setBumpingVersion(false);
+    }
   };
 
   useEffect(() => {
@@ -399,6 +430,7 @@ export default function DevPanel() {
               {(() => {
                 const q = tabSearch.trim();
                 const select = (id) => {
+                  flushAllPendingSettings().catch(() => {});
                   setActiveTab(id);
                   if (window.innerWidth < 768) setSidebarOpen(false);
                 };
@@ -561,6 +593,12 @@ export default function DevPanel() {
                     <span className="text-muted-foreground">Package Name:</span>
                     <span className="font-bold font-mono text-primary" dir="ltr">com.daraltawhid.app</span>
                   </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-muted-foreground">رقم الإصدار (Version Code):</span>
+                    <span className="font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" dir="ltr">
+                      versionCode {aabInfo.versionCode || 5} (v{aabInfo.versionName || "1.5"})
+                    </span>
+                  </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">الحجم:</span>
                     <span className="font-bold">{aabInfo.sizeMB} MB</span>
@@ -589,6 +627,41 @@ export default function DevPanel() {
                         </div>
                       </div>
                     )}
+                  </div>
+                </div>
+
+                {/* 1-Click Version Code Bumper (Solves "Version code X has already been used" on Google Play) */}
+                <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2 text-xs">
+                  <div className="font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between">
+                    <span>زيادة رقم الإصدار (Version Code) لمتجر Google Play</span>
+                    <span className="font-mono text-[11px]" dir="ltr">
+                      Current: {aabInfo.versionCode || 5}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    إذا ظهرت رسالة <span className="font-mono text-foreground" dir="ltr">Version code has already been used</span> في Google Play، اختر رقماً أعلى واضغط تحديث ليتم تعديل وتوقيع حزمة AAB فوراً:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min={2}
+                      max={999999}
+                      value={customVersionCode}
+                      onChange={(e) => setCustomVersionCode(e.target.value)}
+                      className="h-9 w-28 text-xs font-bold font-mono bg-background text-center"
+                      dir="ltr"
+                    />
+                    <Button
+                      type="button"
+                      disabled={bumpingVersion}
+                      onClick={() => handleBumpAabVersion(customVersionCode)}
+                      className="flex-1 h-9 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold gap-1.5"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${bumpingVersion ? "animate-spin" : ""}`} />
+                      {bumpingVersion
+                        ? "جاري تحديث الإصدار والتوقيع..."
+                        : `تحديث الملف إلى Version Code ${customVersionCode || (Number(aabInfo.versionCode || 5) + 1)}`}
+                    </Button>
                   </div>
                 </div>
 

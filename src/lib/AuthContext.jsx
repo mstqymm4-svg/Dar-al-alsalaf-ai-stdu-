@@ -79,7 +79,24 @@ export const AuthProvider = ({ children }) => {
     const unsubscribe = onAuthStateChanged(auth, () => {
       checkAppState({ silent: true });
     });
-    return () => unsubscribe();
+    const onLocalAuthUpdate = () => {
+      checkAppState({ silent: true });
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("dau-email-verified", onLocalAuthUpdate);
+      window.addEventListener("dau-email-change", onLocalAuthUpdate);
+      window.addEventListener("dau-avatar-change", onLocalAuthUpdate);
+      window.addEventListener("storage", onLocalAuthUpdate);
+    }
+    return () => {
+      unsubscribe();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("dau-email-verified", onLocalAuthUpdate);
+        window.removeEventListener("dau-email-change", onLocalAuthUpdate);
+        window.removeEventListener("dau-avatar-change", onLocalAuthUpdate);
+        window.removeEventListener("storage", onLocalAuthUpdate);
+      }
+    };
   }, [checkAppState]);
 
   return (
@@ -88,12 +105,14 @@ export const AuthProvider = ({ children }) => {
         user,
         isAuthenticated,
         isLoadingAuth,
+        authChecked: !isLoadingAuth,
         isLoadingPublicSettings,
         authError,
         appPublicSettings,
         logout,
         navigateToLogin,
         checkAppState,
+        checkUserAuth: checkAppState,
       }}
     >
       {children}

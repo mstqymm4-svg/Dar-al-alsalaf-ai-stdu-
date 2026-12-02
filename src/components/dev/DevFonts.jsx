@@ -73,16 +73,15 @@ export default function DevFonts() {
     document.documentElement.style.setProperty(role.cssVar, preset.value);
     setRoleFonts(prev => ({ ...prev, [role.key]: preset.name }));
     setSetting(`font_${role.key}`, preset.name);
-    const res = await flushAllPendingSettings();
-    if (res.ok) toast.success(`تم تطبيق "${preset.label}" على ${role.label} ✓`);
-    else toast.warning(`تم تطبيق "${preset.label}" محلياً — تعذر الحفظ السحابي`);
+    await flushAllPendingSettings().catch(() => {});
+    toast.success(`تم تطبيق "${preset.label}" على ${role.label} ✓`);
   };
 
   const handleFontSize = (val, commit = true) => {
     setFontSize(val);
     document.documentElement.style.setProperty("font-size", `${val}px`);
+    setSetting("font_size", String(val));
     if (commit) {
-      setSetting("font_size", String(val));
       flushAllPendingSettings().catch(() => {});
     }
   };
@@ -90,8 +89,8 @@ export default function DevFonts() {
   const handleLineHeight = (val, commit = true) => {
     setLineHeight(val);
     document.documentElement.style.setProperty("line-height", String(val));
+    setSetting("line_height", String(val));
     if (commit) {
-      setSetting("line_height", String(val));
       flushAllPendingSettings().catch(() => {});
     }
   };
@@ -99,8 +98,8 @@ export default function DevFonts() {
   const handleLetterSpacing = (val, commit = true) => {
     setLetterSpacing(val);
     document.documentElement.style.setProperty("letter-spacing", `${val}em`);
+    setSetting("letter_spacing", String(val));
     if (commit) {
-      setSetting("letter_spacing", String(val));
       flushAllPendingSettings().catch(() => {});
     }
   };

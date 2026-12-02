@@ -14,7 +14,7 @@
 
 import { getCachedTtsAudio, setCachedTtsAudio } from "./cacheManager";
 import { loadReaderSettings } from "./readerSettings";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, getApiCandidateUrls } from "@/lib/apiBase";
 import {
   saveReadingPosition,
   computeFileFingerprint,
@@ -942,40 +942,60 @@ class IntelligentAudioEngine {
       if (sessionId !== this._playSessionId) return;
 
       if (!ttsPayload) {
-        const res = await fetch(apiUrl("/api/reader/tts"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: this._abortController.signal,
-          body: JSON.stringify({
-            text: spokenText,
-            language: languageCode,
-            segmentType: sentence.segmentType,
-            voiceId,
-            words: sentenceWordList,
-            prosody: prosodyPayload,
-          }),
-        });
+        let lastTtsErr = null;
+        for (const ttsUrl of getApiCandidateUrls("/api/reader/tts")) {
+          try {
+            const res = await fetch(ttsUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: this._abortController.signal,
+              body: JSON.stringify({
+                text: spokenText,
+                language: languageCode,
+                segmentType: sentence.segmentType,
+                voiceId,
+                words: sentenceWordList,
+                prosody: prosodyPayload,
+              }),
+            });
 
-        if (sessionId !== this._playSessionId) return;
+            if (sessionId !== this._playSessionId) return;
 
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}));
-          const errObj = new Error(
-            errJson.error || `فشل توليد الصوت (HTTP ${res.status})`
-          );
-          errObj.code = errJson.errorCode || "TTS_FAILED";
-          throw errObj;
+            if (!res.ok) {
+              const errJson = await res.json().catch(() => ({}));
+              const errObj = new Error(
+                errJson.error || `فشل توليد الصوت (HTTP ${res.status})`
+              );
+              errObj.code = errJson.errorCode || "TTS_FAILED";
+              lastTtsErr = errObj;
+              if (errObj.code === "QURAN_REQUIRES_RECITER") throw errObj;
+              continue;
+            }
+
+            const ct = (res.headers.get("content-type") || "").toLowerCase();
+            if (!ct.includes("application/json")) continue;
+
+            const candidatePayload = await res.json();
+            if (candidatePayload?.audioBase64) {
+              ttsPayload = candidatePayload;
+              await setCachedTtsAudio(
+                spokenText,
+                voiceId,
+                languageCode,
+                ttsPayload,
+                prosodyKey
+              );
+              break;
+            }
+          } catch (e) {
+            if (e?.name === "AbortError" || e?.code === "QURAN_REQUIRES_RECITER") {
+              throw e;
+            }
+            lastTtsErr = e;
+          }
         }
-
-        ttsPayload = await res.json();
-        if (ttsPayload?.audioBase64) {
-          await setCachedTtsAudio(
-            spokenText,
-            voiceId,
-            languageCode,
-            ttsPayload,
-            prosodyKey
-          );
+        if (!ttsPayload && lastTtsErr) {
+          throw lastTtsErr;
         }
       }
 
@@ -1535,26 +1555,31 @@ class IntelligentAudioEngine {
     const existing = await getCachedTtsAudio(spokenText, voiceId, langCode, prosodyKey);
     if (existing) return;
 
-    try {
-      const res = await fetch(apiUrl("/api/reader/tts"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: spokenText,
-          language: langCode,
-          segmentType: nextSent.segmentType,
-          voiceId,
-          words: nextWordList,
-          prosody: prosodyPayload,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.audioBase64) {
-          await setCachedTtsAudio(spokenText, voiceId, langCode, data, prosodyKey);
+    for (const ttsUrl of getApiCandidateUrls("/api/reader/tts")) {
+      try {
+        const res = await fetch(ttsUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: spokenText,
+            language: langCode,
+            segmentType: nextSent.segmentType,
+            voiceId,
+            words: nextWordList,
+            prosody: prosodyPayload,
+          }),
+        });
+        if (res.ok) {
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (!ct.includes("application/json")) continue;
+          const data = await res.json();
+          if (data?.audioBase64) {
+            await setCachedTtsAudio(spokenText, voiceId, langCode, data, prosodyKey);
+            break;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
   _tryBrowserSpeechFallback(sentence, startAtWordIndex = 0, sessionId = this._playSessionId) {

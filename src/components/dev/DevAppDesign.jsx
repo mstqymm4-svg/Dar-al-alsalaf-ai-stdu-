@@ -48,11 +48,11 @@ export default function DevAppDesign() {
   const previewRadius = (val) => {
     setBorderRadius(val);
     document.documentElement.style.setProperty("--radius", `${val}px`);
+    setSetting("ui_radius", String(val));
   };
 
   const handleRadius = async (val) => {
     previewRadius(val);
-    setSetting("ui_radius", String(val));
     await flushAllPendingSettings().catch(() => {});
   };
 

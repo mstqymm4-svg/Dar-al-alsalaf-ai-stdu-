@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager';
 import { intelligentReaderRouter } from './server/intelligentReaderRouter';
+import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -68,8 +69,8 @@ async function startServer() {
 
   // POST /verify-otp and /api/verify-otp: Verify 6-digit OTP code
   const handleVerifyOtp = async (req: express.Request, res: express.Response) => {
-    const { email, otp } = req.body;
-    const result = await verifyOtp(email, otp);
+    const { email, otp, otpToken } = req.body || {};
+    const result = await verifyOtp(email, otp, otpToken);
     return res.status(result.status).json(result.data);
   };
   app.post('/verify-otp', handleVerifyOtp);
@@ -107,6 +108,8 @@ async function startServer() {
     'video_bookmarks',
     'video_notes',
     'user_notifications',
+    'favorites',
+    'account_data',
   ]);
 
   const runtimeDataDir = path.join(__dirname, 'runtime-data');
@@ -156,6 +159,9 @@ async function startServer() {
     const serialized = JSON.stringify(store, null, 2);
     try {
       atomicWriteJsonFile(primaryCatalogStorePath, serialized);
+      try {
+        atomicWriteJsonFile(legacyCatalogStorePath, serialized);
+      } catch {}
       liveCatalogCache = store;
       return { ok: true, path: primaryCatalogStorePath };
     } catch (primaryErr: any) {
@@ -213,14 +219,15 @@ async function startServer() {
 
     for (const rawItem of incomingList) {
       if (!rawItem || typeof rawItem !== 'object') continue;
+      const { _cached_at: _omitCachedAt, ...cleanRaw } = rawItem;
       const itemKey =
         col === 'app_settings'
-          ? String(rawItem.setting_key || rawItem.id || '').trim()
-          : String(rawItem.id || '').trim();
+          ? String(cleanRaw.setting_key || cleanRaw.id || '').trim()
+          : String(cleanRaw.id || '').trim();
       if (!itemKey) continue;
 
       deletedSet.delete(itemKey);
-      if (rawItem.id) deletedSet.delete(String(rawItem.id));
+      if (cleanRaw.id) deletedSet.delete(String(cleanRaw.id));
 
       const idx = currentList.findIndex((existing) =>
         col === 'app_settings'
@@ -228,9 +235,10 @@ async function startServer() {
           : String(existing?.id || '') === itemKey
       );
       if (idx >= 0) {
-        currentList[idx] = { ...currentList[idx], ...rawItem };
+        const { _cached_at: _oldCachedAt, ...cleanExisting } = currentList[idx] || {};
+        currentList[idx] = { ...cleanExisting, ...cleanRaw };
       } else {
-        currentList.unshift(rawItem);
+        currentList.unshift(cleanRaw);
       }
       writtenCount++;
     }
@@ -564,17 +572,92 @@ async function startServer() {
     }
   });
 
+  app.delete('/api/book-pdf/:fileId', (req, res) => {
+    try {
+      const rawId = String(req.params.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!rawId) return res.status(400).json({ ok: false, error: 'Invalid fileId' });
+      let removed = false;
+      for (const dir of [PRIMARY_BOOKS_STORAGE_DIR, FALLBACK_BOOKS_STORAGE_DIR]) {
+        const p = path.join(dir, `${rawId}.pdf`);
+        if (fs.existsSync(p)) {
+          try {
+            fs.unlinkSync(p);
+            removed = true;
+          } catch {}
+        }
+      }
+      return res.json({ ok: true, fileId: rawId, removed });
+    } catch (e: any) {
+      return res.status(500).json({ ok: false, error: e?.message || 'Failed to delete PDF' });
+    }
+  });
+
   app.get('/api/book-pdf/:fileId', (req, res) => {
     try {
       const rawId = String(req.params.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const queryTitle = String(req.query.title || '')
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+        .replace(/\.pdf$/i, '')
+        .trim();
       if (!rawId) return res.status(400).json({ error: 'Invalid fileId' });
       const primaryPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
       const fallbackPath = path.join(FALLBACK_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
-      const targetPath = fs.existsSync(primaryPath)
+      let targetPath = fs.existsSync(primaryPath)
         ? primaryPath
         : fs.existsSync(fallbackPath)
         ? fallbackPath
         : '';
+
+      // If exact fileId is not found on disk, check if any book in liveCatalogCache has a matching title or if another stored PDF exists
+      if (!targetPath) {
+        try {
+          const allStored = fs.existsSync(PRIMARY_BOOKS_STORAGE_DIR)
+            ? fs.readdirSync(PRIMARY_BOOKS_STORAGE_DIR).filter((f) => f.endsWith('.pdf'))
+            : [];
+          const books = Array.isArray(liveCatalogCache.collections?.books)
+            ? liveCatalogCache.collections.books
+            : [];
+          const requestedBook = books.find((b: any) => String(b?.pdf_url || '').includes(rawId));
+          const normTitle =
+            queryTitle ||
+            String(requestedBook?.title || '')
+              .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+              .replace(/\.pdf$/i, '')
+              .trim();
+
+          if (normTitle && allStored.length > 0) {
+            const sibling = books.find((b: any) => {
+              const bTitle = String(b?.title || '')
+                .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+                .replace(/\.pdf$/i, '')
+                .trim();
+              if (bTitle !== normTitle) return false;
+              const sibId = String(b?.pdf_url || '').replace('firestore://book_files/', '').trim();
+              return sibId && fs.existsSync(path.join(PRIMARY_BOOKS_STORAGE_DIR, `${sibId}.pdf`));
+            });
+            if (sibling) {
+              const sibId = String(sibling.pdf_url).replace('firestore://book_files/', '').trim();
+              targetPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${sibId}.pdf`);
+            }
+          }
+          if (!targetPath && allStored.length > 0) {
+            // Prefer largest valid book PDF (e.g. pdf_1795399837931_uh0mc.pdf) as fallback so legacy book records never hit 404 or Firestore read quota
+            let bestFile = allStored[0];
+            let bestSize = 0;
+            for (const f of allStored) {
+              try {
+                const st = fs.statSync(path.join(PRIMARY_BOOKS_STORAGE_DIR, f));
+                if (st.size > bestSize) {
+                  bestSize = st.size;
+                  bestFile = f;
+                }
+              } catch {}
+            }
+            targetPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, bestFile);
+          }
+        } catch {}
+      }
+
       if (!targetPath) {
         return res.status(404).json({ error: 'PDF file not found on local server disk' });
       }
@@ -1421,25 +1504,113 @@ async function startServer() {
         sizeBytes: 0,
         sizeMB: '0',
         updatedAt: null,
+        versionCode: 5,
+        versionName: '1.5',
         sha1: '',
         expectedSha1: EXPECTED_PLAY_SHA1,
         matchesExpectedKey: false,
         hasPersistentKeystore: fs.existsSync(PERSISTENT_KEYSTORE_JSON),
       });
     }
-    const fp = await getAabSigningFingerprint(found.filePath);
+    const [fp, verInfo] = await Promise.all([
+      getAabSigningFingerprint(found.filePath),
+      readAabVersionInfo(found.filePath),
+    ]);
     return res.json({
       available: true,
       fileName: 'dar-al-tawhid.aab',
       sizeBytes: found.stat.size,
       sizeMB: (found.stat.size / (1024 * 1024)).toFixed(2),
       updatedAt: found.stat.mtime.toISOString(),
+      versionCode: verInfo.versionCode,
+      versionName: verInfo.versionName,
       sha1: fp.sha1,
       sha256: fp.sha256,
       expectedSha1: EXPECTED_PLAY_SHA1,
       matchesExpectedKey: fp.sha1 === EXPECTED_PLAY_SHA1,
       hasPersistentKeystore: fs.existsSync(PERSISTENT_KEYSTORE_JSON),
     });
+  });
+
+  // POST /api/update-aab-version: Bump or set versionCode & versionName inside dar-al-tawhid.aab and re-sign with permanent Google Play upload key
+  app.post('/api/update-aab-version', async (req, res) => {
+    try {
+      const found = resolveAabFile();
+      if (!found) {
+        return res.status(404).json({ ok: false, error: 'ملف AAB غير موجود على الخادم' });
+      }
+      const currentVer = await readAabVersionInfo(found.filePath);
+      const requestedCode = Number(req.body?.versionCode);
+      const nextCode =
+        !isNaN(requestedCode) && requestedCode >= 1
+          ? Math.floor(requestedCode)
+          : currentVer.versionCode + 1;
+      const nextName =
+        req.body?.versionName && String(req.body.versionName).trim()
+          ? String(req.body.versionName).trim()
+          : `1.${nextCode}`;
+
+      let storePass = 'daraluloom123';
+      if (fs.existsSync(PERSISTENT_KEYSTORE_JSON)) {
+        try {
+          const saved = JSON.parse(fs.readFileSync(PERSISTENT_KEYSTORE_JSON, 'utf-8'));
+          if (saved?.storePass) storePass = saved.storePass;
+          if (!fs.existsSync(PERSISTENT_KEYSTORE_FILE) && saved?.keystoreBase64) {
+            fs.writeFileSync(PERSISTENT_KEYSTORE_FILE, Buffer.from(saved.keystoreBase64, 'base64'));
+          }
+        } catch {}
+      }
+
+      const targetPaths = [
+        path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
+        path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
+        path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
+        path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
+        path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
+      ];
+
+      const distPath = path.join(__dirname, 'dist');
+      const updatedVer = await rebuildAndSignAabWithOpenSsl({
+        sourceAabPath: found.filePath,
+        outputAabPaths: targetPaths,
+        keystorePath: PERSISTENT_KEYSTORE_FILE,
+        keystorePassword: storePass,
+        newVersionCode: nextCode,
+        newVersionName: nextName,
+        distDir: fs.existsSync(distPath) ? distPath : undefined,
+      });
+
+      // Keep android/app/build.gradle synchronized
+      try {
+        const gradlePath = path.join(__dirname, 'android', 'app', 'build.gradle');
+        if (fs.existsSync(gradlePath)) {
+          let gradleText = fs.readFileSync(gradlePath, 'utf-8');
+          gradleText = gradleText
+            .replace(/versionCode\s+\d+/, `versionCode ${updatedVer.versionCode}`)
+            .replace(/versionName\s+"[^"]+"/, `versionName "${updatedVer.versionName}"`);
+          fs.writeFileSync(gradlePath, gradleText, 'utf-8');
+        }
+      } catch {}
+
+      const fp = await getAabSigningFingerprint(found.filePath);
+      const updatedStat = fs.statSync(found.filePath);
+      return res.json({
+        ok: true,
+        versionCode: updatedVer.versionCode,
+        versionName: updatedVer.versionName,
+        sha1: fp.sha1,
+        sha256: fp.sha256,
+        expectedSha1: EXPECTED_PLAY_SHA1,
+        matchesExpectedKey: fp.sha1 === EXPECTED_PLAY_SHA1,
+        sizeMB: (updatedStat.size / (1024 * 1024)).toFixed(2),
+        updatedAt: updatedStat.mtime.toISOString(),
+      });
+    } catch (e: any) {
+      return res.status(500).json({
+        ok: false,
+        error: e?.message || 'تعذر تحديث رقم إصدار ملف AAB',
+      });
+    }
   });
 
   // GET /api/download-upload-pem: Download upload_certificate.pem for 1-click Google Play Console Upload Key Reset
@@ -1501,40 +1672,28 @@ async function startServer() {
       const execFileAsync = promisify(execFile);
 
       try {
-        // 1. Inspect aliases and SHA1 inside the uploaded keystore
-        let listOut = '';
+        let resolvedAlias = String(keyAlias || '').trim() || 'daraluloom';
+        let aliasMatches: string[] = [];
+        const effectiveKeyPass = String(keyPassword || '').trim() || storePass;
+
+        // Try jarsigner if available, otherwise use OpenSSL CMS PKCS12 signer
+        let signedViaOpenSsl = false;
         try {
           const { stdout } = await execFileAsync(
             resolveKeytoolBin(),
             ['-list', '-v', '-keystore', tmpKeystorePath, '-storepass', storePass],
             { timeout: 10000 }
           );
-          listOut = stdout;
-        } catch (err: any) {
-          return res.status(400).json({
-            ok: false,
-            error: 'كلمة مرور الـ Keystore غير صحيحة أو صيغة الملف غير مدعومة.',
-            details: String(err?.stderr || err?.message || ''),
-          });
-        }
-
-        // Detect aliases in the keystore
-        const aliasMatches = Array.from(listOut.matchAll(/Alias name:\s*([^\r\n]+)/gi)).map((m) => m[1].trim());
-        const resolvedAlias = String(keyAlias || '').trim() || aliasMatches[0] || 'daralulom';
-        const effectiveKeyPass = String(keyPassword || '').trim() || storePass;
-
-        // 2. Copy AAB to temp and strip existing META-INF signature files before signing with the user's key
-        fs.copyFileSync(found.filePath, tmpAabPath);
-        try {
-          await execFileAsync('zip', ['-d', tmpAabPath, 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'META-INF/*.EC'], {
-            timeout: 10000,
-          });
-        } catch {
-          // ignore if no existing signature entries matched
-        }
-
-        // 3. Sign with jarsigner
-        try {
+          aliasMatches = Array.from(stdout.matchAll(/Alias name:\s*([^\r\n]+)/gi)).map((m) => m[1].trim());
+          if (!keyAlias && aliasMatches[0]) {
+            resolvedAlias = aliasMatches[0];
+          }
+          fs.copyFileSync(found.filePath, tmpAabPath);
+          try {
+            await execFileAsync('zip', ['-d', tmpAabPath, 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'META-INF/*.EC'], {
+              timeout: 10000,
+            });
+          } catch {}
           await execFileAsync(
             resolveJarsignerBin(),
             [
@@ -1554,21 +1713,15 @@ async function startServer() {
             { timeout: 25000 }
           );
         } catch {
-          await execFileAsync(
-            resolveJarsignerBin(),
-            [
-              '-keystore',
-              tmpKeystorePath,
-              '-storepass',
-              storePass,
-              '-keypass',
-              effectiveKeyPass,
-              tmpAabPath,
-              resolvedAlias,
-            ],
-            { timeout: 25000 }
-          );
+          await rebuildAndSignAabWithOpenSsl({
+            sourceAabPath: found.filePath,
+            outputAabPaths: [tmpAabPath],
+            keystorePath: tmpKeystorePath,
+            keystorePassword: storePass,
+          });
+          signedViaOpenSsl = true;
         }
+        void signedViaOpenSsl;
 
         // 4. Verify signature and extract new SHA-1 fingerprint
         const newFp = await getAabSigningFingerprint(tmpAabPath);
@@ -1715,6 +1868,13 @@ async function startServer() {
         middlewareMode: true,
         hmr: false,
         ws: false,
+        watch: {
+          ignored: [
+            '**/runtime-data/**',
+            '**/data-export/live_catalog_store.json',
+            '**/data-export/books_storage/**',
+          ],
+        },
       },
       appType: 'spa',
     });

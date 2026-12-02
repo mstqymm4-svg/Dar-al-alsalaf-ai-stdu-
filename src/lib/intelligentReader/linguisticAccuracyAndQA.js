@@ -1034,6 +1034,163 @@ const ARABIC_UNVOCALIZED_LEXICON = new Map([
   ["صحيح", "صَحِيح"],
   ["سنن", "سُنَن"],
   ["مسند", "مُسْنَد"],
+  // Unvocalized & Hamza-less Islamic/Classical forms and additional scholarly vocabulary
+  ["ان", "إِنَّ"],
+  ["فان", "فَإِنَّ"],
+  ["وان", "وَإِنَّ"],
+  ["لان", "لِأَنَّ"],
+  ["بان", "بِأَنَّ"],
+  ["كانما", "كَأَنَّمَا"],
+  ["انما", "إِنَّمَا"],
+  ["وانما", "وَإِنَّمَا"],
+  ["فانما", "فَإِنَّمَا"],
+  ["الا", "إِلَّا"],
+  ["والا", "وَإِلَّا"],
+  ["الى", "إِلَى"],
+  ["اذا", "إِذَا"],
+  ["فاذا", "فَإِذَا"],
+  ["واذا", "وَإِذَا"],
+  ["اما", "أَمَّا"],
+  ["فاما", "فَأَمَّا"],
+  ["واما", "وَأَمَّا"],
+  ["او", "أَوْ"],
+  ["ام", "أَمْ"],
+  ["اين", "أَيْنَ"],
+  ["ايضا", "أَيْضًا"],
+  ["ابدا", "أَبَدًا"],
+  ["احدا", "أَحَدًا"],
+  ["الاخلاص", "الْإِخْلَاص"],
+  ["اخلاص", "إِخْلَاص"],
+  ["الايمان", "الْإِيمَان"],
+  ["ايمان", "إِيمَان"],
+  ["الاسلام", "الْإِسْلَام"],
+  ["اسلام", "إِسْلَام"],
+  ["الاحسان", "الْإِحْسَان"],
+  ["احسان", "إِحْسَان"],
+  ["الاعمال", "الْأَعْمَال"],
+  ["اعمال", "أَعْمَال"],
+  ["الانسان", "الْإِنْسَان"],
+  ["انسان", "إِنْسَان"],
+  ["الإنسان", "الْإِنْسَان"],
+  ["الآخرة", "الْآخِرَة"],
+  ["الاخرة", "الْآخِرَة"],
+  ["القران", "الْقُرْآن"],
+  ["الاحاديث", "الْأَحَادِيث"],
+  ["الائمة", "الْأَئِمَّة"],
+  ["الامام", "الْإِمَام"],
+  ["امام", "إِمَام"],
+  ["الارض", "الْأَرْض"],
+  ["ابواب", "أَبْوَاب"],
+  ["الاجر", "الْأَجْر"],
+  ["اجر", "أَجْر"],
+  ["امرئ", "امْرِئٍ"],
+  ["امراة", "امْرَأَةٍ"],
+  ["المراة", "الْمَرْأَة"],
+  ["ابراهيم", "إِبْرَاهِيمَ"],
+  ["ابو", "أَبُو"],
+  ["ابي", "أَبِي"],
+  ["ابا", "أَبَا"],
+  ["انس", "أَنَسٍ"],
+  ["احمد", "أَحْمَدُ"],
+  ["الالباني", "الْأَلْبَانِيُّ"],
+  ["ماجورا", "مَأْجُورًا"],
+  ["مأجورا", "مَأْجُورًا"],
+  ["ماجور", "مَأْجُورٌ"],
+  ["مأجور", "مَأْجُورٌ"],
+  ["يحب", "يُحِبُّ"],
+  ["ويحب", "وَيُحِبُّ"],
+  ["تحب", "تُحِبُّ"],
+  ["أحب", "أَحَبَّ"],
+  ["احب", "أَحَبَّ"],
+  ["يبغض", "يُبْغِضُ"],
+  ["يرضى", "يَرْضَى"],
+  ["يورث", "يُورِثُ"],
+  ["تورث", "تُورِثُ"],
+  ["ينفع", "يَنْفَعُ"],
+  ["يضر", "يَضُرُّ"],
+  ["يدل", "يَدُلُّ"],
+  ["تدل", "تَدُلُّ"],
+  ["يقبل", "يَقْبَلُ"],
+  ["تقبل", "تَقْبَلُ"],
+  ["يتقبل", "يَتَقَبَّلُ"],
+  ["شيخ", "شَيْخ"],
+  ["الشيخ", "الشَّيْخ"],
+  ["النافع", "النَّافِع"],
+  ["نافع", "نَافِع"],
+  ["الخشية", "الْخَشْيَة"],
+  ["خشية", "خَشْيَة"],
+  ["الصالحة", "الصَّالِحَة"],
+  ["صالحة", "صَالِحَة"],
+  ["الصالح", "الصَّالِح"],
+  ["صالح", "صَالِح"],
+  ["الصالحين", "الصَّالِحِينَ"],
+  ["دليل", "دَلِيلٌ"],
+  ["الدليل", "الدَّلِيل"],
+  ["عظيم", "عَظِيمٌ"],
+  ["العظيم", "الْعَظِيم"],
+  ["عظيمة", "عَظِيمَةٌ"],
+  ["شرط", "شَرْطٌ"],
+  ["الشرط", "الشَّرْط"],
+  ["شروط", "شُرُوط"],
+  ["الشروط", "الشُّرُوط"],
+  ["قبول", "قَبُول"],
+  ["القبول", "الْقَبُول"],
+  ["ركن", "رُكْنٌ"],
+  ["أركان", "أَرْكَان"],
+  ["اركان", "أَرْكَان"],
+  ["واجب", "وَاجِبٌ"],
+  ["الواجب", "الْوَاجِب"],
+  ["فرض", "فَرْضٌ"],
+  ["الفرض", "الْفَرْض"],
+  ["حرام", "حَرَامٌ"],
+  ["الحرام", "الْحَرَام"],
+  ["حلال", "حَلَالٌ"],
+  ["الحلال", "الْحَلَال"],
+  ["باطل", "بَاطِلٌ"],
+  ["الباطل", "الْبَاطِل"],
+  ["الحق", "الْحَقّ"],
+  ["حق", "حَقّ"],
+  ["سبيل", "سَبِيل"],
+  ["السبيل", "السَّبِيل"],
+  ["طريق", "طَرِيق"],
+  ["الطريق", "الطَّرِيق"],
+  ["أصل", "أَصْل"],
+  ["اصل", "أَصْل"],
+  ["الأصل", "الْأَصْل"],
+  ["أصول", "أُصُول"],
+  ["اصول", "أُصُول"],
+  ["الأصول", "الْأُصُول"],
+  ["باب", "بَاب"],
+  ["الباب", "الْبَاب"],
+  ["فصل", "فَصْلٌ"],
+  ["الفصل", "الْفَصْل"],
+  ["مسألة", "مَسْأَلَةٌ"],
+  ["مسالة", "مَسْأَلَةٌ"],
+  ["المسألة", "الْمَسْأَلَة"],
+  ["قاعدة", "قَاعِدَةٌ"],
+  ["القاعدة", "الْقَاعِدَة"],
+  ["فائدة", "فَائِدَةٌ"],
+  ["الفائدة", "الْفَائِدَة"],
+  ["تنبيه", "تَنْبِيهٌ"],
+  ["التنبيه", "التَّنْبِيه"],
+  ["قوله", "قَوْلُهُ"],
+  ["وقوله", "وَقَوْلُهُ"],
+  ["كقوله", "كَقَوْلِهِ"],
+  ["لقوله", "لِقَوْلِهِ"],
+  ["بقوله", "بِقَوْلِهِ"],
+  ["معنى", "مَعْنَى"],
+  ["ومعنى", "وَمَعْنَى"],
+  ["المعنى", "الْمَعْنَى"],
+  ["تفسير", "تَفْسِير"],
+  ["التفسير", "التَّفْسِير"],
+  ["شرح", "شَرْح"],
+  ["الشرح", "الشَّرْح"],
+  ["وفي", "وَفِي"],
+  ["ففي", "فَفِي"],
+  ["ومنها", "وَمِنْهَا"],
+  ["ومنه", "وَمِنْهُ"],
+  ["فيه", "فِيهِ"],
+  ["فيها", "فِيهَا"],
 ]);
 
 /**
@@ -1064,11 +1221,11 @@ const ARABIC_PARTIAL_VOCALIZATION_COMPLETIONS = new Map([
 ]);
 
 const ARABIC_PREPOSITIONS = new Set([
-  "من", "إلى", "عن", "على", "في", "عند", "بين", "مع", "دون", "قبل", "بعد", "تحت", "فوق", "لدى", "نحو", "حول", "غير", "سوى", "حتى",
+  "من", "إلى", "الى", "عن", "على", "في", "وفي", "ففي", "عند", "بين", "مع", "دون", "قبل", "بعد", "تحت", "فوق", "لدى", "نحو", "حول", "غير", "سوى", "حتى",
 ]);
 
 const ARABIC_SUBJUNCTIVE_PARTICLES = new Set([
-  "أن", "لن", "كي", "لكي", "حتى", "ليعلم", "ليعبدوا",
+  "أن", "لن", "ولن", "فلن", "كي", "لكي", "حتى", "ليعلم", "ليعبدوا",
 ]);
 
 const ARABIC_JUSSIVE_PARTICLES = new Set([
@@ -1076,38 +1233,40 @@ const ARABIC_JUSSIVE_PARTICLES = new Set([
 ]);
 
 const ARABIC_KANA_SISTERS = new Set([
-  "كان", "وكان", "فكان", "كانت", "وكانت", "يكون", "تكون", "ليس", "وليس", "فليس", "ليست", "أصبح", "صار", "مازال",
+  "كان", "وكان", "فكان", "كانت", "وكانت", "يكون", "تكون", "ليس", "وليس", "فليس", "ليست", "أصبح", "اصبح", "صار", "مازال",
 ]);
 
 const ARABIC_ALLAH_GENITIVE_MUDAF = new Set([
-  "رسول", "نبي", "كتاب", "سبيل", "دين", "عبد", "عباد", "آيات", "ذكر", "رحمة", "رحمت", "فضل", "نعمة", "نعمت",
-  "بإذن", "إذن", "خشية", "تقوى", "بيوت", "بيت", "أمر", "حكم", "شرع", "حق", "حدود", "أولياء", "أعداء", "وجه",
+  "رسول", "نبي", "كتاب", "سبيل", "دين", "عبد", "عباد", "آيات", "ايات", "ذكر", "رحمة", "رحمت", "فضل", "نعمة", "نعمت",
+  "بإذن", "باذن", "إذن", "اذن", "خشية", "تقوى", "بيوت", "بيت", "أمر", "امر", "حكم", "شرع", "حق", "حدود", "أولياء", "اولياء", "أعداء", "اعداء", "وجه",
   "لوجه", "مرضاة", "رضوان", "عهد", "خلق", "ملك", "يد", "حبل", "نور", "كلام", "سبحان", "معاذ", "الحمد", "والحمد",
-  "فالحمد", "باسم", "بسم", "لعنة", "غضب", "سخط", "أمان", "جوار", "ذمة", "خليل", "كليم", "روح", "كلمة", "غير", "دون", "عند",
+  "فالحمد", "باسم", "بسم", "لعنة", "غضب", "سخط", "أمان", "امان", "جوار", "ذمة", "خليل", "كليم", "روح", "كلمة", "غير", "دون", "عند",
 ]);
 
 const ARABIC_ALLAH_ACCUSATIVE_TRIGGERS = new Set([
-  "إن", "أن", "لعل", "لكن", "كأن", "ليت", "اتقوا", "اتق", "يتق", "اعبدوا", "اعبد", "يعبدوا", "ليعبدوا", "أعبد",
-  "نعبد", "اسأل", "نسأل", "سأل", "يسألون", "أطيعوا", "يطع", "يحبون", "يحب", "يخافون", "يخاف", "يرجون", "يرجو",
+  "إن", "ان", "أن", "لأن", "لان", "فإن", "فان", "وإن", "وان", "لعل", "لكن", "ولكن", "كأن", "ليت",
+  "اتقوا", "اتق", "يتق", "اعبدوا", "اعبد", "يعبدوا", "ليعبدوا", "أعبد",
+  "نعبد", "اسأل", "نسأل", "سأل", "يسألون", "أطيعوا", "يطع", "يحبون", "يحب", "ويحب", "يخافون", "يخاف", "يرجون", "يرجو",
   "يذكرون", "ذكروا", "فاذكروا", "اذكروا", "يخادعون", "ادعوا", "فادعوا", "تدعوا", "استغفروا", "استغفر", "أستغفر",
 ]);
 
 const ARABIC_ALLAH_NOMINATIVE_TRIGGERS = new Set([
-  "قال", "قالت", "يقول", "فقال", "وقال", "إلا", "ألا", "رحمه", "رحمها", "رحمهم", "رحمهما", "حفظه", "حفظها", "حفظهم",
-  "رضي", "صلى", "بارك", "تبارك", "عفا", "غفر", "يغفر", "هدى", "يهدي", "وفق", "أراد", "يريد", "شاء", "يشاء", "خلق",
-  "أمر", "فرض", "شرع", "جعل", "يجعل", "أنزل", "كتب", "قدر", "سمع", "علم", "يعلم", "يحب", "يرضى", "يبعث", "يتقبل",
+  "قال", "قالت", "يقول", "فقال", "وقال", "إلا", "الا", "ألا", "رحمه", "رحمها", "رحمهم", "رحمهما", "حفظه", "حفظها", "حفظهم",
+  "رضي", "صلى", "بارك", "تبارك", "عفا", "غفر", "يغفر", "هدى", "يهدي", "وفق", "أراد", "اراد", "يريد", "شاء", "يشاء", "خلق",
+  "أمر", "امر", "فرض", "شرع", "جعل", "يجعل", "أنزل", "انزل", "كتب", "قدر", "سمع", "علم", "يعلم", "يرضى", "يبعث", "يتقبل",
 ]);
 
 const ARABIC_INNA_SISTERS = new Set([
-  "إن", "أن", "لأن", "فإن", "وإن", "لعل", "لكن", "ولكن", "كأن", "ليت",
+  "إن", "ان", "أن", "لأن", "لان", "فإن", "فان", "وإن", "وان", "لعل", "لكن", "ولكن", "كأن", "ليت",
 ]);
 
 const ARABIC_SPEECH_VERBS = new Set([
-  "قال", "فقال", "وقال", "قالت", "يقول", "روى", "أخرج", "رواه", "أخرجه", "حدثنا", "أخبرنا",
+  "قال", "فقال", "وقال", "قالت", "يقول", "ويقول", "روى", "أخرج", "اخرج", "رواه", "أخرجه", "اخرجه", "حدثنا", "أخبرنا", "اخبرنا",
 ]);
 
 const ARABIC_TRANSITIVE_VERBS = new Set([
-  "يعلم", "علم", "خلق", "جعل", "أنزل", "أراد", "يريد", "اجتنب", "يجتنب", "عالجت", "سمعت", "رأيت", "سأل", "طلب", "ترك",
+  "يحب", "ويحب", "تحب", "أحب", "احب", "يبغض", "يورث", "تورث", "يقبل", "يتقبل",
+  "يعلم", "علم", "خلق", "جعل", "أنزل", "انزل", "أراد", "اراد", "يريد", "اجتنب", "يجتنب", "عالجت", "سمعت", "رأيت", "سأل", "طلب", "ترك",
 ]);
 
 function hasArabicTashkeel(word) {
@@ -1130,7 +1289,7 @@ function normalizeBareArabicForLookup(word) {
  * Context-Aware Arabic Syntactic & Morphological Diacritizer (`diacritizeArabicContextually`)
  * - Analyzes multi-token sentence grammar before assigning diacritics.
  * - Handles fatha, damma, kasra, sukun, shadda, tanwin, and iltiqa' al-sakinayn (`مِنَ الْ...`, `عَنِ الْ...`).
- * - Disambiguates homographs (`مَنْ` vs `مِنْ/مِنَ`, `عِلْم` vs `عَلِمَ`, `عَمَل` vs `عَمِلَ`, `خَلْق` vs `خُلُق`, `قَبْلَ` vs `قِبَلِ`, `دِين` vs `دَيْن`).
+ * - Disambiguates homographs (`مَنْ` vs `مِنْ/مِنَ`, `عِلْم` vs `عَلِمَ`, `عَمَل` vs `عَمِلَ`, `خَلْق` vs `خُلُق`, `قَبْلَ` vs `قِبَلِ`, `دِين` vs `دَيْن`, `إِنَّ` vs `أَنَّ` vs `أَنْ`).
  * - Preserves original words and authentic author Tashkeel without random guessing.
  */
 export function diacritizeArabicContextually(inputText, segmentType = "arabic_quote") {
@@ -1320,21 +1479,44 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
       return `${prefixPunct}${completed}${suffixPunct}`;
     }
 
-    // 3B. Disambiguate "من" (مَنْ conditional/relative vs مِنْ/مِنَ preposition) even if partially vocalized as "مِنْ"
-    if (currBare === "من") {
+    // 3B. Disambiguate "من" / "ومن" / "فمن" (مَنْ conditional/relative vs مِنْ/مِنَ preposition)
+    if (currBare === "من" || currBare === "ومن" || currBare === "فمن") {
+      const prefixChar = currBare.length === 3 ? (currBare[0] === "و" ? "وَ" : "فَ") : "";
       const isAnimateRelativeOrConditional =
-        /^(?:صام|صلى|تصدق|قام|قال|كان|ليس|عمل|أخلص|أشرك|ترك|جاء|شهد|تاب|آمن|كفر|يريد|يعمل|يقول|يتق|يبتغي)/.test(
+        /^(?:صام|صلى|تصدق|قام|قال|كان|ليس|عمل|أخلص|اخلص|أشرك|اشرك|ترك|جاء|شهد|تاب|آمن|امن|كفر|يريد|يعمل|يقول|يتق|يبتغي|أحب|احب)/.test(
           nextBare
         );
-      if (isAnimateRelativeOrConditional && coreWord !== "مَنْ") {
-        tokensModified++;
-        return `${prefixPunct}مَنْ${suffixPunct}`;
+      if (isAnimateRelativeOrConditional) {
+        const manForm = `${prefixChar}مَنْ`;
+        if (coreWord !== manForm) tokensModified++;
+        return `${prefixPunct}${manForm}${suffixPunct}`;
       }
-      if (!isAnimateRelativeOrConditional) {
+      if (!isAnimateRelativeOrConditional && currBare === "من") {
         const minForm = /^ال[\u0621-\u064A]/.test(nextBare) ? "مِنَ" : "مِنْ";
         if (coreWord !== minForm) tokensModified++;
         return `${prefixPunct}${minForm}${suffixPunct}`;
       }
+    }
+
+    // 3B2. Disambiguate "ان" / "أن" / "إن" based on syntactic context:
+    // - After preposition ("على أن", "في أن", "من أن") or before a noun ("أن الإخلاص", "ان العلم") -> "أَنَّ" (or "إِنَّ" at start / after قال)
+    // - Before a present subjunctive verb ("أن يعبد", "أن يقول") -> "أَنْ"
+    if (currBare === "ان" || currBare === "أن" || currBare === "إن") {
+      const nextIsPresentVerb = /^[يتنأ][\u0621-\u064A]{2,}$/.test(nextBare) && !/^ال/.test(nextBare);
+      const prevIsPrepOrSpeech = ARABIC_PREPOSITIONS.has(prevBare) || /^(?:على|في|من|عن|إلى|الى|مع|بعد|قبل|دليل|يدل)$/.test(prevBare);
+      const isStartOrAfterQala = idx === 0 || ARABIC_SPEECH_VERBS.has(prevBare);
+      let resolvedAn = "إِنَّ";
+      if (currBare === "إن") {
+        resolvedAn = nextIsPresentVerb ? "إِنْ" : "إِنَّ";
+      } else if (nextIsPresentVerb) {
+        resolvedAn = currBare === "ان" && isStartOrAfterQala ? "إِنْ" : "أَنْ";
+      } else if (isStartOrAfterQala && currBare !== "أن") {
+        resolvedAn = "إِنَّ";
+      } else if (prevIsPrepOrSpeech || currBare === "أن" || /^ال/.test(nextBare) || nextBare === "الله") {
+        resolvedAn = isStartOrAfterQala && currBare === "ان" ? "إِنَّ" : "أَنَّ";
+      }
+      if (coreWord !== resolvedAn) tokensModified++;
+      return `${prefixPunct}${resolvedAn}${suffixPunct}`;
     }
 
     // 3C. Iltiqa' al-Sakinayn on "عن" before "ال..." -> "عَنِ"
@@ -1352,6 +1534,7 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
         ARABIC_ALLAH_GENITIVE_MUDAF.has(prevBare.replace(/^[وفبلك]/, "")) ||
         prevBare === "عبد" ||
         prevBare === "أبي" ||
+        prevBare === "ابي" ||
         prevBare === "بن"
       ) {
         vocalizedAllah = "اللَّهِ";
@@ -1364,11 +1547,11 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
         idx === 0 ||
         ARABIC_SPEECH_VERBS.has(prevBare) ||
         ARABIC_ALLAH_NOMINATIVE_TRIGGERS.has(prevBare) ||
-        prevBare === "إلا"
+        prevBare === "إلا" ||
+        prevBare === "الا"
       ) {
         vocalizedAllah = "اللَّهُ";
       } else if (hasArabicTashkeel(coreWord) && /[\u064E\u064F\u0650]$/.test(coreWord)) {
-        // Keep existing explicit case vowel if none of the contextual triggers overrode it
         return tok;
       }
       if (coreWord !== vocalizedAllah) tokensModified++;
@@ -1382,23 +1565,28 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
           prevBare === "قد" ||
           prevBare === "لقد" ||
           prevBare === "من" ||
+          prevBare === "ومن" ||
+          prevBare === "فمن" ||
           prevBare === "لو" ||
           prevBare === "إذا" ||
+          prevBare === "اذا" ||
           nextBare === "الله" ||
-          nextBare === "أن";
+          nextBare === "أن" ||
+          nextBare === "ان";
         const form = isVerb ? "عَلِمَ" : ARABIC_PREPOSITIONS.has(prevBare) ? "عِلْمٍ" : "عِلْم";
         tokensModified++;
         return `${prefixPunct}${form}${suffixPunct}`;
       }
       if (currBare === "عمل") {
         const isVerb =
-          prevBare === "من" && /^(?:صالحا|عملا|خيرا|سوءا|بها|به)/.test(nextBare);
+          (prevBare === "من" || prevBare === "ومن" || prevBare === "فمن") &&
+          /^(?:صالحا|عملا|خيرا|سوءا|بها|به)/.test(nextBare);
         const form = isVerb ? "عَمِلَ" : ARABIC_PREPOSITIONS.has(prevBare) ? "عَمَلٍ" : "عَمَل";
         tokensModified++;
         return `${prefixPunct}${form}${suffixPunct}`;
       }
       if (currBare === "خلق") {
-        const isVerb = nextBare === "الله" || nextBare === "الموت" || nextBare === "الإنسان" || nextBare === "السماوات";
+        const isVerb = nextBare === "الله" || nextBare === "الموت" || nextBare === "الإنسان" || nextBare === "الانسان" || nextBare === "السماوات";
         const isCharacter = prevBare === "حسن" || prevBare === "سوء";
         const form = isVerb ? "خَلَقَ" : isCharacter ? "خُلُقٍ" : "خَلْق";
         tokensModified++;
@@ -1462,7 +1650,7 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
     if (lacksFinalMark && endsWithSoundConsonantOrTa) {
       const hasAttachedPrep = /^(?:[وف]?[بل])ال[\u0621-\u064A]{2,}$/.test(currBare);
 
-      // 1. الجار والمجرور أو المضاف إليه المعرف بـ (ال)
+      // 1. الجار والمجرور أو المضاف إليه المعرف بـ (ال) (أو الصفة التابعة لمجرور)
       const prevIsIndefiniteMudafNoun =
         prevBare.length >= 3 &&
         !prevBare.startsWith("ال") &&
@@ -1473,28 +1661,40 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
         !ARABIC_JUSSIVE_PARTICLES.has(prevBare) &&
         !ARABIC_SPEECH_VERBS.has(prevBare) &&
         !ARABIC_TRANSITIVE_VERBS.has(prevBare) &&
-        !/^(?:إنما|وإنما|فإنما|أنما|كأنما|كلما|مهما|لولا|أما|فأما|وأما|إما|سوف|كيف|أين|متى|نحن|أنتم|أنت|هذا|وهذا|فهذا|هذه|وهذه|ذلك|وذلك|فذلك|كذلك|وكذلك|تلك|وتلك|هؤلاء|أولئك|الذي|التي|الذين|إلا|وإلا|وقد|فقد|لقد|قال|كان|ليس|وددت|عالجت|صام|صلى|تصدق|أشرك|أنفق|انفق|وضع|وضعها|دخل|خرج|عمل|جاء|قام|يريد|يعلم|تتقلب|فتحت|تفضي|اجتنب|صحت)$/.test(
+        !/^(?:إنما|انما|وإنما|وانما|فإنما|فانما|أنما|كأنما|كانما|كلما|مهما|لولا|أما|اما|فأما|فاما|وأما|واما|إما|سوف|كيف|أين|اين|متى|نحن|أنتم|أنت|هذا|وهذا|فهذا|هذه|وهذه|ذلك|وذلك|فذلك|كذلك|وكذلك|تلك|وتلك|هؤلاء|أولئك|الذي|التي|الذين|إلا|الا|وإلا|والا|وقد|فقد|لقد|قال|كان|ليس|وددت|عالجت|صام|صلى|تصدق|أشرك|اشرك|أنفق|انفق|وضع|وضعها|دخل|خرج|عمل|جاء|قام|يريد|يعلم|تتقلب|فتحت|تفضي|اجتنب|صحت|يحب|ويحب|تحب|يورث|تورث|يدل|تدل|ينفع|يضر|شرط|دليل|ركن|واجب|فرض|فصل|باب|مسألة|قاعدة|فائدة|تنبيه)$/.test(
           prevBare
         );
 
       const prevIsGenitiveDefinite =
         /^ال[\u0621-\u064A]{2,}$/.test(prevBare) &&
         (ARABIC_PREPOSITIONS.has(prev2Bare) ||
-          /^(?:[وف]?[بل])ال[\u0621-\u064A]{2,}$/.test(prevBare));
+          /^(?:[وف]?[بل])ال[\u0621-\u064A]{2,}$/.test(prevBare) ||
+          (prev2Bare.length >= 3 &&
+            !prev2Bare.startsWith("ال") &&
+            !ARABIC_INNA_SISTERS.has(prev2Bare) &&
+            !ARABIC_TRANSITIVE_VERBS.has(prev2Bare)));
+
+      const prevIsInnaOrTransitiveDefinite =
+        /^ال[\u0621-\u064A]{2,}$/.test(prevBare) &&
+        (ARABIC_INNA_SISTERS.has(prev2Bare) || ARABIC_TRANSITIVE_VERBS.has(prev2Bare));
 
       if (
+        // 1. اسم إنَّ وأخواتها أو المفعول به بعد فعل متعدٍّ (أو النعت المنصوب التابع له)
+        ((ARABIC_INNA_SISTERS.has(prevBare) ||
+          ARABIC_TRANSITIVE_VERBS.has(prevBare) ||
+          prevIsInnaOrTransitiveDefinite) &&
+          /^ال[\u0621-\u064A]{2,}$/.test(currBare))
+      ) {
+        vocalizedCore = `${vocalizedCore}\u064E`; // الفتحة
+      } else if (
+        // 2. الجار والمجرور أو المضاف إليه المعرف بـ (ال) أو النعت المجرور
         hasAttachedPrep ||
         (ARABIC_PREPOSITIONS.has(prevBare) && /^ال[\u0621-\u064A]{2,}$/.test(currBare)) ||
         (prevIsIndefiniteMudafNoun && /^ال[\u0621-\u064A]{2,}$/.test(currBare)) ||
-        (prevIsGenitiveDefinite && /^ال[\u0621-\u064A]{2,}$/.test(currBare))
+        (prevIsGenitiveDefinite && /^ال[\u0621-\u064A]{2,}$/.test(currBare)) ||
+        (ARABIC_PREPOSITIONS.has(prevBare) && !currBare.startsWith("ال") && currBare.length >= 3)
       ) {
         vocalizedCore = `${vocalizedCore}\u0650`; // الكسرة
-      } else if (
-        // 2. اسم إنَّ وأخواتها أو المفعول به بعد فعل متعدٍّ
-        (ARABIC_INNA_SISTERS.has(prevBare) || ARABIC_TRANSITIVE_VERBS.has(prevBare)) &&
-        /^ال[\u0621-\u064A]{2,}$/.test(currBare)
-      ) {
-        vocalizedCore = `${vocalizedCore}\u064E`; // الفتحة
       } else if (
         // 3. الفعل المضارع المنصوب بعد (أنْ، لنْ، كي، حتى)
         ARABIC_SUBJUNCTIVE_PARTICLES.has(prevBare) &&
@@ -1508,15 +1708,18 @@ export function diacritizeArabicContextually(inputText, segmentType = "arabic_qu
       ) {
         vocalizedCore = `${vocalizedCore}\u0652`; // السكون
       } else if (
-        // 5. الفاعل أو المبتدأ أو اسم كان المعرف بـ (ال)
+        // 5. الفاعل أو المبتدأ أو اسم كان المعرف بـ (ال) أو المضاف المرفوع بعد فعل القول
         (idx === 0 ||
           ARABIC_SPEECH_VERBS.has(prevBare) ||
           ARABIC_KANA_SISTERS.has(prevBare) ||
-          /^(?:أنفق|انفق|دخل|خرج|قام|جاء|صام|صلى|تصدق|عمل)$/.test(prevBare) ||
+          /^(?:أنفق|انفق|دخل|خرج|قام|جاء|صام|صلى|تصدق|عمل|يدل|تدل)$/.test(prevBare) ||
           prevBare === "إنما" ||
+          prevBare === "انما" ||
           prevBare === "وإنما" ||
-          prevBare === "فإنما") &&
-        /^ال[\u0621-\u064A]{2,}$/.test(currBare)
+          prevBare === "وانما" ||
+          prevBare === "فإنما" ||
+          prevBare === "فانما") &&
+        (/^ال[\u0621-\u064A]{2,}$/.test(currBare) || currBare === "شيخ" || currBare === "امام" || currBare === "إمام")
       ) {
         vocalizedCore = `${vocalizedCore}\u064F`; // الضمة
       }

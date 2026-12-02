@@ -1,0 +1,8 @@
+{
+  "auth-verify-test@gmail.com": {
+    "hashedOtp": "8090cb3ee38601a0afb8ec7e32f9dd99b89703d75cc6ee4f90e683176de49b80",
+    "expiresAt": 1796034595313,
+    "lastSentAt": 1796033695313,
+    "attempts": 0
+  }
+}

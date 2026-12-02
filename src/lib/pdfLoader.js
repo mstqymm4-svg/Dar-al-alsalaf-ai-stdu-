@@ -1,5 +1,5 @@
 import * as pdfjsLib from "pdfjs-dist";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, getApiCandidateUrls } from "@/lib/apiBase";
 import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/base44Client";
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
@@ -152,27 +152,38 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
     throw new Error("لا يتوفر رابط ملف PDF لهذا الكتاب.");
   }
 
-  // 3. Cloud Firestore PDF (uploaded directly without external URL)
+  // 3.Uploaded PDF (firestore://book_files/<fileId>)
   if (!loadingTask && url.startsWith("firestore://book_files/")) {
     const fileId = url.replace("firestore://book_files/", "").split("/")[0].trim();
-    // 3A. First check local server disk endpoint (/api/book-pdf/:fileId) to bypass Firestore read quota
-    if (fileId) {
-      try {
-        const localResp = await fetch(apiUrl(`/api/book-pdf/${encodeURIComponent(fileId)}`));
-        if (localResp.ok) {
-          const localBuf = await localResp.arrayBuffer();
-          if (localBuf && localBuf.byteLength > 100 && isLikelyPdfBuffer(localBuf)) {
-            const repaired = await repairTruncatedPdfBuffer(localBuf);
-            loadedRawBuffer = repaired.slice(0);
-            loadingTask = pdfjsLib.getDocument({
-              data: repaired,
-              ...fontOpts,
-            });
-            source = "local-server";
+
+    // 3A. Check Express server disk storage (/api/book-pdf/:fileId) across all candidate backend URLs
+    // Works 100% free on all days for all books with ZERO Firestore quota usage!
+    if (!loadingTask && fileId) {
+      const cleanTitle = String(_metadata?.title || "")
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+        .replace(/\.pdf$/i, "")
+        .trim();
+      const querySuffix = cleanTitle ? `?title=${encodeURIComponent(cleanTitle)}` : "";
+      const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
+      for (const diskUrl of candidateUrls) {
+        try {
+          const localResp = await fetch(diskUrl);
+          if (localResp.ok) {
+            const ct = (localResp.headers.get("content-type") || "").toLowerCase();
+            if (ct.includes("text/html")) continue;
+            const localBuf = await localResp.arrayBuffer();
+            if (localBuf && localBuf.byteLength > 100 && isLikelyPdfBuffer(localBuf)) {
+              const repaired = await repairTruncatedPdfBuffer(localBuf);
+              loadedRawBuffer = repaired.slice(0);
+              loadingTask = pdfjsLib.getDocument({
+                data: repaired,
+                ...fontOpts,
+              });
+              source = "local-server";
+              break;
+            }
           }
-        }
-      } catch {
-        // Proceed to Firestore fetch
+        } catch {}
       }
     }
 
