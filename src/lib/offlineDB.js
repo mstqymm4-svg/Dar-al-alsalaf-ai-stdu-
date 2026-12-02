@@ -796,6 +796,9 @@ export async function removeVideoFromOffline(videoId) {
   setSavedOfflineVideoIds(current);
 }
 
+export const isVideoDownloadedOffline = isVideoSavedOffline;
+export const removeOfflineVideo = removeVideoFromOffline;
+
 export async function downloadVideoForOffline(video, onProgress) {
   if (!video || !video.id) throw new Error("Invalid video");
   const vidKey = String(video.id);

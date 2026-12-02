@@ -3,6 +3,8 @@
  * user-related: book favorites, video favorites and offline downloads.
  * Defaults to the signed-in platform user's email until changed in Settings.
  */
+import { base44 } from "@/api/base44Client";
+
 const EMAIL_KEY = "dau_account_email";
 
 export function getAccountEmail(user = null) {
@@ -11,6 +13,15 @@ export function getAccountEmail(user = null) {
   } catch {
     return user?.email || "";
   }
+}
+
+export async function getActiveUser() {
+  try {
+    const u = await base44.auth.me();
+    if (u && u.email) return u;
+  } catch {}
+  const fallbackEmail = getAccountEmail();
+  return fallbackEmail ? { email: fallbackEmail, full_name: "مستخدم" } : null;
 }
 
 export function setAccountEmail(email) {

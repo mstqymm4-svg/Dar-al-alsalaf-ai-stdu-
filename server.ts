@@ -418,6 +418,8 @@ async function startServer() {
     ];
 
     for (const client of clients) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3200);
       try {
         const playerRes = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
           method: 'POST',
@@ -442,7 +444,9 @@ async function startServer() {
             contentCheckOk: true,
             racyCheckOk: true,
           }),
+          signal: controller.signal,
         });
+        clearTimeout(timeoutId);
 
         if (playerRes.ok) {
           const data: any = await playerRes.json();
@@ -469,6 +473,7 @@ async function startServer() {
           }
         }
       } catch {
+        clearTimeout(timeoutId);
         // Try next client
       }
     }
@@ -533,6 +538,47 @@ async function startServer() {
         return false;
       }
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function isAllowedYoutubeUrl(rawUrl: string): boolean {
+    if (!isSafeExternalUrl(rawUrl)) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'youtube.com' ||
+        host === 'www.youtube.com' ||
+        host === 'm.youtube.com' ||
+        host === 'music.youtube.com' ||
+        host === 'youtu.be' ||
+        host === 'www.youtu.be'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function isAllowedVideoStreamUrl(rawUrl: string): boolean {
+    if (!isSafeExternalUrl(rawUrl)) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host.endsWith('.googlevideo.com') ||
+        host === 'googlevideo.com' ||
+        host.endsWith('.youtube.com') ||
+        host === 'youtube.com' ||
+        host.endsWith('.ytimg.com') ||
+        host.endsWith('.ggpht.com') ||
+        /\.(mp4|webm|m4v|mov|ogg)(\?|$)/i.test(parsed.pathname)
+      ) {
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -677,8 +723,10 @@ async function startServer() {
     let targetStreamUrl = '';
     let mimeType = 'video/mp4';
 
-    if (directUrl && isSafeExternalUrl(directUrl)) {
+    if (directUrl && isAllowedVideoStreamUrl(directUrl)) {
       targetStreamUrl = directUrl;
+    } else if (directUrl) {
+      return res.status(400).json({ success: false, error: 'Disallowed direct video stream URL' });
     } else {
       const videoId = extractYoutubeVideoId(rawId);
       if (!videoId) {
@@ -797,6 +845,10 @@ async function startServer() {
         channelUrl = `https://www.youtube.com/${channelUrl}`;
       } else if (!channelUrl.startsWith('http')) {
         channelUrl = `https://www.youtube.com/@${channelUrl}`;
+      }
+
+      if (!isAllowedYoutubeUrl(channelUrl)) {
+        return res.status(400).json({ success: false, error: 'Only official YouTube URLs are allowed' });
       }
 
       try {
@@ -984,6 +1036,10 @@ async function startServer() {
       channelUrl = `https://www.youtube.com/${channelUrl}`;
     } else if (!channelUrl.startsWith('http')) {
       channelUrl = `https://www.youtube.com/@${channelUrl}`;
+    }
+
+    if (!isAllowedYoutubeUrl(channelUrl)) {
+      return res.status(400).json({ success: false, error: 'Only official YouTube channel URLs are allowed' });
     }
 
     const urlImpliesShorts = /\/shorts\/?$/i.test(channelUrl);
@@ -1323,6 +1379,8 @@ async function startServer() {
       } else if (!channelUrl.startsWith('http')) {
         channelUrl = `https://www.youtube.com/@${channelUrl}`;
       }
+
+      if (!isAllowedYoutubeUrl(channelUrl)) return null;
 
       const baseUrl = channelUrl.replace(/\/(videos|featured|shorts|playlists|community|live)\/?$/, '');
       const livePageUrl = `${baseUrl}/live`;

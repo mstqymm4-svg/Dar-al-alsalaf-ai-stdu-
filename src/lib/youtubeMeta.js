@@ -3,7 +3,7 @@
  * Supports auto-fetching video title, duration, channel name, thumbnail,
  * as well as YouTube channel name, logo, and description.
  */
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl } from "./apiBase.js";
 
 export function extractYoutubeId(url) {
   if (!url) return null;
@@ -19,6 +19,8 @@ export function extractYoutubeId(url) {
   }
   return null;
 }
+
+export const extractVideoId = extractYoutubeId;
 
 export function getThumbnail(youtubeUrl, quality = "hq") {
   const id = extractYoutubeId(youtubeUrl);
@@ -219,3 +221,97 @@ export async function fetchChannelVideos(channelUrl, limit = 30, type = "all") {
   }
   return [];
 }
+
+/**
+ * Checks if a URL is a direct video file (MP4, WebM, blob, data, or uploaded file) rather than a YouTube embed URL
+ */
+export function isDirectVideoUrl(url) {
+  if (!url) return false;
+  const s = String(url).trim().toLowerCase();
+  if (s.startsWith("blob:") || s.startsWith("data:video/") || s.startsWith("/api/youtube-download")) {
+    return true;
+  }
+  if (extractYoutubeId(url)) return false;
+  return /\.(mp4|webm|ogg|mov|m4v)(\?|$)/i.test(s) || s.includes("firebasestorage.googleapis.com");
+}
+
+// Singleton YouTube IFrame API loader so multiple components never inject duplicate <script> tags
+let ytApiPromise = null;
+
+export function loadYouTubeIframeAPI() {
+  if (typeof window === "undefined") return Promise.reject(new Error("No window"));
+  if (window.YT && window.YT.Player) {
+    return Promise.resolve(window.YT);
+  }
+  if (ytApiPromise) {
+    return ytApiPromise;
+  }
+
+  ytApiPromise = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      ytApiPromise = null;
+      reject(new Error("YouTube IFrame API load timeout"));
+    }, 8000);
+
+    const prevCallback = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timeout);
+      if (typeof prevCallback === "function") {
+        try {
+          prevCallback();
+        } catch {}
+      }
+      resolve(window.YT);
+    };
+
+    const existingScript = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    if (!existingScript) {
+      const tag = document.createElement("script");
+      tag.src = "https://www.youtube.com/iframe_api";
+      tag.async = true;
+      tag.onerror = () => {
+        clearTimeout(timeout);
+        ytApiPromise = null;
+        reject(new Error("Failed to load YouTube IFrame API script"));
+      };
+      document.head.appendChild(tag);
+    }
+  });
+
+  return ytApiPromise;
+}
+
+// Shared client-side cache for resolved YouTube direct stream URLs
+const clientStreamCache = new Map();
+
+export async function resolveYoutubeDirectStreamUrl(videoId) {
+  if (!videoId) return null;
+  const cached = clientStreamCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.url;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      apiUrl(`/api/youtube-stream?id=${encodeURIComponent(videoId)}`),
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && (data.proxyUrl || data.url || data.streamUrl)) {
+      const resolvedUrl = apiUrl(data.proxyUrl || data.url || data.streamUrl);
+      clientStreamCache.set(videoId, {
+        url: resolvedUrl,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      });
+      return resolvedUrl;
+    }
+  } catch {
+    clearTimeout(timer);
+  }
+  return null;
+}
+

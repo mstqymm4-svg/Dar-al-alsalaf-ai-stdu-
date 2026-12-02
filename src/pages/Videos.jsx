@@ -3,7 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   Search, Video, Tv, Clock, Play, Heart, Share2,
-  Filter, X, ExternalLink, ArrowUpDown, Film, Flame
+  Filter, X, ExternalLink, ArrowUpDown, Film, Flame, Shuffle
 } from "lucide-react";
 import { toast } from "sonner";
 import VideoPlayer from "@/components/VideoPlayer";
@@ -25,6 +25,13 @@ import { useContentRefresh } from "@/hooks/useContentSync";
 import SmartImage from "@/components/SmartImage";
 import { catLabel } from "@/lib/i18n-terms";
 import { getThumbnail } from "@/lib/youtubeMeta";
+import {
+  buildDiscoveryFeed,
+  getSessionDiscoverySeed,
+  refreshSessionDiscoverySeed,
+  getSavedVideosScrollY,
+  saveVideosScrollY,
+} from "@/lib/videoDiscovery";
 
 // Helper to reliably detect if a video record is a Short
 const isShortVideo = (v) =>
@@ -39,7 +46,10 @@ export default function Videos() {
   const [category, setCategory] = useState("all");
   const [selectedChannelId, setSelectedChannelId] = useState("all");
   const [videoTypeFilter, setVideoTypeFilter] = useState("all"); // 'all' | 'normal' | 'short' | 'live'
-  const [sortBy, setSortBy] = useState("newest"); // 'newest' | 'oldest' | 'duration' | 'title'
+  const [sortBy, setSortBy] = useState("discovery"); // 'discovery' | 'newest' | 'oldest' | 'duration' | 'title'
+  const [discoverySeed, setDiscoverySeed] = useState(() => getSessionDiscoverySeed());
+  const [visibleRegularCount, setVisibleRegularCount] = useState(18);
+  const [visibleShortsCount, setVisibleShortsCount] = useState(20);
   const [playingVideo, setPlayingVideo] = useState(null);
   const [playingShort, setPlayingShort] = useState(null);
   const [favorites, setFavorites] = useState([]);
@@ -53,6 +63,32 @@ export default function Videos() {
     const cat = params.get("category");
     if (cat) setCategory(cat);
   }, []);
+
+  // Save and restore scroll position when navigating away and returning
+  useEffect(() => {
+    if (!loading) {
+      const savedY = getSavedVideosScrollY();
+      if (savedY > 0) {
+        requestAnimationFrame(() => {
+          window.scrollTo({ top: savedY, behavior: "instant" });
+        });
+      }
+    }
+  }, [loading]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      saveVideosScrollY(window.scrollY);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Reset pagination batch when filters change
+  useEffect(() => {
+    setVisibleRegularCount(18);
+    setVisibleShortsCount(20);
+  }, [search, category, selectedChannelId, videoTypeFilter, sortBy, discoverySeed]);
 
   const loadData = () => {
     base44.auth.me().then((u) => {
@@ -141,10 +177,26 @@ export default function Videos() {
     };
   }, [category, selectedChannelId, search, channelsById]);
 
-  // Sort helper
+  const watchedIdSet = useMemo(() => new Set(watchedIds), [watchedIds]);
+  const favSet = useMemo(() => new Set(favorites), [favorites]);
+
+  const handleRefreshDiscovery = () => {
+    const nextSeed = refreshSessionDiscoverySeed();
+    setDiscoverySeed(nextSeed);
+    setSortBy("discovery");
+    toast.success("تم تحديث ترتيب الاقتراحات العشوائية");
+  };
+
+  // Sort & Discovery helper
   const sortList = useMemo(() => {
-    return (list) =>
-      [...list].sort((a, b) => {
+    return (list) => {
+      if (sortBy === "discovery") {
+        return buildDiscoveryFeed(list, {
+          seed: discoverySeed,
+          watchedIds: watchedIdSet,
+        });
+      }
+      return [...list].sort((a, b) => {
         if (sortBy === "newest") {
           return new Date(b.created_date || 0).getTime() - new Date(a.created_date || 0).getTime();
         }
@@ -159,7 +211,8 @@ export default function Videos() {
         }
         return 0;
       });
-  }, [sortBy]);
+    };
+  }, [sortBy, discoverySeed, watchedIdSet]);
 
   // All visible Shorts (fallback for player)
   const allShorts = useMemo(() => {
@@ -191,30 +244,39 @@ export default function Videos() {
   const featuredVideo = useMemo(() => {
     const nonShortVisible = videos.filter((v) => v.visible !== false && !isShortVideo(v));
     const featuredList = nonShortVisible.filter((v) => v.is_featured);
-    return featuredList.length > 0 ? featuredList[0] : (nonShortVisible[0] || null);
-  }, [videos]);
+    if (featuredList.length > 0) return featuredList[0];
+    return filteredRegularVideos[0] || nonShortVisible[0] || null;
+  }, [videos, filteredRegularVideos]);
 
-  const toggleFavorite = (videoId) => {
+  const toggleFavorite = (videoOrId) => {
+    const videoId = typeof videoOrId === "object" ? videoOrId?.id : videoOrId;
+    if (!videoId) return;
     const email = getAccountEmail(user);
     const next = favorites.includes(videoId)
       ? favorites.filter((id) => id !== videoId)
       : [...favorites, videoId];
     setFavorites(next);
     setVideoFavIds(email, next);
-    toast.success(favorites.includes(videoId) ? (t.removeFav || "تمت الإزالة من المفضلة") : (t.addFav || "تمت الإضافة إلى المفضلة"));
+    toast.success(
+      favorites.includes(videoId)
+        ? (t.removeFav || "تمت الإزالة من المفضلة")
+        : (t.addFav || "تمت الإضافة إلى المفضلة")
+    );
   };
 
-  // Open appropriate player (Shorts vs Normal Player)
+  // Open appropriate player (Shorts vs Normal Player) with strict mutual exclusion
   const handlePlayVideo = (v) => {
     if (!v) return;
+    if (v?.id) {
+      const email = getAccountEmail(user);
+      markVideoWatched(email, v.id);
+      setWatchedIds((prev) => (prev.includes(v.id) ? prev : [...prev, v.id]));
+    }
     if (isShortVideo(v)) {
+      setPlayingVideo(null);
       setPlayingShort(v);
     } else {
-      if (v?.id) {
-        const email = getAccountEmail(user);
-        markVideoWatched(email, v.id);
-        setWatchedIds((prev) => prev.includes(v.id) ? prev : [...prev, v.id]);
-      }
+      setPlayingShort(null);
       setPlayingVideo(v);
     }
   };
@@ -613,15 +675,24 @@ export default function Videos() {
               ))}
             </div>
 
-            {/* Sort Dropdown */}
+            {/* Sort Dropdown & Randomize Discovery Button */}
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
-              <ArrowUpDown className="w-3.5 h-3.5 text-primary" />
+              <button
+                onClick={handleRefreshDiscovery}
+                title="تحديث الاقتراحات بترتيب عشوائي جديد"
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 font-bold text-xs transition-all active:scale-95"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>تحديث الاقتراحات</span>
+              </button>
+              <ArrowUpDown className="w-3.5 h-3.5 text-primary mr-1" />
               <span className="hidden sm:inline">{t.sortBy || "الترتيب"}:</span>
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
                 className="bg-muted/70 border border-border rounded-lg px-2.5 py-1 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
               >
+                <option value="discovery">اقتراحات متنوعة (ذكي)</option>
                 <option value="newest">{t.sortNewest || "الأحدث أولاً"}</option>
                 <option value="oldest">{t.sortOldest || "الأقدم أولاً"}</option>
                 <option value="duration">{t.sortDuration || "الأطول مدة"}</option>
@@ -727,9 +798,22 @@ export default function Videos() {
                 </Button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-                {filteredShorts.map((sv) => renderShortCard(sv, true))}
-              </div>
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                  {filteredShorts.slice(0, visibleShortsCount).map((sv) => renderShortCard(sv, true))}
+                </div>
+                {visibleShortsCount < filteredShorts.length && (
+                  <div className="flex justify-center pt-4">
+                    <Button
+                      variant="outline"
+                      onClick={() => setVisibleShortsCount((c) => c + 20)}
+                      className="rounded-xl text-xs font-bold px-6"
+                    >
+                      عرض المزيد من المقاطع القصيرة ({filteredShorts.length - visibleShortsCount})
+                    </Button>
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -743,9 +827,20 @@ export default function Videos() {
                 <span>
                   {selectedChannel
                     ? (t.channelVideos || "فيديوهات القناة")
+                    : sortBy === "discovery"
+                    ? "فيديوهات مقترحة لك"
                     : (t.recentVideos || "أحدث الفيديوهات")}
                 </span>
               </h2>
+              {sortBy === "discovery" && filteredRegularVideos.length > 1 && (
+                <button
+                  onClick={handleRefreshDiscovery}
+                  className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>ترتيب عشوائي جديد</span>
+                </button>
+              )}
             </div>
 
             {filteredRegularVideos.length === 0 ? (
@@ -780,20 +875,33 @@ export default function Videos() {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {filteredRegularVideos.map((v) => (
-                  <VideoCard
-                    key={v.id}
-                    video={v}
-                    channel={channelsById[v.channel_id]}
-                    isFavorite={favorites.includes(v.id)}
-                    isWatched={watchedIds.includes(v.id)}
-                    onToggleFavorite={toggleFavorite}
-                    onPlay={handlePlayVideo}
-                    onShare={handleShare}
-                  />
-                ))}
-              </div>
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {filteredRegularVideos.slice(0, visibleRegularCount).map((v) => (
+                    <VideoCard
+                      key={v.id}
+                      video={v}
+                      channel={channelsById[v.channel_id]}
+                      isFavorite={favorites.includes(v.id)}
+                      isWatched={watchedIds.includes(v.id)}
+                      onToggleFavorite={toggleFavorite}
+                      onPlay={handlePlayVideo}
+                      onShare={handleShare}
+                    />
+                  ))}
+                </div>
+                {visibleRegularCount < filteredRegularVideos.length && (
+                  <div className="flex justify-center pt-4">
+                    <Button
+                      variant="outline"
+                      onClick={() => setVisibleRegularCount((c) => c + 18)}
+                      className="rounded-xl text-xs font-bold px-6"
+                    >
+                      عرض المزيد من الفيديوهات ({filteredRegularVideos.length - visibleRegularCount})
+                    </Button>
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -803,9 +911,10 @@ export default function Videos() {
       {playingVideo && (
         <VideoPlayer
           video={playingVideo}
+          allVideos={filteredRegularVideos}
+          isFav={favorites.includes(playingVideo.id)}
+          onToggleFav={(vid) => toggleFavorite(vid?.id || playingVideo.id)}
           onClose={() => setPlayingVideo(null)}
-          playlist={filteredRegularVideos}
-          onSelectVideo={handlePlayVideo}
         />
       )}
 
@@ -814,10 +923,13 @@ export default function Videos() {
         <ShortsPlayerModal
           initialVideo={playingShort}
           shortsList={filteredShorts.length > 0 ? filteredShorts : (allShorts.length > 0 ? allShorts : [playingShort])}
-          channelsById={channelsById}
-          isOpen={Boolean(playingShort)}
+          channels={channels}
+          favSet={favSet}
+          onToggleFav={(vid) => toggleFavorite(vid?.id || playingShort.id)}
+          onSelectChannel={(chId) => {
+            if (chId) setSelectedChannelId(chId);
+          }}
           onClose={() => setPlayingShort(null)}
-          user={user}
         />
       )}
     </div>
