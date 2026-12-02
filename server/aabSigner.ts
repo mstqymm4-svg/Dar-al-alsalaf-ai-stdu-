@@ -382,12 +382,37 @@ if os.path.isfile(splash_cand):
 
 entries = [] # (arcname, data_bytes, compress_type)
 
+def encode_varint_py(v):
+    out = bytearray()
+    while v >= 0x80:
+        out.append((v & 0x7f) | 0x80)
+        v >>= 7
+    out.append(v)
+    return bytes(out)
+
+def build_assets_pb(file_entries):
+    dirs = set()
+    for arcname, _, _ in file_entries:
+        if arcname.startswith("base/assets/") and not arcname.endswith("/"):
+            rel_base = arcname[len("base/"):]
+            parent = os.path.dirname(rel_base).replace("\\\\", "/")
+            if parent:
+                dirs.add(parent)
+    out = bytearray()
+    for d in sorted(dirs):
+        d_bytes = d.encode("utf-8")
+        inner = b"\\x0a" + encode_varint_py(len(d_bytes)) + d_bytes + b"\\x12\\x00"
+        out += b"\\x0a" + encode_varint_py(len(inner)) + inner
+    return bytes(out)
+
 with zipfile.ZipFile(src_aab, "r") as zin:
     for info in zin.infolist():
         name = info.filename
-        if name.startswith("META-INF/"):
+        if name.endswith("/") or name.startswith("META-INF/") or name == "base/assets.pb":
             continue
         if dist_dir and os.path.isdir(dist_dir) and name.startswith("base/assets/public/"):
+            continue
+        if name.startswith("base/assets/public/assets/aistudio/"):
             continue
         if name == "base/manifest/AndroidManifest.xml":
             entries.append((name, new_manifest_xml, info.compress_type))
@@ -413,6 +438,12 @@ if dist_dir and os.path.isdir(dist_dir):
                 data = f.read()
             ctype = zipfile.ZIP_STORED if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".mp3", ".mp4", ".woff2", ".pdf") else zipfile.ZIP_DEFLATED
             entries.append((arcname, data, ctype))
+
+# Dynamically build base/assets.pb from actual non-empty asset directories in the bundle
+assets_pb_bytes = build_assets_pb(entries)
+if assets_pb_bytes:
+    entries.insert(0, ("base/assets.pb", assets_pb_bytes, zipfile.ZIP_DEFLATED))
+
 
 main_header = (
     b"Manifest-Version: 1.0\\r\\n"

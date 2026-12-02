@@ -1622,6 +1622,10 @@ async function startServer() {
       const targetPaths = [
         path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
         path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
+        path.join(__dirname, 'public', 'dar-al-tawhid.aab'),
+        path.join(__dirname, 'public', 'dar-al-uloom.aab'),
+        path.join(__dirname, 'dist', 'dar-al-tawhid.aab'),
+        path.join(__dirname, 'dist', 'dar-al-uloom.aab'),
         path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
         path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
         path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
@@ -1794,6 +1798,10 @@ async function startServer() {
         const targetPaths = [
           path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
           path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
+          path.join(__dirname, 'public', 'dar-al-tawhid.aab'),
+          path.join(__dirname, 'public', 'dar-al-uloom.aab'),
+          path.join(__dirname, 'dist', 'dar-al-tawhid.aab'),
+          path.join(__dirname, 'dist', 'dar-al-uloom.aab'),
           path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
           path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
           path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
