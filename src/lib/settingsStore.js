@@ -334,7 +334,12 @@ async function dbGetAllWithMeta() {
     const timestamps = {};
     // rows are sorted newest-first (-updated_date): only take the first (newest) entry per setting_key
     rows.forEach((r) => {
-      if (r.setting_key && !(r.setting_key in map)) {
+      if (
+        r.setting_key &&
+        !String(r.setting_key).startsWith("__live_") &&
+        !String(r.setting_key).startsWith("set___live_") &&
+        !(r.setting_key in map)
+      ) {
         let val =
           r.setting_key === "app_name"
             ? normalizeLegacyAppName(r.setting_value ?? "")
@@ -873,7 +878,7 @@ export async function loadSettings(userEmail) {
       }
     });
 
-    // Always preserve locally saved developer edits unless the DB record has a strictly newer timestamp
+    // Only preserve locally saved developer edits if their recorded local timestamp is strictly newer than the DB record
     const localTsMap = readKeyTimestamps();
     const dbTsMap = dbRes?.timestamps || {};
     const allLocalSavedKeys = new Set([...Array.from(savedKeys), ...Array.from(latestSavedKeys)]);
@@ -881,8 +886,10 @@ export async function loadSettings(userEmail) {
       if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
         const localTs = localTsMap[k] || "";
         const dbTs = dbTsMap[k] || "";
-        if (!dbTs || !localTs || localTs >= dbTs) {
+        if (!dbTs || (localTs && localTs > dbTs)) {
           merged[k] = String(latestLocal[k]);
+        } else if (dbTs) {
+          recordKeyTimestamp(k, dbTs);
         }
       }
     });
@@ -934,8 +941,10 @@ async function refreshSettingsFromRemote() {
       if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
         const localTs = localTsMap[k] || "";
         const dbTs = dbTsMap[k] || "";
-        if (!dbTs || !localTs || localTs >= dbTs || _inFlightSaves.has(k)) {
+        if (!dbTs || (localTs && localTs > dbTs) || _inFlightSaves.has(k)) {
           merged[k] = String(latestLocal[k]);
+        } else if (dbTs) {
+          recordKeyTimestamp(k, dbTs);
         }
       }
     });

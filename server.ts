@@ -154,6 +154,92 @@ async function startServer() {
     fs.renameSync(tmpPath, targetPath);
   };
 
+  // Sync runtime catalog store to data-export/*.json before building dist / AAB
+  const syncLiveCatalogToDataExportFiles = (store: LiveCatalogStore = liveCatalogCache) => {
+    const map: Record<string, string> = {
+      app_settings: path.join(__dirname, 'data-export', 'AppSettings.json'),
+      books: path.join(__dirname, 'data-export', 'Books.json'),
+      videos: path.join(__dirname, 'data-export', 'Videos.json'),
+      video_channels: path.join(__dirname, 'data-export', 'VideoChannels.json'),
+      social_channels: path.join(__dirname, 'data-export', 'SocialChannels.json'),
+    };
+    for (const [col, filePath] of Object.entries(map)) {
+      const items = store.collections?.[col];
+      if (Array.isArray(items) && items.length > 0) {
+        try {
+          const cleanItems =
+            col === 'app_settings'
+              ? items.filter((x) => x && !String(x.setting_key || '').startsWith('__live_'))
+              : items;
+          atomicWriteJsonFile(filePath, JSON.stringify(cleanItems, null, 2));
+        } catch (err) {
+          console.warn(`[catalog-store] Failed syncing ${col} to ${filePath}:`, err);
+        }
+      }
+    }
+  };
+
+  // Asynchronously push compact catalog bundle (1 single Firestore document: app_settings/set___live_catalog_bundle__)
+  // so Android/Google Play app devices receive all Developer Panel edits in 1 Firestore read unit!
+  let serverFirestoreDb: any = null;
+  let bundlePushTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleServerFirestoreBundlePush = (store: LiveCatalogStore = liveCatalogCache) => {
+    if (bundlePushTimer) clearTimeout(bundlePushTimer);
+    bundlePushTimer = setTimeout(async () => {
+      bundlePushTimer = null;
+      try {
+        if (!serverFirestoreDb) {
+          const { initializeApp, getApps, getApp } = await import('firebase/app');
+          const { getFirestore, initializeFirestore } = await import('firebase/firestore');
+          const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf-8');
+          const cfg = JSON.parse(cfgRaw);
+          const fbApp = getApps().length ? getApp() : initializeApp(cfg);
+          try {
+            serverFirestoreDb = initializeFirestore(
+              fbApp,
+              { experimentalAutoDetectLongPolling: true },
+              cfg.firestoreDatabaseId
+            );
+          } catch {
+            serverFirestoreDb = getFirestore(fbApp, cfg.firestoreDatabaseId);
+          }
+        }
+        const { doc, setDoc } = await import('firebase/firestore');
+        const compactPayload = {
+          collections: {
+            app_settings: (store.collections.app_settings || []).filter(
+              (x: any) => x && !String(x.setting_key || '').startsWith('__live_')
+            ),
+            books: (store.collections.books || []).map((b: any) => {
+              const { toc: _omitToc, ...rest } = b || {};
+              return rest;
+            }),
+            videos: store.collections.videos || [],
+            video_channels: store.collections.video_channels || [],
+            social_channels: store.collections.social_channels || [],
+          },
+          deletedIds: store.deletedIds || [],
+          updatedAt: store.updatedAt || new Date().toISOString(),
+        };
+        const serializedBundle = JSON.stringify(compactPayload);
+        if (serializedBundle.length <= 490000) {
+          const now = new Date().toISOString();
+          await setDoc(doc(serverFirestoreDb, 'app_settings', 'set___live_catalog_bundle__'), {
+            id: 'set___live_catalog_bundle__',
+            setting_key: '__live_catalog_bundle__',
+            setting_value: serializedBundle,
+            setting_type: 'json_bundle',
+            changed_by: 'daraltawhid25@gmail.com',
+            created_date: '2026-01-01T00:00:00.000Z',
+            updated_date: now,
+          });
+        }
+      } catch (err: any) {
+        console.warn('[catalog-store] Server Firestore bundle push skipped:', err?.message || err);
+      }
+    }, 350);
+  };
+
   const writeLiveCatalogStore = (store: LiveCatalogStore): { ok: boolean; path?: string; error?: string } => {
     store.updatedAt = new Date().toISOString();
     const serialized = JSON.stringify(store, null, 2);
@@ -163,12 +249,14 @@ async function startServer() {
         atomicWriteJsonFile(legacyCatalogStorePath, serialized);
       } catch {}
       liveCatalogCache = store;
+      scheduleServerFirestoreBundlePush(store);
       return { ok: true, path: primaryCatalogStorePath };
     } catch (primaryErr: any) {
       console.warn('[catalog-store] Primary write failed, trying fallback:', primaryErr?.message);
       try {
         atomicWriteJsonFile(fallbackCatalogStorePath, serialized);
         liveCatalogCache = store;
+        scheduleServerFirestoreBundlePush(store);
         return { ok: true, path: fallbackCatalogStorePath };
       } catch (fallbackErr: any) {
         console.error('[catalog-store] Both primary and fallback writes failed:', fallbackErr?.message);
@@ -177,15 +265,37 @@ async function startServer() {
     }
   };
 
+  app.get('/api/catalog-store-bundle', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.json({
+      ok: true,
+      collections: {
+        app_settings: (liveCatalogCache.collections.app_settings || []).filter(
+          (x: any) => x && !String(x.setting_key || '').startsWith('__live_')
+        ),
+        books: liveCatalogCache.collections.books || [],
+        videos: liveCatalogCache.collections.videos || [],
+        video_channels: liveCatalogCache.collections.video_channels || [],
+        social_channels: liveCatalogCache.collections.social_channels || [],
+      },
+      deletedIds: liveCatalogCache.deletedIds || [],
+      updatedAt: liveCatalogCache.updatedAt,
+    });
+  });
+
   app.get('/api/catalog-store/:collection', (req, res) => {
     const col = String(req.params.collection || '').trim();
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
     }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const items = Array.isArray(liveCatalogCache.collections[col])
+    const rawItems = Array.isArray(liveCatalogCache.collections[col])
       ? liveCatalogCache.collections[col]
       : [];
+    const items =
+      col === 'app_settings'
+        ? rawItems.filter((x: any) => x && !String(x.setting_key || '').startsWith('__live_'))
+        : rawItems;
     return res.json({
       ok: true,
       collection: col,
@@ -1593,6 +1703,7 @@ async function startServer() {
   // POST /api/update-aab-version: Bump or set versionCode & versionName inside dar-al-tawhid.aab and re-sign with permanent Google Play upload key
   app.post('/api/update-aab-version', async (req, res) => {
     try {
+      syncLiveCatalogToDataExportFiles();
       const found = resolveAabFile();
       if (!found) {
         return res.status(404).json({ ok: false, error: 'ملف AAB غير موجود على الخادم' });

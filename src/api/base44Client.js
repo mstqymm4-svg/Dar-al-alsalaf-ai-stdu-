@@ -271,22 +271,196 @@ function readLocalSettingValue(key) {
   }
 }
 
+const LIVE_CATALOG_BUNDLE_DOC_ID = "set___live_catalog_bundle__";
+const LIVE_CATALOG_BUNDLE_SETTING_KEY = "__live_catalog_bundle__";
+const LIVE_CATALOG_BUNDLE_LS_KEY = "dau_live_catalog_bundle_cache_v1";
+
+function isInternalBundleSetting(item) {
+  if (!item || typeof item !== "object") return false;
+  const k = String(item.setting_key || item.id || "");
+  return (
+    k === LIVE_CATALOG_BUNDLE_SETTING_KEY ||
+    k === LIVE_CATALOG_BUNDLE_DOC_ID ||
+    k.startsWith("__live_") ||
+    k.startsWith("set___live_")
+  );
+}
+
+let _bundleMemCache = null;
+let _bundleFetchedAt = 0;
+let _bundleInFlight = null;
+
+function readCachedCatalogBundle() {
+  if (_bundleMemCache) return _bundleMemCache;
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(LIVE_CATALOG_BUNDLE_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.collections) {
+          _bundleMemCache = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function writeCachedCatalogBundle(bundle) {
+  if (!bundle || typeof bundle !== "object") return;
+  _bundleMemCache = bundle;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(LIVE_CATALOG_BUNDLE_LS_KEY, JSON.stringify(bundle));
+    }
+  } catch {}
+}
+
+/**
+ * Fetches the entire Developer Panel catalog bundle (app_settings, books, videos, video_channels, social_channels + deletedIds)
+ * in a SINGLE Firestore document read (`app_settings/set___live_catalog_bundle__`).
+ * Shared and deduplicated across all 5 collections so a full app sync consumes at most 1 Firestore read unit!
+ */
+async function fetchFirestoreCatalogBundle({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && _bundleMemCache && now - _bundleFetchedAt < 15000) {
+    return { ok: true, bundle: _bundleMemCache };
+  }
+  if (_bundleInFlight) return _bundleInFlight;
+
+  _bundleInFlight = (async () => {
+    try {
+      if (!canAttemptFirestoreRead()) {
+        const cached = readCachedCatalogBundle();
+        return { ok: Boolean(cached), bundle: cached };
+      }
+      const ref = doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID);
+      let snap = null;
+      try {
+        snap = await Promise.race([
+          getDocFromServer(ref),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("bundle read timeout")), 4500)),
+        ]);
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markReadQuotaExhausted();
+          const cached = readCachedCatalogBundle();
+          return { ok: Boolean(cached), bundle: cached };
+        }
+        snap = await Promise.race([
+          getDoc(ref),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("bundle fallback timeout")), 3500)),
+        ]);
+      }
+      if (snap && snap.exists()) {
+        const data = snap.data();
+        const rawJson = data?.setting_value;
+        if (rawJson && typeof rawJson === "string") {
+          const parsed = JSON.parse(rawJson);
+          if (parsed && typeof parsed === "object" && parsed.collections) {
+            if (Array.isArray(parsed.deletedIds)) {
+              for (const delId of parsed.deletedIds) {
+                markDeletedId(delId);
+              }
+            }
+            _bundleFetchedAt = Date.now();
+            writeCachedCatalogBundle(parsed);
+            return { ok: true, bundle: parsed };
+          }
+        }
+      }
+      const cached = readCachedCatalogBundle();
+      return { ok: Boolean(cached), bundle: cached };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markReadQuotaExhausted();
+      }
+      const cached = readCachedCatalogBundle();
+      return { ok: Boolean(cached), bundle: cached };
+    } finally {
+      _bundleInFlight = null;
+    }
+  })();
+
+  return _bundleInFlight;
+}
+
+let _bundleWriteTimer = null;
+const _liveCollectionSnapshots = new Map();
+
+function updateLocalBundleSnapshot(collectionName, items) {
+  if (!Array.isArray(items)) return;
+  _liveCollectionSnapshots.set(collectionName, items);
+}
+
+function scheduleClientFirestoreBundlePush() {
+  if (_bundleWriteTimer) clearTimeout(_bundleWriteTimer);
+  _bundleWriteTimer = setTimeout(async () => {
+    _bundleWriteTimer = null;
+    if (!canAttemptFirestoreWrite()) return;
+    try {
+      const prevBundle = readCachedCatalogBundle() || { collections: {}, deletedIds: [] };
+      const getCol = (col) => {
+        if (_liveCollectionSnapshots.has(col)) return _liveCollectionSnapshots.get(col) || [];
+        if (Array.isArray(prevBundle.collections?.[col])) return prevBundle.collections[col];
+        return [];
+      };
+      const nextBundle = {
+        collections: {
+          app_settings: getCol("app_settings").filter((x) => !isInternalBundleSetting(x)),
+          books: getCol("books").map((b) => {
+            const { toc: _omitToc, ...rest } = b || {};
+            return rest;
+          }),
+          videos: getCol("videos"),
+          video_channels: getCol("video_channels"),
+          social_channels: getCol("social_channels"),
+        },
+        deletedIds: Array.from(getDeletedIds()),
+        updatedAt: new Date().toISOString(),
+      };
+      writeCachedCatalogBundle(nextBundle);
+      const serialized = JSON.stringify(nextBundle);
+      if (serialized.length <= 490000) {
+        const now = new Date().toISOString();
+        await setDoc(doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID), {
+          id: LIVE_CATALOG_BUNDLE_DOC_ID,
+          setting_key: LIVE_CATALOG_BUNDLE_SETTING_KEY,
+          setting_value: serialized,
+          setting_type: "json_bundle",
+          changed_by: auth.currentUser?.email || OWNER_EMAIL,
+          created_date: "2026-01-01T00:00:00.000Z",
+          updated_date: now,
+        });
+      }
+    } catch (err) {
+      if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
+    }
+  }, 450);
+}
+
 async function fetchServerCatalogStore(collectionName) {
   const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
   for (const url of urls) {
     try {
       const res = await Promise.race([
         fetch(url, { cache: "no-store" }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 4500)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 5500)),
       ]);
       if (!res || !res.ok) continue;
       const ct = (res.headers.get("content-type") || "").toLowerCase();
       if (!ct.includes("application/json")) continue;
       const data = await res.json();
       if (data && data.ok !== false) {
+        const rawItems = Array.isArray(data.items) ? data.items : [];
+        const items =
+          collectionName === "app_settings"
+            ? rawItems.filter((x) => !isInternalBundleSetting(x))
+            : rawItems;
         return {
           ok: true,
-          items: Array.isArray(data.items) ? data.items : [],
+          items,
           deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
         };
       }
@@ -693,7 +867,7 @@ function createPublicCatalogEntity({
     if (collectionName !== "app_settings" || !Array.isArray(items)) return items;
     const byKey = new Map();
     for (const item of items) {
-      if (!item) continue;
+      if (!item || isInternalBundleSetting(item)) continue;
       const k = String(item.setting_key || item.id || "");
       if (!k) continue;
       const normalized = sanitizeFn({ ...item, id: k, setting_key: k }, item);
@@ -708,7 +882,13 @@ function createPublicCatalogEntity({
   function filterDeleted(items) {
     const deleted = getDeletedIds();
     const cleaned = (items || [])
-      .filter((item) => item && !deleted.has(String(item.id)) && !deleted.has(sanitizeId(item.id)))
+      .filter(
+        (item) =>
+          item &&
+          !(collectionName === "app_settings" && isInternalBundleSetting(item)) &&
+          !deleted.has(String(item.id)) &&
+          !deleted.has(sanitizeId(item.id))
+      )
       .map((item) => sanitizeFn(item, item));
     return deduplicateSettingsIfNeeded(cleaned);
   }
@@ -719,6 +899,7 @@ function createPublicCatalogEntity({
       // Keep the newest record per setting_key across seedList and local/server items
       const map = new Map();
       for (const s of seedList) {
+        if (!s || isInternalBundleSetting(s)) continue;
         const k = String(s?.setting_key || s?.id || "");
         if (!k) continue;
         const cleanS = sanitizeFn({ ...s, id: sanitizeId(k, "set"), setting_key: k });
@@ -728,6 +909,7 @@ function createPublicCatalogEntity({
         }
       }
       for (const item of items || []) {
+        if (!item || isInternalBundleSetting(item)) continue;
         const k = String(item?.setting_key || item?.id || "");
         if (!k) continue;
         const prev = map.get(k);
@@ -771,14 +953,14 @@ function createPublicCatalogEntity({
     const deleted = getDeletedIds();
     const map = new Map();
     for (const item of baseItems || []) {
-      if (!item) continue;
+      if (!item || (collectionName === "app_settings" && isInternalBundleSetting(item))) continue;
       const k = collectionName === "app_settings" ? String(item.setting_key || item.id || "") : String(item.id || "");
       if (!k || deleted.has(k) || deleted.has(sanitizeId(k))) continue;
       map.set(k, sanitizeFn(item, item));
     }
     if (Array.isArray(serverItems) && serverItems.length > 0) {
       for (const srvItem of serverItems) {
-        if (!srvItem) continue;
+        if (!srvItem || (collectionName === "app_settings" && isInternalBundleSetting(srvItem))) continue;
         const k = collectionName === "app_settings" ? String(srvItem.setting_key || srvItem.id || "") : String(srvItem.id || "");
         if (!k || deleted.has(k) || deleted.has(sanitizeId(k))) continue;
         const prev = map.get(k);
@@ -817,6 +999,7 @@ function createPublicCatalogEntity({
       if (!newKeys.has(k)) rest.push(v);
     }
     memCache = deduplicateSettingsIfNeeded([...list, ...rest]);
+    updateLocalBundleSnapshot(collectionName, memCache);
     return memCache;
   }
 
@@ -829,6 +1012,7 @@ function createPublicCatalogEntity({
       if (collectionName === "app_settings" && x.setting_key && idSet.has(String(x.setting_key))) return false;
       return true;
     });
+    updateLocalBundleSnapshot(collectionName, memCache);
     return memCache;
   }
 
@@ -855,11 +1039,24 @@ function createPublicCatalogEntity({
           }
         }
 
-        const mergedWithServer = mergeServerStoreItems(cached, serverStore.items, Boolean(serverStore.ok));
-        const base = mergeSeedWithItems(mergedWithServer, Boolean(serverStore.ok));
+        const cachedBundle = readCachedCatalogBundle();
+        if (Array.isArray(cachedBundle?.deletedIds)) {
+          for (const delId of cachedBundle.deletedIds) {
+            markDeletedId(delId);
+          }
+        }
+        const bundleItems = Array.isArray(cachedBundle?.collections?.[collectionName])
+          ? cachedBundle.collections[collectionName]
+          : [];
+
+        const hasAuthoritativeRemote = Boolean(serverStore.ok) || bundleItems.length > 0;
+        let mergedRemote = mergeServerStoreItems(cached, bundleItems, bundleItems.length > 0);
+        mergedRemote = mergeServerStoreItems(mergedRemote, serverStore.items, Boolean(serverStore.ok));
+        const base = mergeSeedWithItems(mergedRemote, hasAuthoritativeRemote);
         const withPending = applyPendingOpsToCatalogList(collectionName, base, sanitizeFn);
         const cleaned = filterDeleted(withPending);
         memCache = cleaned;
+        updateLocalBundleSnapshot(collectionName, cleaned);
         return cleaned;
       } finally {
         localLoadPromise = null;
@@ -1030,6 +1227,7 @@ function createPublicCatalogEntity({
         }
       }
     }
+    scheduleClientFirestoreBundlePush();
   }
 
   function hasListChanged(prevList, nextList) {
@@ -1050,6 +1248,15 @@ function createPublicCatalogEntity({
     if (collectionName !== "app_settings") return remoteDocs;
     const dirtyMap = readLocalDirtySettingsMap();
     const savedKeys = readLocalSavedSettingsSet();
+    const localKeyTsMap = (() => {
+      try {
+        const raw = localStorage.getItem("devs__key_ts");
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    })();
     const pendingKeys = new Set(
       readPendingCatalogOps()
         .filter((op) => op.collectionName === "app_settings")
@@ -1058,16 +1265,18 @@ function createPublicCatalogEntity({
 
     const map = new Map();
     for (const item of localDocs || []) {
+      if (!item || isInternalBundleSetting(item)) continue;
       const k = String(item?.setting_key || item?.id || "");
       if (!k) continue;
       map.set(k, sanitizeFn({ ...item, id: sanitizeId(k, "set"), setting_key: k }, item));
     }
     for (const item of remoteDocs || []) {
+      if (!item || isInternalBundleSetting(item)) continue;
       const k = String(item?.setting_key || item?.id || "");
       if (!k) continue;
       const normalized = sanitizeFn({ ...item, id: sanitizeId(k, "set"), setting_key: k }, item);
-      // Never let a remote snapshot clobber an unsynced or locally saved developer edit
-      if (k in dirtyMap || pendingKeys.has(k) || savedKeys.has(k)) {
+      // Never let a remote snapshot clobber an unsynced dirty or pending developer edit
+      if (k in dirtyMap || pendingKeys.has(k)) {
         const prev = map.get(k);
         const localVal = k in dirtyMap ? dirtyMap[k] : (readLocalSettingValue(k) ?? prev?.setting_value);
         if (localVal !== null && localVal !== undefined) {
@@ -1085,6 +1294,31 @@ function createPublicCatalogEntity({
             )
           );
           continue;
+        }
+      }
+      // For previously saved keys on this device, only keep the local value if its recorded timestamp is strictly newer than the remote record
+      if (savedKeys.has(k)) {
+        const prev = map.get(k);
+        const localTs = String(localKeyTsMap[k] || prev?.updated_date || "");
+        const remoteTs = String(normalized.updated_date || "");
+        if (localTs && (!remoteTs || localTs > remoteTs)) {
+          const localVal = readLocalSettingValue(k) ?? prev?.setting_value;
+          if (localVal !== null && localVal !== undefined) {
+            map.set(
+              k,
+              sanitizeFn(
+                {
+                  ...(prev || normalized),
+                  id: sanitizeId(k, "set"),
+                  setting_key: k,
+                  setting_value: String(localVal),
+                  updated_date: localTs,
+                },
+                prev || normalized
+              )
+            );
+            continue;
+          }
         }
       }
       const prev = map.get(k);
@@ -1120,6 +1354,7 @@ function createPublicCatalogEntity({
       const docId = String(d.id || data?.id);
       if (
         !data ||
+        isInternalBundleSetting({ ...data, id: docId }) ||
         deleted.has(docId) ||
         deleted.has(String(data?.id || "")) ||
         deleted.has(sanitizeId(docId))
@@ -1150,44 +1385,38 @@ function createPublicCatalogEntity({
     inFlightFetch = (async () => {
       try {
         await flushPendingForThisCollection();
-        const [localBefore, serverStore] = await Promise.all([
+        const [localBefore, serverStore, bundleRes] = await Promise.all([
           loadLocalList().catch(() => []),
           fetchServerCatalogStore(collectionName),
+          fetchFirestoreCatalogBundle(),
         ]);
         if (Array.isArray(serverStore.deletedIds)) {
           for (const delId of serverStore.deletedIds) {
             markDeletedId(delId);
           }
         }
-        const deleted = getDeletedIds();
-
-        let docs = localBefore;
-        // Only fall back to Firestore getDocs when the live server catalog store is unreachable!
-        // This guarantees zero daily Firestore read quota consumption and prevents stale Firestore
-        // documents from resurrecting deleted or modified items.
-        if (!serverStore.ok && canAttemptFirestoreRead()) {
-          try {
-            const snap = await Promise.race([
-              getDocs(collection(db, collectionName)),
-              new Promise((_, reject) => setTimeout(() => reject(new Error("Firestore list timeout")), 4000)),
-            ]);
-            const remoteDocs = extractDocsFromSnapshot(snap, deleted);
-            if (Array.isArray(remoteDocs) && remoteDocs.length > 0) {
-              docs = remoteDocs;
-            }
-          } catch (err) {
-            if (isQuotaExceededError(err)) {
-              markReadQuotaExhausted();
-            }
-            docs = localBefore;
+        if (Array.isArray(bundleRes?.bundle?.deletedIds)) {
+          for (const delId of bundleRes.bundle.deletedIds) {
+            markDeletedId(delId);
           }
         }
 
+        const bundleItems = Array.isArray(bundleRes?.bundle?.collections?.[collectionName])
+          ? bundleRes.bundle.collections[collectionName]
+          : [];
+        const hasAuthoritativeRemote =
+          Boolean(serverStore.ok) || Boolean(bundleRes?.ok && bundleItems.length > 0);
+
+        let docs = localBefore;
+        // Merge items from both the Firestore 1-doc catalog bundle AND the server catalog store (newest updated_date wins!)
+        if (bundleItems.length > 0) {
+          docs = mergeServerStoreItems(docs, bundleItems, Boolean(bundleRes?.ok));
+        }
         docs = mergeServerStoreItems(docs, serverStore.items, Boolean(serverStore.ok));
         docs = deduplicateSettingsIfNeeded(docs);
 
-        // Merge with seed defaults (only when serverStore is not authoritative) and local pending/newer items
-        docs = mergeSeedWithItems(docs, Boolean(serverStore.ok));
+        // Merge with seed defaults (only when neither serverStore nor Firestore bundle is authoritative) and local pending/newer items
+        docs = mergeSeedWithItems(docs, hasAuthoritativeRemote);
         docs = applyPendingOpsToCatalogList(collectionName, docs, sanitizeFn);
         if (collectionName === "app_settings") {
           docs = mergeSettingsWithLocal(docs, localBefore);
@@ -1202,6 +1431,7 @@ function createPublicCatalogEntity({
         const prev = memCache;
         const changed = hasListChanged(prev, docs);
         memCache = docs;
+        updateLocalBundleSnapshot(collectionName, docs);
 
         if (changed) {
           if (typeof replaceCachedAll === "function" && docs.length > 0) {
@@ -1262,6 +1492,7 @@ function createPublicCatalogEntity({
           const item = sanitizeFn({ ...serverDoc.data, id: serverDoc.docId }, serverDoc.data);
           if (memCache) {
             memCache = deduplicateSettingsIfNeeded([item, ...memCache.filter((x) => x.id !== item.id && (collectionName !== "app_settings" || x.setting_key !== item.setting_key))]);
+            updateLocalBundleSnapshot(collectionName, memCache);
           }
           cacheAll([item]).catch(() => {});
           return item;
@@ -1292,6 +1523,7 @@ function createPublicCatalogEntity({
       // Queue as pending first in localStorage so any concurrent snapshot or list() preserves this item
       enqueueCatalogOp({ collectionName, op: "create", docId: item.id, cleanId: item.id, payload: item });
       upsertMemCacheItems([item]);
+      scheduleClientFirestoreBundlePush();
 
       let firestoreSaved = false;
       let firestoreErr = null;
@@ -1387,6 +1619,7 @@ function createPublicCatalogEntity({
       }
       enqueueCatalogOp({ collectionName, op: "update", docId: updated.id, cleanId: updated.id, payload: updated });
       upsertMemCacheItems([updated]);
+      scheduleClientFirestoreBundlePush();
 
       let firestoreSaved = false;
       let firestoreErr = null;
@@ -1477,6 +1710,7 @@ function createPublicCatalogEntity({
         localStorage.setItem(`dau_${collectionName}_initialized`, "true");
       }
       upsertMemCacheItems(sanitizedItems);
+      scheduleClientFirestoreBundlePush();
 
       let firestoreSavedCount = 0;
       const fsPromise = canAttemptFirestoreWrite()
@@ -1526,6 +1760,7 @@ function createPublicCatalogEntity({
       }
       removeMemCacheIds([rawId, cleanId]);
       enqueueCatalogOp({ collectionName, op: "delete", docId: rawId, cleanId });
+      scheduleClientFirestoreBundlePush();
 
       let firestoreDeleted = false;
       let firestoreErr = null;

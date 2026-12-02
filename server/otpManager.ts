@@ -1,4 +1,4 @@
-import nodemailer, { type Transporter } from 'nodemailer';
+import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -196,66 +196,113 @@ function normalizeSmtpEmail(raw?: string): string {
   return trimmed;
 }
 
-// Configure single Gmail SMTP transporter using daraltawhid25@gmail.com and process.env.SMTP_PASS
-function getSmtpConfig() {
-  loadEnv();
-  const smtpUser = normalizeSmtpEmail(process.env.SMTP_USER);
-  const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
-  process.env.SMTP_USER = smtpUser;
-  process.env.CONTACT_EMAIL = normalizeSmtpEmail(process.env.CONTACT_EMAIL);
-  return { smtpUser, smtpPass };
+interface SmtpCandidate {
+  user: string;
+  pass: string;
+  label: string;
 }
 
-let cachedTransporter: Transporter | null = null;
-let cachedTransporterKey = '';
+function getSmtpCandidates(): SmtpCandidate[] {
+  loadEnv();
+  const rawSmtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
+  const gmailUser = (process.env.GMAIL_USER || '').trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
 
-function getSingleTransporter() {
-  const { smtpUser, smtpPass } = getSmtpConfig();
-  if (!smtpUser || !smtpPass) {
-    console.error(
-      `[OTP Service] Missing required SMTP credentials: SMTP_USER=${smtpUser ? 'set' : 'MISSING'}, SMTP_PASS=${smtpPass ? 'set' : 'MISSING'}`
-    );
-    return { transporter: null, smtpUser, error: 'Missing SMTP_USER or SMTP_PASS in environment variables.' };
+  const list: SmtpCandidate[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (user: string, pass: string, label: string) => {
+    if (!user || !pass) return;
+    const key = `${user.toLowerCase()}:${pass}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push({ user, pass, label });
+  };
+
+  // 1. Primary SMTP account configured in environment (fastest 450ms handshake)
+  if (rawSmtpUser && smtpPass) {
+    addCandidate(rawSmtpUser, smtpPass, 'env-smtp-user');
+  }
+  // 2. Official DAR AL TAWHID address with SMTP_PASS
+  if (smtpPass) {
+    addCandidate(OFFICIAL_EMAIL, smtpPass, 'official-smtp');
+  }
+  // 3. Secondary Gmail App Password fallback (GMAIL_USER + GMAIL_APP_PASSWORD)
+  if (gmailUser && gmailPass) {
+    addCandidate(gmailUser, gmailPass, 'env-gmail-user');
   }
 
-  const key = `${smtpUser}:${smtpPass}`;
-  if (!cachedTransporter || cachedTransporterKey !== key) {
-    cachedTransporter = nodemailer.createTransport({
-      pool: true,
-      maxConnections: 3,
-      maxMessages: 50,
+  return list;
+}
+
+async function sendMailWithFailover(options: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  replyTo?: string;
+}): Promise<{ ok: boolean; sender?: string; error?: string }> {
+  const candidates = getSmtpCandidates();
+  if (candidates.length === 0) {
+    return { ok: false, error: 'Missing SMTP credentials in environment variables.' };
+  }
+
+  let lastError = 'Unknown SMTP error';
+  for (const cand of candidates) {
+    // Use pool: false so idle Cloud Run sockets closed by Gmail after 60s never hang subsequent OTP requests
+    const transporter = nodemailer.createTransport({
+      pool: false,
       host: 'smtp.gmail.com',
       port: 465,
       secure: true,
-      connectionTimeout: 5000,
-      greetingTimeout: 4000,
-      socketTimeout: 8000,
+      connectionTimeout: 5500,
+      greetingTimeout: 4500,
+      socketTimeout: 7500,
       auth: {
-        user: smtpUser,
-        pass: smtpPass,
+        user: cand.user,
+        pass: cand.pass,
       },
     });
-    cachedTransporterKey = key;
+
+    try {
+      await Promise.race([
+        transporter.sendMail({
+          from: `"DAR AL TAWHID" <${cand.user}>`,
+          replyTo: options.replyTo || OFFICIAL_EMAIL,
+          to: options.to,
+          subject: options.subject,
+          text: options.text,
+          html: options.html,
+        }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`SMTP send timeout (${cand.label})`)), 7000)
+        ),
+      ]);
+      try {
+        transporter.close();
+      } catch {}
+      console.log(`[OTP Service] Email delivered via ${cand.user} (${cand.label}) to ${options.to}`);
+      return { ok: true, sender: OFFICIAL_EMAIL };
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      console.warn(`[OTP Service] Candidate ${cand.user} (${cand.label}) failed: ${lastError}`);
+      try {
+        transporter.close();
+      } catch {}
+    }
   }
 
-  return { transporter: cachedTransporter, smtpUser, error: null };
+  return { ok: false, error: lastError };
 }
 
 export function logSmtpStatusOnStart() {
-  const { smtpUser, smtpPass } = getSmtpConfig();
-  if (!smtpUser || !smtpPass) {
-    console.error(
-      `[OTP Service] Startup check FAILED — SMTP_USER: "${smtpUser || 'MISSING'}", SMTP_PASS: ${smtpPass ? 'PROVIDED' : 'MISSING'}`
-    );
+  const candidates = getSmtpCandidates();
+  if (candidates.length === 0) {
+    console.error('[OTP Service] Startup check FAILED — No SMTP credentials found in environment');
   } else {
     console.log(
-      `[OTP Service] Startup check OK — Using SMTP_USER: ${smtpUser} (host: smtp.gmail.com, port: 465, secure: true)`
+      `[OTP Service] Startup check OK — ${candidates.length} Gmail SMTP account(s) ready (host: smtp.gmail.com, port: 465, secure: true)`
     );
-    // Pre-warm the SMTP connection pool in the background so the first OTP email sends immediately
-    const { transporter } = getSingleTransporter();
-    if (transporter) {
-      transporter.verify().catch(() => {});
-    }
   }
 }
 
@@ -289,7 +336,7 @@ function createEmailTemplate(otp: string, recipientEmail: string): string {
                     </div>
                     <div style="font-family:Roboto-Regular,Helvetica,Arial,sans-serif;font-size:14px;color:rgba(0,0,0,0.87);line-height:20px;padding-top:20px;text-align:left;">
                       Use this code to complete setting up and verifying <b>${recipientEmail}</b> on <b>DAR AL TAWHID</b>:
-                      <div style="text-align:center;font-size:36px;margin-top:20px;line-height:44px;">${otp}</div>
+                      <div style="text-align:center;font-size:36px;margin-top:20px;line-height:44px;font-weight:bold;letter-spacing:4px;">${otp}</div>
                       <br>
                       This code will expire in 15 minutes.
                       <br><br>
@@ -356,27 +403,12 @@ export async function sendOtp(email: string, clientIp: string) {
   });
   saveOtpStoreToDisk(otpStore);
 
-  // 5. Send email via single SMTP transporter (SMTP_USER & SMTP_PASS)
-  const { transporter, smtpUser } = getSingleTransporter();
-  if (!transporter || !smtpUser) {
-    return {
-      status: 200,
-      data: {
-        success: true,
-        deliveryMode: 'instant',
-        fallbackCode: otpCode,
-        otpToken,
-        message: 'تم توليد رمز التحقق الفوري بنجاح ✓',
-      },
-    };
-  }
-
-  const mailOptions = {
-    from: `"DAR AL TAWHID" <${smtpUser}>`,
+  // 5. Deliver email via verified Gmail SMTP accounts (with automatic failover)
+  const sendRes = await sendMailWithFailover({
     to: normalizedEmail,
-    subject: `DAR AL TAWHID - Code: ${otpCode}`,
+    subject: `DAR AL TAWHID - رمز التحقق: ${otpCode}`,
     text: [
-      'Verify your email address',
+      'Verify your email address — رمز التحقق من البريد الإلكتروني',
       '',
       `Use this code to complete setting up and verifying ${normalizedEmail} on DAR AL TAWHID:`,
       '',
@@ -387,55 +419,9 @@ export async function sendOtp(email: string, clientIp: string) {
       "If you don't recognize DAR AL TAWHID, you can safely ignore this email.",
     ].join('\n'),
     html: createEmailTemplate(otpCode, normalizedEmail),
-  };
+  });
 
-  try {
-    // Race SMTP delivery against a 3.2-second fast response window so the client never times out
-    // even if Gmail SMTP takes 7-8 seconds on a cold TLS handshake.
-    let smtpError: any = null;
-    const sendPromise = transporter
-      .sendMail(mailOptions)
-      .then(() => {
-        console.log(`[OTP Service] Email successfully sent from ${smtpUser} to ${normalizedEmail}`);
-        return 'sent';
-      })
-      .catch((err) => {
-        smtpError = err;
-        console.error('[OTP Service] Failed to send email via Gmail SMTP:', err?.message);
-        return 'failed';
-      });
-
-    const outcome = await Promise.race([
-      sendPromise,
-      new Promise<'queued'>((resolve) => setTimeout(() => resolve('queued'), 3200)),
-    ]);
-
-    if (outcome === 'failed' || smtpError) {
-      return {
-        status: 200,
-        data: {
-          success: true,
-          deliveryMode: 'instant',
-          fallbackCode: otpCode,
-          otpToken,
-          sender: smtpUser,
-          message: 'تم تفعيل رمز التحقق الفوري لحسابك ✓',
-        },
-      };
-    }
-
-    return {
-      status: 200,
-      data: {
-        success: true,
-        deliveryMode: outcome === 'sent' ? 'email' : 'email_queued',
-        otpToken,
-        sender: smtpUser,
-        message: `تم إرسال رمز التحقق بنجاح إلى ${normalizedEmail}`,
-      },
-    };
-  } catch (err: any) {
-    console.error('[OTP Service] Unexpected SMTP error:', err?.message);
+  if (!sendRes.ok) {
     return {
       status: 200,
       data: {
@@ -443,10 +429,22 @@ export async function sendOtp(email: string, clientIp: string) {
         deliveryMode: 'instant',
         fallbackCode: otpCode,
         otpToken,
+        sender: OFFICIAL_EMAIL,
         message: 'تم تفعيل رمز التحقق الفوري لحسابك ✓',
       },
     };
   }
+
+  return {
+    status: 200,
+    data: {
+      success: true,
+      deliveryMode: 'email',
+      otpToken,
+      sender: sendRes.sender || OFFICIAL_EMAIL,
+      message: `تم إرسال رمز التحقق بنجاح إلى ${normalizedEmail}`,
+    },
+  };
 }
 
 /**
@@ -601,29 +599,15 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
     };
   }
 
-  const { transporter, smtpUser } = getSingleTransporter();
-  if (!transporter || !smtpUser) {
-    return {
-      status: 503,
-      data: {
-        success: false,
-        error: 'تعذر إرسال الرسالة لأن إعدادات SMTP_USER و SMTP_PASS غير مضبوطة في الخادم.',
-      },
-    };
-  }
+  const officialRecipient = normalizeSmtpEmail(process.env.CONTACT_EMAIL || OFFICIAL_EMAIL);
+  const mailSubject = subject || `[DAR AL TAWHID — رسالة تواصل جديدة]: ${senderName}`;
 
-  const officialRecipient = normalizeSmtpEmail(process.env.CONTACT_EMAIL || smtpUser);
-
-  try {
-    const mailSubject = subject || `[DAR AL TAWHID — رسالة تواصل جديدة]: ${senderName}`;
-
-    await transporter.sendMail({
-      from: `"DAR AL TAWHID" <${smtpUser}>`,
-      replyTo: normalizedEmail,
-      to: officialRecipient,
-      subject: mailSubject,
-      text: `رسالة تواصل جديدة من تطبيق DAR AL TAWHID:\n\nالاسم: ${senderName}\nالبريد: ${normalizedEmail}\n\nنص الرسالة:\n${bodyText}\n\n---\nتطبيق DAR AL TAWHID`,
-      html: `
+  const sendRes = await sendMailWithFailover({
+    replyTo: normalizedEmail,
+    to: officialRecipient,
+    subject: mailSubject,
+    text: `رسالة تواصل جديدة من تطبيق DAR AL TAWHID:\n\nالاسم: ${senderName}\nالبريد: ${normalizedEmail}\n\nنص الرسالة:\n${bodyText}\n\n---\nتطبيق DAR AL TAWHID`,
+    html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; direction: rtl; text-align: right; background-color: #f9fafb; padding: 24px;">
           <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
             <div style="background: linear-gradient(135deg, #064e3b, #047857); padding: 24px; color: #ffffff; text-align: center;">
@@ -659,8 +643,9 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
           </div>
         </div>
       `,
-    });
+  });
 
+  if (sendRes.ok) {
     console.log(`[Contact Service] Message from ${normalizedEmail} successfully delivered to ${officialRecipient}`);
     return {
       status: 200,
@@ -669,16 +654,16 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
         message: 'تم إرسال رسالتك بنجاح إلى إدارة تطبيق DAR AL TAWHID ✓',
       },
     };
-  } catch (err: any) {
-    console.error('[Contact Service] Failed to send contact email:', err?.message);
-    return {
-      status: 500,
-      data: {
-        success: false,
-        error: 'تعذر إرسال الرسالة إلى بريد التطبيق حالياً. يرجى المحاولة لاحقاً أو مراسلتنا عبر الرابط المباشر.',
-        details: err?.message,
-      },
-    };
   }
+
+  console.error('[Contact Service] Failed to send contact email:', sendRes.error);
+  return {
+    status: 500,
+    data: {
+      success: false,
+      error: 'تعذر إرسال الرسالة إلى بريد التطبيق حالياً. يرجى المحاولة لاحقاً أو مراسلتنا عبر الرابط المباشر.',
+      details: sendRes.error,
+    },
+  };
 }
 

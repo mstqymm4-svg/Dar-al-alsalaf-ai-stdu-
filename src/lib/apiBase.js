@@ -35,11 +35,16 @@ function detectCapacitorNative() {
   return false;
 }
 
-const envBase =
+const rawEnvBase =
   (typeof import.meta !== "undefined" &&
     import.meta.env &&
     (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_BACKEND_URL)) ||
   "";
+
+// Ignore relative placeholder values like "/" so native Android AAB builds always use DEFAULT_REMOTE_API
+const envBase = /^https?:\/\//i.test(String(rawEnvBase).trim())
+  ? String(rawEnvBase).trim().replace(/\/+$/, "")
+  : "";
 
 export const IS_NATIVE_APP = detectCapacitorNative();
 
@@ -77,7 +82,7 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
     ? Array.from(new Set([API_BASE, ...FALLBACK_REMOTE_APIS].filter(Boolean)))
     : [API_BASE];
 
-  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.min(timeoutMs, 2500) : timeoutMs;
+  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.min(timeoutMs, 8500) : timeoutMs;
 
   let lastError = null;
   for (const base of candidateBases) {
