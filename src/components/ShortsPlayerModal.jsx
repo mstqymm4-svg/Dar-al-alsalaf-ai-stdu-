@@ -376,18 +376,18 @@ export default function ShortsPlayerModal({
     }, 150);
   }, [isDraggingProgress]);
 
-  // Deterministic fallback to server MP4 stream ONLY if YT.Player fails or times out
+  // Deterministic fallback to server MP4 stream ONLY if a valid stream URL is actually available
   const activateServerStreamFallback = useCallback(
     async (gen, ytId) => {
       if (!ytId || gen !== loadGenRef.current) return;
-      // Destroy YT.Player FIRST so two players never coexist
-      teardownActiveEngines(true);
-      setIsBuffering(true);
       const resolvedUrl = await resolveYoutubeDirectStreamUrl(ytId);
       if (gen !== loadGenRef.current) return;
       if (resolvedUrl) {
+        // Destroy YT.Player ONLY after confirming a valid direct stream URL exists
+        teardownActiveEngines(true);
+        setIsBuffering(true);
         setServerFallbackStreamUrl(resolvedUrl);
-      } else {
+      } else if (!ytPlayerRef.current) {
         setIsBuffering(false);
         setPlaybackError(true);
       }
@@ -433,7 +433,8 @@ export default function ShortsPlayerModal({
         const YT = await loadYouTubeIframeAPI();
         if (cancelled || gen !== loadGenRef.current || !ytHostRef.current) return;
 
-        // Watchdog: if YT.Player hasn't started playing/cued within 5.5s, switch cleanly to server MP4 stream
+        // Watchdog: if YT.Player hasn't transitioned to PLAYING within 3s (e.g. mobile WebView blocked unmuted autoplay),
+        // reveal the player surface and retry playback (with mute fallback if needed) instead of destroying the working player!
         startupWatchdog = setTimeout(() => {
           if (cancelled || gen !== loadGenRef.current) return;
           const p = ytPlayerRef.current;
@@ -441,10 +442,14 @@ export default function ShortsPlayerModal({
           try {
             st = p && typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
           } catch {}
-          if (st !== 1 && st !== 2 && st !== 5) {
-            activateServerStreamFallback(gen, activeVidId);
+          if (st !== 1 && st !== 2) {
+            setIsSlideReady(true);
+            setIsBuffering(false);
+            try {
+              p?.playVideo?.();
+            } catch {}
           }
-        }, 5500);
+        }, 3000);
 
         const existingPlayer = ytPlayerRef.current;
         if (
@@ -464,6 +469,8 @@ export default function ShortsPlayerModal({
               existingPlayer.playVideo?.();
             }
             applyPlayerSettings(existingPlayer);
+            setIsSlideReady(true);
+            setIsBuffering(false);
             startPoll(gen);
             return;
           } catch {
@@ -496,13 +503,14 @@ export default function ShortsPlayerModal({
             fs: 0,
             hl: "ar",
             enablejsapi: 1,
-            origin: window.location.origin,
           },
           events: {
             onReady: (e) => {
               if (cancelled || gen !== loadGenRef.current) return;
               const d = e.target.getDuration?.() || 0;
               if (d > 0) setDuration(d);
+              setIsSlideReady(true);
+              setIsBuffering(false);
               applyPlayerSettings(e.target);
               try {
                 e.target.playVideo();
@@ -530,7 +538,7 @@ export default function ShortsPlayerModal({
                 setIsSlideReady(true);
               } else if (e.data === S.BUFFERING) {
                 setIsBuffering(true);
-              } else if (e.data === S.CUED) {
+              } else if (e.data === S.CUED || e.data === -1) {
                 clearTimeout(startupWatchdog);
                 setIsSlideReady(true);
                 setIsBuffering(false);

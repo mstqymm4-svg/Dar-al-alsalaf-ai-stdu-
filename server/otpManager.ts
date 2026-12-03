@@ -93,7 +93,7 @@ const MAX_IP_REQUESTS_PER_WINDOW = 80;
 const IP_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
 // Clean up expired records every 5 minutes
-setInterval(() => {
+const cleanupTimer = setInterval(() => {
   const now = Date.now();
   let changed = false;
   for (const [email, record] of otpStore.entries()) {
@@ -114,6 +114,9 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000);
+if (typeof cleanupTimer.unref === 'function') {
+  cleanupTimer.unref();
+}
 
 // Helper to hash an OTP
 function hashOtp(email: string, otp: string): string {
@@ -123,11 +126,13 @@ function hashOtp(email: string, otp: string): string {
     .digest('hex');
 }
 
+const RUNTIME_OTP_HMAC_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getOtpTokenSecret(): string {
   return (
     process.env.OTP_SECRET ||
     process.env.SMTP_PASS ||
-    'dar-al-tawhid-otp-hmac-secret-2026'
+    RUNTIME_OTP_HMAC_SECRET
   );
 }
 
@@ -186,6 +191,7 @@ export function checkIpRateLimit(ip: string): boolean {
 }
 
 const OFFICIAL_EMAIL = 'daraltawhid25@gmail.com';
+const OWNER_SENDERS = new Set(['daraltawhid25@gmail.com', 'mstqymm4@gmail.com']);
 const LEGACY_EMAILS = new Set(['daraluloom258@gmail.com']);
 
 function normalizeSmtpEmail(raw?: string): string {
@@ -295,10 +301,121 @@ async function sendMailWithFailover(options: {
   return { ok: false, error: lastError };
 }
 
+function encodeMimeForGmailApi(options: {
+  fromEmail: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): string {
+  const utf8Subject = `=?utf-8?B?${Buffer.from(options.subject, 'utf-8').toString('base64')}?=`;
+  const fromName = `=?utf-8?B?${Buffer.from('DAR AL TAWHID', 'utf-8').toString('base64')}?=`;
+  const boundary = `dau_otp_${Date.now().toString(36)}`;
+  const wrap76 = (b64: string) => b64.replace(/(.{76})/g, '$1\r\n');
+
+  const headers = [
+    `From: ${fromName} <${options.fromEmail}>`,
+    `To: ${options.to}`,
+    `Subject: ${utf8Subject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+
+  const parts = [
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrap76(Buffer.from(options.text, 'utf-8').toString('base64')),
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrap76(Buffer.from(options.html, 'utf-8').toString('base64')),
+    `--${boundary}--`,
+  ];
+
+  const rawMime = `${headers.join('\r\n')}\r\n\r\n${parts.join('\r\n')}`;
+  return Buffer.from(rawMime, 'utf-8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+async function sendMailViaGmailOAuthToken(
+  accessToken: string,
+  recipientEmail: string,
+  subject: string,
+  text: string,
+  html: string
+): Promise<{ ok: boolean; sender?: string; mismatchEmail?: string; error?: string }> {
+  const cleanToken = (accessToken || '').trim();
+  if (!cleanToken) {
+    return { ok: false, error: 'Missing Google OAuth token' };
+  }
+
+  try {
+    // Verify who owns this Google OAuth access token
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${cleanToken}` },
+    });
+    if (!userInfoRes.ok) {
+      return { ok: false, error: 'انتهت صلاحية جلسة Google، يرجى تسجيل الدخول مرة أخرى' };
+    }
+    const userInfo = (await userInfoRes.json()) as { email?: string; email_verified?: boolean };
+    const authedEmail = (userInfo?.email || '').toLowerCase().trim();
+    if (!authedEmail) {
+      return { ok: false, error: 'تعذر التحقق من البريد الإلكتروني لحساب Google' };
+    }
+
+    // Security check: prevent an attacker from using their own Gmail account to send an OTP
+    // to another user's email address (which would place the victim's OTP in the attacker's Sent folder).
+    const normRecipient = recipientEmail.toLowerCase().trim();
+    if (authedEmail !== normRecipient && !OWNER_SENDERS.has(authedEmail)) {
+      return {
+        ok: false,
+        mismatchEmail: authedEmail,
+        error: `البريد المختار في Google (${authedEmail}) لا يطابق البريد المطلوب توثيقه (${normRecipient}). يرجى اختيار نفس البريد.`,
+      };
+    }
+
+    const raw = encodeMimeForGmailApi({
+      fromEmail: authedEmail,
+      to: normRecipient,
+      subject,
+      text,
+      html,
+    });
+
+    const sendRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ raw }),
+    });
+
+    if (!sendRes.ok) {
+      const errBody = await sendRes.json().catch(() => ({}));
+      return {
+        ok: false,
+        error: (errBody as any)?.error?.message || `Gmail API error (${sendRes.status})`,
+      };
+    }
+
+    console.log(`[OTP Service] Email delivered via Gmail API (${authedEmail}) to ${normRecipient}`);
+    return { ok: true, sender: authedEmail };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Gmail API request failed' };
+  }
+}
+
 export function logSmtpStatusOnStart() {
   const candidates = getSmtpCandidates();
   if (candidates.length === 0) {
-    console.error('[OTP Service] Startup check FAILED — No SMTP credentials found in environment');
+    console.log('[OTP Service] No server SMTP_PASS in env — using verified Gmail OAuth API delivery for OTP');
   } else {
     console.log(
       `[OTP Service] Startup check OK — ${candidates.length} Gmail SMTP account(s) ready (host: smtp.gmail.com, port: 465, secure: true)`
@@ -362,9 +479,10 @@ function createEmailTemplate(otp: string, recipientEmail: string): string {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Generates and sends OTP to the specified email
+ * Generates and sends OTP to the specified email.
+ * NEVER returns the plaintext OTP code in the HTTP response.
  */
-export async function sendOtp(email: string, clientIp: string) {
+export async function sendOtp(email: string, clientIp: string, gmailAccessToken?: string) {
   const normalizedEmail = (email || '').toLowerCase().trim();
 
   // 1. Validate email format
@@ -394,7 +512,61 @@ export async function sendOtp(email: string, clientIp: string) {
   const expiresAt = now + OTP_EXPIRY_MS;
   const otpToken = createSignedOtpToken(normalizedEmail, otpCode, expiresAt);
 
-  // 4. Store hashed OTP with 15-minute expiry (in memory + on disk)
+  const subject = `DAR AL TAWHID - رمز التحقق: ${otpCode}`;
+  const textBody = [
+    'Verify your email address — رمز التحقق من البريد الإلكتروني',
+    '',
+    `Use this code to complete setting up and verifying ${normalizedEmail} on DAR AL TAWHID:`,
+    '',
+    otpCode,
+    '',
+    'This code will expire in 15 minutes.',
+    '',
+    "If you don't recognize DAR AL TAWHID, you can safely ignore this email.",
+  ].join('\n');
+  const htmlBody = createEmailTemplate(otpCode, normalizedEmail);
+
+  // 4. Deliver email via verified Gmail SMTP accounts first, or via verified Gmail OAuth token
+  let sendRes = await sendMailWithFailover({
+    to: normalizedEmail,
+    subject,
+    text: textBody,
+    html: htmlBody,
+  });
+
+  if (!sendRes.ok && gmailAccessToken) {
+    const oauthRes = await sendMailViaGmailOAuthToken(
+      gmailAccessToken,
+      normalizedEmail,
+      subject,
+      textBody,
+      htmlBody
+    );
+    if (oauthRes.mismatchEmail) {
+      return {
+        status: 403,
+        data: {
+          success: false,
+          code: 'EMAIL_MISMATCH',
+          error: oauthRes.error,
+        },
+      };
+    }
+    sendRes = oauthRes;
+  }
+
+  if (!sendRes.ok) {
+    return {
+      status: 401,
+      data: {
+        success: false,
+        requiresGmailAuth: true,
+        error: 'يرجى تأكيد حساب Google لإرسال رمز التحقق إلى بريدك الإلكتروني',
+      },
+    };
+  }
+
+  // 5. Store hashed OTP with 15-minute expiry ONLY after email is actually sent
   otpStore.set(normalizedEmail, {
     hashedOtp,
     expiresAt,
@@ -402,38 +574,6 @@ export async function sendOtp(email: string, clientIp: string) {
     attempts: 0,
   });
   saveOtpStoreToDisk(otpStore);
-
-  // 5. Deliver email via verified Gmail SMTP accounts (with automatic failover)
-  const sendRes = await sendMailWithFailover({
-    to: normalizedEmail,
-    subject: `DAR AL TAWHID - رمز التحقق: ${otpCode}`,
-    text: [
-      'Verify your email address — رمز التحقق من البريد الإلكتروني',
-      '',
-      `Use this code to complete setting up and verifying ${normalizedEmail} on DAR AL TAWHID:`,
-      '',
-      otpCode,
-      '',
-      'This code will expire in 15 minutes.',
-      '',
-      "If you don't recognize DAR AL TAWHID, you can safely ignore this email.",
-    ].join('\n'),
-    html: createEmailTemplate(otpCode, normalizedEmail),
-  });
-
-  if (!sendRes.ok) {
-    return {
-      status: 200,
-      data: {
-        success: true,
-        deliveryMode: 'instant',
-        fallbackCode: otpCode,
-        otpToken,
-        sender: OFFICIAL_EMAIL,
-        message: 'تم تفعيل رمز التحقق الفوري لحسابك ✓',
-      },
-    };
-  }
 
   return {
     status: 200,

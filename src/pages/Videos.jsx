@@ -184,7 +184,7 @@ export default function Videos() {
     const nextSeed = refreshSessionDiscoverySeed();
     setDiscoverySeed(nextSeed);
     setSortBy("discovery");
-    toast.success("تم تحديث ترتيب الاقتراحات العشوائية");
+    toast.success(t.refreshSuggestionsTip || "تم تحديث ترتيب الاقتراحات العشوائية");
   };
 
   // Sort & Discovery helper
@@ -679,11 +679,11 @@ export default function Videos() {
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
               <button
                 onClick={handleRefreshDiscovery}
-                title="تحديث الاقتراحات بترتيب عشوائي جديد"
+                title={t.refreshSuggestionsTip || "تحديث الاقتراحات"}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 font-bold text-xs transition-all active:scale-95"
               >
                 <Shuffle className="w-3.5 h-3.5" />
-                <span>تحديث الاقتراحات</span>
+                <span>{t.refreshSuggestionsTip || "تحديث الاقتراحات"}</span>
               </button>
               <ArrowUpDown className="w-3.5 h-3.5 text-primary mr-1" />
               <span className="hidden sm:inline">{t.sortBy || "الترتيب"}:</span>
@@ -692,7 +692,7 @@ export default function Videos() {
                 onChange={(e) => setSortBy(e.target.value)}
                 className="bg-muted/70 border border-border rounded-lg px-2.5 py-1 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
               >
-                <option value="discovery">اقتراحات متنوعة (ذكي)</option>
+                <option value="discovery">{t.smartRandomSort || "اقتراحات متنوعة (ذكي)"}</option>
                 <option value="newest">{t.sortNewest || "الأحدث أولاً"}</option>
                 <option value="oldest">{t.sortOldest || "الأقدم أولاً"}</option>
                 <option value="duration">{t.sortDuration || "الأطول مدة"}</option>
@@ -809,7 +809,7 @@ export default function Videos() {
                       onClick={() => setVisibleShortsCount((c) => c + 20)}
                       className="rounded-xl text-xs font-bold px-6"
                     >
-                      عرض المزيد من المقاطع القصيرة ({filteredShorts.length - visibleShortsCount})
+                      {t.loadMoreShortsBtn || "عرض المزيد من المقاطع القصيرة"} ({filteredShorts.length - visibleShortsCount})
                     </Button>
                   </div>
                 )}
@@ -828,7 +828,7 @@ export default function Videos() {
                   {selectedChannel
                     ? (t.channelVideos || "فيديوهات القناة")
                     : sortBy === "discovery"
-                    ? "فيديوهات مقترحة لك"
+                    ? (t.featuredVideos || "فيديوهات مقترحة لك")
                     : (t.recentVideos || "أحدث الفيديوهات")}
                 </span>
               </h2>
@@ -838,7 +838,7 @@ export default function Videos() {
                   className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
                 >
                   <Shuffle className="w-3.5 h-3.5" />
-                  <span>ترتيب عشوائي جديد</span>
+                  <span>{t.refreshSuggestionsTip || "ترتيب عشوائي جديد"}</span>
                 </button>
               )}
             </div>
@@ -897,7 +897,7 @@ export default function Videos() {
                       onClick={() => setVisibleRegularCount((c) => c + 18)}
                       className="rounded-xl text-xs font-bold px-6"
                     >
-                      عرض المزيد من الفيديوهات ({filteredRegularVideos.length - visibleRegularCount})
+                      {t.loadMoreVideosBtn || "عرض المزيد من الفيديوهات"} ({filteredRegularVideos.length - visibleRegularCount})
                     </Button>
                   </div>
                 )}

@@ -1,8 +1,8 @@
 {
-  "daraltawhid25@gmail.com": {
-    "hashedOtp": "5b2e8f757c23c5cb998e39b6ee78c7beb51912da2f6dd585f53b0a636ded5e1b",
-    "expiresAt": 1796206448904,
-    "lastSentAt": 1796205548904,
+  "test@example.com": {
+    "hashedOtp": "a4a4e3b9261349237bc088f46d9d17fabf4b017d67768cf3ac24fa22a86b93c0",
+    "expiresAt": 1796320296973,
+    "lastSentAt": 1796319396973,
     "attempts": 0
   }
 }

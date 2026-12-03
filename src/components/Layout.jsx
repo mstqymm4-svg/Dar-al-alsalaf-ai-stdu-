@@ -85,7 +85,7 @@ export default function Layout() {
 
   useEffect(() => {
     const em = getAccountEmail(user);
-    if (em) setAvatarUrl(getAvatarUrl(em));
+    setAvatarUrl(getAvatarUrl(em));
   }, [user]);
 
   useEffect(() => {
@@ -139,13 +139,16 @@ export default function Layout() {
                   </Link>);
               })}
             </nav>
-            <Link to="/settings" aria-label={t.navSettings} className="shrink-0 p-1.5 rounded-full hover:bg-muted transition-colors">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden bg-primary/10 border border-primary/20 flex items-center justify-center">
-                {avatarUrl ?
-                <img src={avatarUrl} alt={t.profile} className="w-full h-full object-cover" /> :
-                <User className="w-4 h-4 text-primary" />}
-              </div>
-            </Link>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <Link to="/settings" aria-label={t.navSettings} className="shrink-0 p-1.5 rounded-full hover:bg-muted transition-colors">
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden bg-primary/10 border border-primary/20 flex items-center justify-center">
+                  {avatarUrl ?
+                  <img src={avatarUrl} alt={t.profile} className="w-full h-full object-cover" /> :
+                  <User className="w-4 h-4 text-primary" />}
+                </div>
+              </Link>
+            </div>
           </div>
         </div>
       </header>

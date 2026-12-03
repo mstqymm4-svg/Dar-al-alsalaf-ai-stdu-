@@ -57,11 +57,16 @@ async function startServer() {
     );
   };
 
-  // POST /send-otp and /api/send-otp: Send OTP code via Gmail SMTP
+  // POST /send-otp and /api/send-otp: Send OTP code via Gmail SMTP or verified Gmail OAuth
   const handleSendOtp = async (req: express.Request, res: express.Response) => {
-    const { email } = req.body;
+    const { email, gmailAccessToken } = req.body || {};
+    const authHeader = String(req.headers.authorization || '');
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const token = bearerToken || (typeof gmailAccessToken === 'string' ? gmailAccessToken.trim() : '');
     const clientIp = getClientIp(req);
-    const result = await sendOtp(email, clientIp);
+    const result = await sendOtp(email, clientIp, token || undefined);
     return res.status(result.status).json(result.data);
   };
   app.post('/send-otp', handleSendOtp);
@@ -163,20 +168,65 @@ async function startServer() {
       video_channels: path.join(__dirname, 'data-export', 'VideoChannels.json'),
       social_channels: path.join(__dirname, 'data-export', 'SocialChannels.json'),
     };
+    const deletedSet = new Set(store.deletedIds || []);
     for (const [col, filePath] of Object.entries(map)) {
       const items = store.collections?.[col];
-      if (Array.isArray(items) && items.length > 0) {
+      if (Array.isArray(items)) {
         try {
           const cleanItems =
             col === 'app_settings'
               ? items.filter((x) => x && !String(x.setting_key || '').startsWith('__live_'))
-              : items;
+              : items.filter((x) => x && !deletedSet.has(String(x.id || '')));
           atomicWriteJsonFile(filePath, JSON.stringify(cleanItems, null, 2));
         } catch (err) {
           console.warn(`[catalog-store] Failed syncing ${col} to ${filePath}:`, err);
         }
       }
     }
+  };
+
+  const serializeServerBundleUnderLimit = (rawBundle: any, maxChars = 460000): string => {
+    let serialized = JSON.stringify(rawBundle);
+    if (serialized.length <= maxChars) return serialized;
+    const stripHeavyField = (val: any, limit: number) =>
+      typeof val === 'string' && val.startsWith('data:') && val.length > limit ? '' : val;
+
+    for (const dataLimit of [60000, 20000, 4000, 0]) {
+      const compacted = {
+        ...rawBundle,
+        collections: {
+          app_settings: (rawBundle.collections?.app_settings || []).map((s: any) => ({
+            ...s,
+            setting_value: stripHeavyField(s?.setting_value, dataLimit || 30000),
+            previous_value: null,
+          })),
+          books: (rawBundle.collections?.books || []).map((b: any) => {
+            const { toc: _omitToc, ...rest } = b || {};
+            return {
+              ...rest,
+              cover_image: stripHeavyField(rest.cover_image, dataLimit),
+              pdf_url: stripHeavyField(rest.pdf_url, dataLimit),
+            };
+          }),
+          videos: (rawBundle.collections?.videos || []).map((v: any) => ({
+            ...v,
+            thumbnail: stripHeavyField(v?.thumbnail, dataLimit),
+            video_url: stripHeavyField(v?.video_url, dataLimit),
+          })),
+          video_channels: (rawBundle.collections?.video_channels || []).map((c: any) => ({
+            ...c,
+            channel_logo: stripHeavyField(c?.channel_logo, dataLimit),
+          })),
+          social_channels: (rawBundle.collections?.social_channels || []).map((c: any) => ({
+            ...c,
+            icon_url: stripHeavyField(c?.icon_url, dataLimit),
+          })),
+        },
+      };
+      serialized = JSON.stringify(compacted);
+      if (serialized.length <= maxChars) return serialized;
+    }
+    return serialized;
   };
 
   // Asynchronously push compact catalog bundle (1 single Firestore document: app_settings/set___live_catalog_bundle__)
@@ -205,23 +255,26 @@ async function startServer() {
           }
         }
         const { doc, setDoc } = await import('firebase/firestore');
+        const deletedSet = new Set(store.deletedIds || []);
         const compactPayload = {
           collections: {
             app_settings: (store.collections.app_settings || []).filter(
-              (x: any) => x && !String(x.setting_key || '').startsWith('__live_')
+              (x: any) => x && !String(x.setting_key || '').startsWith('__live_') && !String(x.setting_key || '').startsWith('set___live_')
             ),
-            books: (store.collections.books || []).map((b: any) => {
-              const { toc: _omitToc, ...rest } = b || {};
-              return rest;
-            }),
-            videos: store.collections.videos || [],
-            video_channels: store.collections.video_channels || [],
-            social_channels: store.collections.social_channels || [],
+            books: (store.collections.books || [])
+              .filter((b: any) => b && !deletedSet.has(String(b.id || '')))
+              .map((b: any) => {
+                const { toc: _omitToc, ...rest } = b || {};
+                return rest;
+              }),
+            videos: (store.collections.videos || []).filter((v: any) => v && !deletedSet.has(String(v.id || ''))),
+            video_channels: (store.collections.video_channels || []).filter((c: any) => c && !deletedSet.has(String(c.id || ''))),
+            social_channels: (store.collections.social_channels || []).filter((c: any) => c && !deletedSet.has(String(c.id || ''))),
           },
           deletedIds: store.deletedIds || [],
           updatedAt: store.updatedAt || new Date().toISOString(),
         };
-        const serializedBundle = JSON.stringify(compactPayload);
+        const serializedBundle = serializeServerBundleUnderLimit(compactPayload, 460000);
         if (serializedBundle.length <= 490000) {
           const now = new Date().toISOString();
           await setDoc(doc(serverFirestoreDb, 'app_settings', 'set___live_catalog_bundle__'), {

@@ -347,16 +347,12 @@ export async function syncPendingFavorites(userEmail) {
  * Get all books — from fast memory/cache + background sync.
  */
 export async function getBooks() {
-  let list = [];
   try {
-    list = (await entities.Book.list('-created_date', 1000)) || [];
+    const list = await entities.Book.list('-created_date', 1000);
+    return Array.isArray(list) ? list : [];
   } catch (e) {
-    list = [];
+    return (await db.getCachedBooks()) || [];
   }
-  if (!Array.isArray(list) || list.length === 0) {
-    list = (await db.getCachedBooks()) || [];
-  }
-  return list;
 }
 
 /**

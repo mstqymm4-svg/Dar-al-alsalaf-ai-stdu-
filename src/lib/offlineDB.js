@@ -209,8 +209,18 @@ export async function replaceCachedBooks(books) {
   );
 }
 
+function getLocalDeletedSet() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return new Set(JSON.parse(localStorage.getItem("dau_deleted_entity_ids_v1") || "[]"));
+    }
+  } catch {}
+  return new Set();
+}
+
 export async function getCachedBooks() {
   await purgeOldSeedMediaOnce();
+  const deleted = getLocalDeletedSet();
   const items = await withIdbTimeout(
     (async () => {
       try {
@@ -225,26 +235,31 @@ export async function getCachedBooks() {
   );
   if (items && items.length > 0) {
     for (const b of items) {
-      if (b?.id && !_memBooks.has(String(b.id))) _memBooks.set(String(b.id), b);
+      if (b?.id && !deleted.has(String(b.id)) && !_memBooks.has(String(b.id))) {
+        _memBooks.set(String(b.id), b);
+      }
     }
-    return Array.from(_memBooks.values());
+    return Array.from(_memBooks.values()).filter((b) => b?.id && !deleted.has(String(b.id)));
   }
   if (_memBooks.size > 0) {
-    return Array.from(_memBooks.values());
+    return Array.from(_memBooks.values()).filter((b) => b?.id && !deleted.has(String(b.id)));
   }
   if (typeof localStorage !== "undefined" && localStorage.getItem("dau_books_initialized") === "true") {
     return [];
   }
   if (Array.isArray(initialBooks) && initialBooks.length > 0) {
+    const filteredSeeds = initialBooks.filter((b) => b?.id && !deleted.has(String(b.id)));
     if (typeof localStorage !== "undefined") localStorage.setItem("dau_books_initialized", "true");
-    await cacheBooks(initialBooks);
-    return initialBooks;
+    if (filteredSeeds.length > 0) await cacheBooks(filteredSeeds);
+    return filteredSeeds;
   }
   return [];
 }
 
 export async function getCachedBook(id) {
   await purgeOldSeedMediaOnce();
+  const deleted = getLocalDeletedSet();
+  if (deleted.has(String(id))) return null;
   if (_memBooks.has(String(id))) return _memBooks.get(String(id));
   let book = await withIdbTimeout(
     (async () => {
@@ -258,8 +273,10 @@ export async function getCachedBook(id) {
     1000,
     null
   );
-  if (!book && Array.isArray(initialBooks)) {
-    book = initialBooks.find((b) => b.id === id) || null;
+  const isInitialized =
+    typeof localStorage !== "undefined" && localStorage.getItem("dau_books_initialized") === "true";
+  if (!book && !isInitialized && Array.isArray(initialBooks)) {
+    book = initialBooks.find((b) => b.id === id && !deleted.has(String(b.id))) || null;
     if (book) {
       await cacheBooks([book]);
     }
@@ -667,6 +684,7 @@ export async function purgeOldSeedMediaOnce() {
 
 export async function getCachedVideos() {
   await purgeOldSeedMediaOnce();
+  const deleted = getLocalDeletedSet();
   const items = await withIdbTimeout(
     (async () => {
       try {
@@ -681,20 +699,23 @@ export async function getCachedVideos() {
   );
   if (items && items.length > 0) {
     for (const v of items) {
-      if (v?.id && !_memVideos.has(String(v.id))) _memVideos.set(String(v.id), v);
+      if (v?.id && !deleted.has(String(v.id)) && !_memVideos.has(String(v.id))) {
+        _memVideos.set(String(v.id), v);
+      }
     }
-    return Array.from(_memVideos.values());
+    return Array.from(_memVideos.values()).filter((v) => v?.id && !deleted.has(String(v.id)));
   }
   if (_memVideos.size > 0) {
-    return Array.from(_memVideos.values());
+    return Array.from(_memVideos.values()).filter((v) => v?.id && !deleted.has(String(v.id)));
   }
   if (typeof localStorage !== "undefined" && localStorage.getItem("dau_videos_initialized") === "true") {
     return [];
   }
   if (Array.isArray(initialVideos) && initialVideos.length > 0) {
+    const filteredSeeds = initialVideos.filter((v) => v?.id && !deleted.has(String(v.id)));
     if (typeof localStorage !== "undefined") localStorage.setItem("dau_videos_initialized", "true");
-    await cacheVideos(initialVideos);
-    return initialVideos;
+    if (filteredSeeds.length > 0) await cacheVideos(filteredSeeds);
+    return filteredSeeds;
   }
   return [];
 }

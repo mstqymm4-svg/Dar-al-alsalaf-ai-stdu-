@@ -408,18 +408,18 @@ export default function VideoPlayer({
     [saveProgress]
   );
 
-  // Switch cleanly to server MP4 stream if YouTube IFrame is blocked or fails
+  // Switch cleanly to server MP4 stream ONLY if a valid stream URL is actually available
   const activateServerStreamFallback = useCallback(
     async (gen, ytId) => {
       if (!ytId || gen !== loadGenRef.current) return;
-      // Destroy YT.Player FIRST so two players never coexist
-      teardownActiveEngines();
-      setBuffering(true);
       const streamUrl = await resolveYoutubeDirectStreamUrl(ytId);
       if (gen !== loadGenRef.current) return;
       if (streamUrl) {
+        // Destroy YT.Player ONLY after confirming a valid direct stream URL exists
+        teardownActiveEngines();
+        setBuffering(true);
         setFallbackStreamUrl(streamUrl);
-      } else {
+      } else if (!ytPlayerRef.current) {
         setBuffering(false);
         setPlaybackError(true);
       }
@@ -472,7 +472,8 @@ export default function VideoPlayer({
         hostDiv.style.height = "100%";
         ytContainerRef.current.appendChild(hostDiv);
 
-        // Watchdog: if YT.Player fails to reach playing/cued within 6.5s, fall back to direct stream
+        // Watchdog: if YT.Player hasn't transitioned to PLAYING/PAUSED/CUED after 3.5s
+        // (e.g., mobile WebView blocked unmuted autoplay), reveal the player frame and retry play
         startupWatchdog = setTimeout(() => {
           if (cancelled || gen !== loadGenRef.current) return;
           const p = ytPlayerRef.current;
@@ -480,10 +481,15 @@ export default function VideoPlayer({
           try {
             st = p && typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
           } catch {}
-          if (st !== 1 && st !== 2 && st !== 5) {
-            activateServerStreamFallback(gen, videoId);
+          if (st !== 1 && st !== 2) {
+            setReady(true);
+            setHasFirstFrame(true);
+            setBuffering(false);
+            try {
+              p?.playVideo?.();
+            } catch {}
           }
-        }, 6500);
+        }, 3500);
 
         ytPlayerRef.current = new YT.Player(hostDiv, {
           videoId,
@@ -502,15 +508,23 @@ export default function VideoPlayer({
             fs: 0,
             hl: "ar",
             enablejsapi: 1,
-            origin: window.location.origin,
           },
           events: {
             onReady: async (e) => {
               if (cancelled || gen !== loadGenRef.current) return;
               setReady(true);
-              const d = e.target.getDuration();
+              setHasFirstFrame(true);
+              setBuffering(false);
+              const d = e.target.getDuration?.() || 0;
               if (d > 0) setDuration(d);
-              e.target.setVolume(volume);
+              try {
+                if (muted) {
+                  e.target.mute?.();
+                } else {
+                  e.target.unMute?.();
+                  e.target.setVolume?.(volume);
+                }
+              } catch {}
 
               // Restore watch history position if not completed
               if (user && currentVideo?.id) {
@@ -554,11 +568,14 @@ export default function VideoPlayer({
                 saveProgress(e.target.getCurrentTime(), e.target.getDuration());
               } else if (e.data === S.BUFFERING) {
                 setBuffering(true);
-              } else if (e.data === S.CUED) {
+              } else if (e.data === S.CUED || e.data === -1) {
                 clearTimeout(startupWatchdog);
                 setReady(true);
                 setHasFirstFrame(true);
                 setBuffering(false);
+                try {
+                  e.target.playVideo?.();
+                } catch {}
               } else if (e.data === S.ENDED) {
                 setPlaying(false);
                 setBuffering(false);
@@ -1065,10 +1082,10 @@ export default function VideoPlayer({
           onMouseMove={bumpControls}
           onTouchStart={(e) => {
             bumpControls();
-            touchHandlers.onTouchStart(e);
+            touchHandlers?.onTouchStart?.(e);
           }}
-          onTouchMove={touchHandlers.onTouchMove}
-          onTouchEnd={touchHandlers.onTouchEnd}
+          onTouchMove={touchHandlers?.onTouchMove}
+          onTouchEnd={touchHandlers?.onTouchEnd}
         >
           {/* Offline Notice when not connected and not downloaded */}
           {!isOnline && !isOfflineSaved ? (

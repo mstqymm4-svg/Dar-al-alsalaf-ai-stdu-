@@ -1172,44 +1172,7 @@
         "_cached_at": 1795867430043
       }
     ],
-    "books": [
-      {
-        "id": "book_1795310327116_wbnr77",
-        "title": "‏ اخلاص سر النجاح",
-        "author": "محمد هارون",
-        "category": "أردو",
-        "description": "",
-        "cover_image": "",
-        "pdf_url": "firestore://book_files/pdf_1795310268454_y0aex",
-        "pages_count": 488,
-        "language": "العربية",
-        "is_featured": false,
-        "rating": 0,
-        "status": "published",
-        "created_date": "2026-11-22T01:18:47.116Z",
-        "updated_date": "2026-11-22T01:18:51.641Z",
-        "created_by": "daraltawhid25@gmail.com",
-        "_cached_at": 1795446979660
-      },
-      {
-        "id": "book_1795219649934_sn65ei",
-        "title": "‎⁨‏ اخلاص سر النجاح⁩",
-        "author": "محمد هارون",
-        "category": "أردو",
-        "description": "",
-        "cover_image": "",
-        "pdf_url": "firestore://book_files/pdf_1795219622218_3fy8f",
-        "pages_count": 486,
-        "language": "العربية",
-        "is_featured": true,
-        "rating": 0,
-        "status": "published",
-        "created_date": "2026-11-21T00:07:29.934Z",
-        "updated_date": "2026-11-21T00:07:29.934Z",
-        "created_by": "daraltawhid25@gmail.com",
-        "_cached_at": 1795836731858
-      }
-    ],
+    "books": [],
     "videos": [
       {
         "id": "video_1794852095007_wq8adr",
@@ -1427,8 +1390,18 @@
         "created_date": "2026-09-21T19:47:42.106000",
         "updated_date": "2026-12-02T08:27:58.849Z"
       }
-    ]
+    ],
+    "favorites": []
   },
-  "deletedIds": [],
-  "updatedAt": "2026-12-02T08:27:58.975Z"
+  "deletedIds": [
+    "book_1796234835569_vddp1x",
+    "book_1796234614168_zeivdq",
+    "book_1796033182035_7iwwae",
+    "book_1796033281595_918gxn",
+    "book_1796033042627_3fzuve",
+    "book_1796032974258_i6sqo0",
+    "book_1795310327116_wbnr77",
+    "book_1795219649934_sn65ei"
+  ],
+  "updatedAt": "2026-12-03T10:38:28.665Z"
 }

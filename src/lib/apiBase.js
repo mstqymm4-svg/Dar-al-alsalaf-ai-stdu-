@@ -82,7 +82,7 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
     ? Array.from(new Set([API_BASE, ...FALLBACK_REMOTE_APIS].filter(Boolean)))
     : [API_BASE];
 
-  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.min(timeoutMs, 8500) : timeoutMs;
+  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.min(timeoutMs, 3500) : timeoutMs;
 
   let lastError = null;
   for (const base of candidateBases) {
@@ -113,69 +113,17 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
 
 const LOCAL_OTP_STORAGE_KEY = "dau_local_otp_store_v1";
 
-function readLocalOtpStore() {
-  try {
-    const raw = localStorage.getItem(LOCAL_OTP_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
+// Purge any legacy client-side OTP store so no local codes ever exist
+try {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(LOCAL_OTP_STORAGE_KEY);
   }
+} catch {}
+
+export function issueLocalFallbackOtp() {
+  return "";
 }
 
-function writeLocalOtpStore(store) {
-  try {
-    localStorage.setItem(LOCAL_OTP_STORAGE_KEY, JSON.stringify(store));
-  } catch {}
-}
-
-/**
- * Generates and stores a 6-digit verification code locally on the device
- * when the remote SMTP server is unreachable from inside the Android AAB/APK WebView.
- */
-export function issueLocalFallbackOtp(email, customCode = "") {
-  const norm = String(email || "").trim().toLowerCase();
-  const code =
-    customCode && /^\d{6}$/.test(String(customCode).trim())
-      ? String(customCode).trim()
-      : String(Math.floor(100000 + Math.random() * 900000));
-  const store = readLocalOtpStore();
-  store[norm] = {
-    code,
-    expiresAt: Date.now() + 15 * 60 * 1000,
-    createdAt: Date.now(),
-    attempts: 0,
-  };
-  writeLocalOtpStore(store);
-  return code;
-}
-
-/**
- * Verifies a 6-digit OTP against the local device fallback store.
- */
-export function verifyLocalFallbackOtp(email, inputCode) {
-  const norm = String(email || "").trim().toLowerCase();
-  const cleanCode = String(inputCode || "").replace(/\D/g, "").trim();
-  if (!norm || cleanCode.length !== 6) return { valid: false };
-  const store = readLocalOtpStore();
-  const record = store[norm];
-  if (!record) return { valid: false };
-  if (Date.now() > record.expiresAt) {
-    delete store[norm];
-    writeLocalOtpStore(store);
-    return { valid: false, expired: true };
-  }
-  if (record.code === cleanCode) {
-    delete store[norm];
-    writeLocalOtpStore(store);
-    return { valid: true };
-  }
-  record.attempts = (Number(record.attempts) || 0) + 1;
-  if (record.attempts >= 5) {
-    delete store[norm];
-  } else {
-    store[norm] = record;
-  }
-  writeLocalOtpStore(store);
+export function verifyLocalFallbackOtp() {
   return { valid: false };
 }

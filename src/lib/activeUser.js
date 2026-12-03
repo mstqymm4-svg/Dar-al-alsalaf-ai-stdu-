@@ -9,9 +9,17 @@ const EMAIL_KEY = "dau_account_email";
 
 export function getAccountEmail(user = null) {
   try {
-    return localStorage.getItem(EMAIL_KEY) || (user?.email || "");
+    if (localStorage.getItem("dau_logged_out") === "true") {
+      return "";
+    }
+    const stored = (localStorage.getItem(EMAIL_KEY) || "").trim().toLowerCase();
+    if (stored && stored !== "guest@local") return stored;
+    if (user?.email && user.email !== "guest@local") {
+      return String(user.email).trim().toLowerCase();
+    }
+    return "";
   } catch {
-    return user?.email || "";
+    return "";
   }
 }
 
@@ -25,7 +33,13 @@ export async function getActiveUser() {
 }
 
 export function setAccountEmail(email) {
-  try { localStorage.setItem(EMAIL_KEY, email || ""); } catch {}
+  try {
+    const norm = (email || "").trim().toLowerCase();
+    localStorage.setItem(EMAIL_KEY, norm);
+    if (norm) {
+      localStorage.removeItem("dau_logged_out");
+    }
+  } catch {}
 }
 
 // ── Offline downloads registry (per account email) ──
@@ -63,17 +77,29 @@ export function setVideoFavIds(email, ids) {
   try { localStorage.setItem(VF_KEY(email), JSON.stringify(ids)); } catch {}
 }
 
-// ── Profile avatar (per account email) ──
-const AVATAR_KEY = (email) => `dau_avatar_${email}`;
+// ── Profile avatar (per account email, with local device fallback) ──
+const AVATAR_KEY = (email) => `dau_avatar_${email || "local"}`;
 
 export function getAvatarUrl(email) {
-  if (!email) return "";
-  try { return localStorage.getItem(AVATAR_KEY(email)) || ""; } catch { return ""; }
+  try {
+    if (email && email !== "guest@local") {
+      const byEmail = localStorage.getItem(AVATAR_KEY(email));
+      if (byEmail) return byEmail;
+    }
+    return localStorage.getItem("dau_avatar_local") || "";
+  } catch {
+    return "";
+  }
 }
 
 export function setAvatarUrl(email, url) {
-  if (!email || !url) return;
-  try { localStorage.setItem(AVATAR_KEY(email), url); } catch {}
+  if (!url) return;
+  try {
+    if (email && email !== "guest@local") {
+      localStorage.setItem(AVATAR_KEY(email), url);
+    }
+    localStorage.setItem("dau_avatar_local", url);
+  } catch {}
 }
 
 // ── Watched videos history (per account email) ──

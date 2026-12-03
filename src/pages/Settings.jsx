@@ -62,9 +62,8 @@ export default function Settings() {
   const [userEmail, setUserEmail] = useState("");
   const [userName, setUserName] = useState("");
 
-  // All cards are closed by default, open upon click ("مقفلة عند الضغط عليه يفتح")
   const [openCards, setOpenCards] = useState({
-    profile: false,
+    profile: true,
     lang: false,
     appearance: false,
     preferences: false,
@@ -87,7 +86,8 @@ export default function Settings() {
       const em = getAccountEmail();
       setUserEmail(em || "");
       try {
-        setVerified(!!em && localStorage.getItem(`email_verified_${em}`) === "1");
+        const flag = em ? localStorage.getItem(`email_verified_${em}`) : "";
+        setVerified(flag === "1" || flag === "true");
       } catch {}
     };
     const onLangChange = () => {
@@ -120,12 +120,17 @@ export default function Settings() {
         setLanguage(u.preferred_language || "العربية");
       }
     }
-    const em = getAccountEmail(u) || u?.email;
+    const em = getAccountEmail(u) || (u?.email !== "guest@local" ? u?.email : "");
     setUserEmail(em || "");
-    const name = localStorage.getItem("dau_full_name") || u?.full_name || "";
+    const name =
+      localStorage.getItem("dau_user_full_name") ||
+      localStorage.getItem("dau_full_name") ||
+      u?.full_name ||
+      "";
     setUserName(name);
     try {
-      setVerified(!!em && localStorage.getItem(`email_verified_${em}`) === "1");
+      const flag = em ? localStorage.getItem(`email_verified_${em}`) : "";
+      setVerified(flag === "1" || flag === "true");
     } catch (e) {}
     setLoading(false);
   };
@@ -259,7 +264,17 @@ export default function Settings() {
                 className="overflow-hidden border-t border-border/60"
               >
                 <div className="p-4 sm:p-6">
-                  <ProfileCard />
+                  <ProfileCard
+                    user={{ email: userEmail, full_name: userName }}
+                    accountEmail={userEmail}
+                    dark={darkMode}
+                    onAccountEmailChange={(nextEmail) => {
+                      setUserEmail(nextEmail || "");
+                      const flag = nextEmail ? localStorage.getItem(`email_verified_${nextEmail}`) : "";
+                      setVerified(flag === "1" || flag === "true");
+                    }}
+                    onUserNameChange={(nextName) => setUserName(nextName || "")}
+                  />
                 </div>
               </motion.div>
             )}
