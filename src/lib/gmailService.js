@@ -141,16 +141,27 @@ export const googleSignIn = async () => {
 
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw createCodedError(
-        'تعذر الحصول على صلاحية الوصول من حساب Google',
-        'TOKEN_MISSING'
-      );
+    let result;
+    try {
+      result = await signInWithPopup(auth, provider);
+    } catch (firstErr) {
+      const firstCode = firstErr?.code || '';
+      if (
+        firstCode === 'auth/popup-closed-by-user' ||
+        firstCode === 'auth/cancelled-popup-request'
+      ) {
+        throw firstErr;
+      }
+      // Fallback to basic email/profile provider if gmail.send scope was blocked
+      const basicProvider = new GoogleAuthProvider();
+      basicProvider.addScope('https://www.googleapis.com/auth/userinfo.email');
+      basicProvider.addScope('https://www.googleapis.com/auth/userinfo.profile');
+      basicProvider.setCustomParameters({ prompt: 'select_account' });
+      result = await signInWithPopup(auth, basicProvider);
     }
 
-    cachedAccessToken = credential.accessToken;
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    cachedAccessToken = credential?.accessToken || null;
     currentGoogleUser = result.user;
     notifyListeners();
     return { user: result.user, accessToken: cachedAccessToken };
@@ -198,13 +209,13 @@ export const googleSignIn = async () => {
       msg.includes('disallowed_useragent')
     ) {
       throw createCodedError(
-        'تسجيل الدخول عبر نافذة Google غير مدعوم في هذا المتصفح أو النطاق. يرجى استخدام التحقق بالبريد الإلكتروني (رمز OTP).',
+        'تسجيل الدخول عبر نافذة Google غير مدعوم في هذا المتصفح أو النطاق.',
         'WEBVIEW_GOOGLE_BLOCKED'
       );
     }
 
     throw createCodedError(
-      'تعذر إتمام تسجيل الدخول عبر Google حالياً. يمكنك استخدام التحقق بالبريد الإلكتروني (رمز OTP).',
+      'تعذر إتمام تسجيل الدخول عبر Google حالياً.',
       code || 'AUTH_ERROR'
     );
   } finally {

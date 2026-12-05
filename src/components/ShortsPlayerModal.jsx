@@ -27,6 +27,8 @@ import {
   toggleFollowedChannel,
 } from "@/lib/videoDiscovery";
 import { getActiveUser } from "@/lib/activeUser";
+import { useT } from "@/lib/i18n";
+import { catLabel } from "@/lib/i18n-terms";
 
 function fmt(s) {
   if (!s || isNaN(s) || s < 0) return "0:00";
@@ -51,6 +53,7 @@ export default function ShortsPlayerModal({
     return idx >= 0 ? idx : 0;
   }, [shortsList, initialVideo?.id]);
 
+  const t = useT();
   const [currentIndex, setCurrentIndex] = useState(startIndex);
   const [user, setUser] = useState(null);
   const qc = useQueryClient();
@@ -773,9 +776,9 @@ export default function ShortsPlayerModal({
           ytPlayerRef.current?.setPlaybackRate?.(next);
         } catch {}
       }
-      toast.success(`سرعة التشغيل: ${next}x`);
+      toast.success(`${t.playbackSpeed || "سرعة التشغيل"}: ${next}x`);
     },
-    [speed, isDirectFile]
+    [speed, isDirectFile, t]
   );
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -824,7 +827,9 @@ export default function ShortsPlayerModal({
         queryKey: ["vbm", res.videoId, user?.email || "guest"],
       });
       toast.success(
-        res.saved ? "تم حفظ المقطع في المحفوظات" : "تمت إزالة المقطع من المحفوظات"
+        res.saved
+          ? (t.savedToBookmarks || "تم حفظ المقطع في المحفوظات")
+          : (t.removedFromBookmarks || "تمت إزالة المقطع من المحفوظات")
       );
     },
   });
@@ -853,7 +858,7 @@ export default function ShortsPlayerModal({
     onSuccess: (_, vars) => {
       setNoteInput("");
       qc.invalidateQueries({ queryKey: ["vnotes", vars.targetVideo?.id] });
-      toast.success("تمت إضافة تعليقك على هذا المقطع");
+      toast.success(t.commentAdded || "تمت إضافة تعليقك على هذا المقطع");
     },
   });
 
@@ -861,7 +866,7 @@ export default function ShortsPlayerModal({
     mutationFn: async ({ noteId }) => base44.entities.VideoNote.delete(noteId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: ["vnotes", vars.videoId] });
-      toast.success("تم حذف التعليق");
+      toast.success(t.commentDeleted || "تم حذف التعليق");
     },
   });
 
@@ -877,7 +882,7 @@ export default function ShortsPlayerModal({
         targetVideo?.channel_name ||
         "";
       if (!chKey) {
-        toast.info("القناة غير محددة لهذا المقطع");
+        toast.info(t.channelNotSpecified || "القناة غير محددة لهذا المقطع");
         return;
       }
       const { followed, set } = toggleFollowedChannel(
@@ -885,14 +890,14 @@ export default function ShortsPlayerModal({
         chKey
       );
       setFollowedSet(new Set(set));
-      const displayName = ch?.name || targetVideo?.channel_name || "القناة";
+      const displayName = ch?.name || targetVideo?.channel_name || "";
       toast.success(
         followed
-          ? `تمت متابعة ${displayName}`
-          : `تم إلغاء متابعة ${displayName}`
+          ? `${t.followedChannelMsg || "تمت متابعة"} ${displayName}`.trim()
+          : `${t.unfollowedChannelMsg || "تم إلغاء متابعة"} ${displayName}`.trim()
       );
     },
-    [currentVideo, resolveChannelForVideo, user?.email]
+    [currentVideo, resolveChannelForVideo, user?.email, t]
   );
 
   // 5. Offline Download
@@ -909,9 +914,9 @@ export default function ShortsPlayerModal({
             URL.revokeObjectURL(offlineBlobUrl);
             setOfflineBlobUrl(null);
           }
-          toast.success("تم حذف المقطع من التنزيلات بدون إنترنت");
+          toast.success(t.offlineDeleted || "تم حذف المقطع من التنزيلات بدون إنترنت");
         } catch {
-          toast.error("تعذر حذف المقطع");
+          toast.error(t.offlineDeleteError || "تعذر حذف المقطع");
         }
         return;
       }
@@ -919,7 +924,7 @@ export default function ShortsPlayerModal({
       setDownloadingOffline(true);
       setDownloadProgress(5);
       const toastId = toast.loading(
-        "جاري تنزيل المقطع للمشاهدة بدون إنترنت..."
+        t.downloadingOffline || "جاري تنزيل المقطع للمشاهدة بدون إنترنت..."
       );
 
       try {
@@ -929,9 +934,9 @@ export default function ShortsPlayerModal({
         if (targetVideo.id === currentVideo?.id) {
           setIsOfflineSaved(true);
         }
-        toast.success("تم حفظ المقطع للمشاهدة بدون إنترنت!", { id: toastId });
+        toast.success(t.savedOfflineSuccess || "تم حفظ المقطع للمشاهدة بدون إنترنت!", { id: toastId });
       } catch (err) {
-        toast.error(err?.message || "تعذر تنزيل المقطع حالياً", {
+        toast.error(err?.message || t.downloadVideoFailed || "تعذر تنزيل المقطع حالياً", {
           id: toastId,
         });
       } finally {
@@ -939,7 +944,7 @@ export default function ShortsPlayerModal({
         setDownloadProgress(0);
       }
     },
-    [currentVideo, downloadingOffline, isOfflineSaved, offlineBlobUrl]
+    [currentVideo, downloadingOffline, isOfflineSaved, offlineBlobUrl, t]
   );
 
   // 6. Share
@@ -1578,7 +1583,7 @@ export default function ShortsPlayerModal({
               <button
                 onClick={togglePlay}
                 data-video-id={currentVideo?.id}
-                aria-label={isPlaying ? "إيقاف مؤقت" : "تشغيل"}
+                aria-label={isPlaying ? (t.pauseBtn || "إيقاف مؤقت") : (t.play || "تشغيل")}
                 className="flex flex-col items-center gap-0.5 group"
               >
                 <div className="w-10 h-10 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white hover:bg-white/20 flex items-center justify-center transition-all active:scale-90 shadow-lg">
@@ -1589,7 +1594,7 @@ export default function ShortsPlayerModal({
                   )}
                 </div>
                 <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  {isPlaying ? "إيقاف" : "تشغيل"}
+                  {isPlaying ? (t.pauseShort || "إيقاف") : (t.play || "تشغيل")}
                 </span>
               </button>
 
@@ -1597,7 +1602,7 @@ export default function ShortsPlayerModal({
               <button
                 onClick={toggleMute}
                 data-video-id={currentVideo?.id}
-                aria-label={isMuted ? "تشغيل الصوت" : "كتم الصوت"}
+                aria-label={isMuted ? "Unmute" : "Mute"}
                 className="flex flex-col items-center gap-0.5 group"
               >
                 <div
@@ -1614,7 +1619,7 @@ export default function ShortsPlayerModal({
                   )}
                 </div>
                 <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  {isMuted ? "مكتوم" : "الصوت"}
+                  {isMuted ? (t.mutedShort || "مكتوم") : (t.soundShort || "الصوت")}
                 </span>
               </button>
 
@@ -1625,7 +1630,7 @@ export default function ShortsPlayerModal({
                   setShowNotesDrawer((prev) => !prev);
                 }}
                 data-video-id={currentVideo?.id}
-                aria-label="التعليقات والفوائد"
+                aria-label={t.commentsAndNotesTitle || "التعليقات والفوائد"}
                 className="flex flex-col items-center gap-0.5 group"
               >
                 <div
@@ -1643,7 +1648,7 @@ export default function ShortsPlayerModal({
                   )}
                 </div>
                 <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  تعليقات
+                  {t.commentsAndNotesTitle || "تعليقات"}
                 </span>
               </button>
 
@@ -1652,7 +1657,7 @@ export default function ShortsPlayerModal({
                 onClick={(e) => handleDownloadOffline(e, currentVideo)}
                 disabled={downloadingOffline}
                 data-video-id={currentVideo?.id}
-                aria-label="تنزيل بدون إنترنت"
+                aria-label={t.downloadOfflineBtn || "تنزيل بدون إنترنت"}
                 className="flex flex-col items-center gap-0.5 group"
               >
                 <div
@@ -1676,8 +1681,8 @@ export default function ShortsPlayerModal({
                   {downloadingOffline
                     ? `${downloadProgress}%`
                     : isOfflineSaved
-                    ? "بدون نت"
-                    : "تنزيل"}
+                    ? (t.offlineSavedShort || "بدون نت")
+                    : (t.downloadOfflineBtn || "تنزيل")}
                 </span>
               </button>
             </div>
@@ -1751,7 +1756,7 @@ export default function ShortsPlayerModal({
               <div className="flex items-center gap-2 mt-2 flex-wrap">
                 {currentVideo?.category && (
                   <span className="inline-block px-2.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
-                    {currentVideo.category}
+                    {catLabel(currentVideo.category, t.langCode)}
                   </span>
                 )}
                 {duration > 0 && (
@@ -1793,7 +1798,7 @@ export default function ShortsPlayerModal({
                   <div className="flex items-center gap-2">
                     <MessageSquare className="w-4 h-4 text-amber-400" />
                     <h4 className="text-white font-bold text-xs sm:text-sm">
-                      التعليقات والفوائد ({videoNotes.length})
+                      {t.commentsAndNotesTitle || "التعليقات والفوائد"} ({videoNotes.length})
                     </h4>
                   </div>
                   <button
@@ -1809,10 +1814,7 @@ export default function ShortsPlayerModal({
                   {videoNotes.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center text-center text-white/45 text-xs py-6">
                       <MessageSquare className="w-8 h-8 mb-2 opacity-30" />
-                      <p>لا توجد تعليقات أو فوائد مسجلة على هذا المقطع بعد.</p>
-                      <p className="text-[11px] text-white/30 mt-0.5">
-                        كن أول من يضيف فائدة أو ملاحظة!
-                      </p>
+                      <p>{t.noResults || "لا توجد تعليقات أو فوائد مسجلة على هذا المقطع بعد."}</p>
                     </div>
                   ) : (
                     videoNotes.map((n) => (
@@ -1867,7 +1869,7 @@ export default function ShortsPlayerModal({
                         });
                       }
                     }}
-                    placeholder="أضف تعليقاً أو فائدة على هذا المقطع..."
+                    placeholder={t.addCommentPlaceholder || "أضف تعليقاً أو فائدة على هذا المقطع..."}
                     className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400/60"
                   />
                   <button
@@ -1882,7 +1884,7 @@ export default function ShortsPlayerModal({
                     className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center gap-1 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>إرسال</span>
+                    <span>{t.sendMessage || "إرسال"}</span>
                   </button>
                 </div>
               </div>

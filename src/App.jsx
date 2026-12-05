@@ -19,6 +19,7 @@ import LogoLoader from './components/LogoLoader';
 import SyncStatusBadge from './components/SyncStatusBadge';
 import InstallPrompt from './components/InstallPrompt';
 import { PageSpinner } from './components/Skeleton';
+import { TRANSLATIONS } from '@/lib/i18n';
 
 // Apply theme immediately from localStorage before any renders
 try {
@@ -70,12 +71,17 @@ class AppErrorBoundary extends Component {
   }
   render() {
     if (this.state.hasError) {
+      let lang = "ar";
+      try {
+        lang = localStorage.getItem("dev_app_lang") || "ar";
+      } catch {}
+      const tr = TRANSLATIONS[lang] || TRANSLATIONS.ar;
       return (
         <div dir="rtl" className="min-h-screen flex items-center justify-center bg-background text-foreground p-6">
           <div className="max-w-md w-full bg-card border border-border rounded-2xl p-6 text-center space-y-4 shadow-lg">
-            <h2 className="text-xl font-bold">حدث خطأ غير متوقع في الصفحة</h2>
+            <h2 className="text-xl font-bold">{tr.unexpectedErrorTitle || "حدث خطأ غير متوقع في الصفحة"}</h2>
             <p className="text-sm text-muted-foreground">
-              {this.state.error?.message || "تعذر عرض المحتوى بشكل مؤقت."}
+              {this.state.error?.message || tr.unexpectedErrorSub || "تعذر عرض المحتوى بشكل مؤقت."}
             </p>
             <div className="flex items-center justify-center gap-3 pt-2">
               <button
@@ -86,14 +92,14 @@ class AppErrorBoundary extends Component {
                 }}
                 className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold"
               >
-                العودة للرئيسية
+                {tr.backHome || "العودة للرئيسية"}
               </button>
               <button
                 type="button"
                 onClick={() => window.location.reload()}
                 className="px-4 py-2 rounded-xl border border-border text-sm font-semibold"
               >
-                إعادة تحميل
+                {tr.reloadBtn || "إعادة تحميل"}
               </button>
             </div>
           </div>

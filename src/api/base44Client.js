@@ -1,5 +1,12 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
+import {
+  getAuth,
+  onAuthStateChanged,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+} from "firebase/auth";
 import {
   getFirestore,
   initializeFirestore,
@@ -19,7 +26,7 @@ import {
 import firebaseConfig from "../../firebase-applet-config.json";
 import * as offlineDB from "@/lib/offlineDB";
 import { sendGmailMessage } from "@/lib/gmailService";
-import { apiUrl, getApiCandidateUrls } from "@/lib/apiBase";
+import { apiUrl, getApiCandidateUrls, IS_NATIVE_APP } from "@/lib/apiBase";
 
 import seedBooks from "../../data-export/Books.json";
 import seedVideos from "../../data-export/Videos.json";
@@ -177,6 +184,12 @@ export function markReadQuotaExhausted() {
   } catch {}
 }
 
+export function clearReadQuotaExhausted() {
+  try {
+    localStorage.removeItem(READ_QUOTA_UNTIL_KEY);
+  } catch {}
+}
+
 export function isReadQuotaExhausted() {
   try {
     const until = Number(localStorage.getItem(READ_QUOTA_UNTIL_KEY) || 0);
@@ -194,6 +207,12 @@ export function markWriteQuotaExhausted() {
   try {
     // Pause Firestore writes for 30 minutes (server store + localStorage + IndexedDB keep all edits)
     localStorage.setItem(WRITE_QUOTA_UNTIL_KEY, String(Date.now() + 30 * 60 * 1000));
+  } catch {}
+}
+
+export function clearWriteQuotaExhausted() {
+  try {
+    localStorage.removeItem(WRITE_QUOTA_UNTIL_KEY);
   } catch {}
 }
 
@@ -321,24 +340,146 @@ function writeCachedCatalogBundle(bundle) {
 /**
  * Fetches the entire Developer Panel catalog bundle (app_settings, books, videos, video_channels, social_channels + deletedIds)
  * in a SINGLE Firestore document read (`app_settings/set___live_catalog_bundle__`).
- * Shared and deduplicated across all 5 collections so a full app sync consumes at most 1 Firestore read unit!
+ * Uses direct Firestore REST API v1 first (~200ms, bypasses SDK long-polling stalls on secondary devices/WebViews)
+ * with Firebase JS SDK as fallback.
  */
 let _bundleLastRemoteOk = false;
+let _bundleRemoteAuthoritative = null;
+
+function getFirestoreBundleRestUrl() {
+  const projectId = encodeURIComponent(firebaseConfig.projectId || "");
+  const databaseId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+  const apiKey = encodeURIComponent(firebaseConfig.apiKey || "");
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/app_settings/${LIVE_CATALOG_BUNDLE_DOC_ID}?key=${apiKey}`;
+}
+
+async function fetchFirestoreBundleViaRest(timeoutMs = 5500) {
+  const url = getFirestoreBundleRestUrl();
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller ? controller.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    if (res.status === 429) {
+      markReadQuotaExhausted();
+      return { ok: false, quota: true };
+    }
+    if (res.status === 404) {
+      return { ok: false, notFound: true };
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errStatus = String(json?.error?.status || "").toUpperCase();
+      const errMsg = String(json?.error?.message || "");
+      if (errStatus === "RESOURCE_EXHAUSTED" || isQuotaExceededError(errMsg)) {
+        markReadQuotaExhausted();
+        return { ok: false, quota: true };
+      }
+      return { ok: false, error: errMsg || `HTTP ${res.status}` };
+    }
+    clearReadQuotaExhausted();
+    const rawJson = json?.fields?.setting_value?.stringValue;
+    if (rawJson && typeof rawJson === "string") {
+      const parsed = JSON.parse(rawJson);
+      if (parsed && typeof parsed === "object" && parsed.collections) {
+        return { ok: true, bundle: parsed };
+      }
+    }
+    return { ok: false, error: "Empty bundle payload" };
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    return { ok: false, error: err?.message || "REST read error" };
+  }
+}
+
+async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
+  const url = getFirestoreBundleRestUrl();
+  const body = {
+    fields: {
+      id: { stringValue: String(docPayload.id || LIVE_CATALOG_BUNDLE_DOC_ID) },
+      setting_key: { stringValue: String(docPayload.setting_key || LIVE_CATALOG_BUNDLE_SETTING_KEY) },
+      setting_value: { stringValue: String(docPayload.setting_value || "") },
+      setting_type: { stringValue: String(docPayload.setting_type || "json_bundle") },
+      changed_by: { stringValue: String(docPayload.changed_by || OWNER_EMAIL) },
+      created_date: { stringValue: String(docPayload.created_date || "2026-01-01T00:00:00.000Z") },
+      updated_date: { stringValue: String(docPayload.updated_date || new Date().toISOString()) },
+    },
+  };
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify(body),
+      signal: controller ? controller.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    if (res.status === 429) {
+      markWriteQuotaExhausted();
+      return { ok: false, quota: true, error: "RESOURCE_EXHAUSTED" };
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errStatus = String(json?.error?.status || "").toUpperCase();
+      const errMsg = String(json?.error?.message || `HTTP ${res.status}`);
+      if (errStatus === "RESOURCE_EXHAUSTED" || isQuotaExceededError(errMsg)) {
+        markWriteQuotaExhausted();
+        return { ok: false, quota: true, error: errMsg };
+      }
+      return { ok: false, error: errMsg };
+    }
+    clearWriteQuotaExhausted();
+    return { ok: true };
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    return { ok: false, error: err?.message || "REST write error" };
+  }
+}
 
 async function fetchFirestoreCatalogBundle({ force = false } = {}) {
   const now = Date.now();
-  if (!force && _bundleMemCache && now - _bundleFetchedAt < 6000) {
-    return { ok: _bundleLastRemoteOk, fromRemote: _bundleLastRemoteOk, bundle: _bundleMemCache };
+  const ttl = force ? 1500 : 4000;
+  if (_bundleMemCache && _bundleLastRemoteOk && now - _bundleFetchedAt < ttl) {
+    return { ok: true, fromRemote: true, bundle: _bundleMemCache };
   }
   if (_bundleInFlight) return _bundleInFlight;
 
-  _bundleInFlight = (async () => {
+  const runner = (async () => {
     try {
       if (!canAttemptFirestoreRead()) {
         const cached = readCachedCatalogBundle();
         _bundleLastRemoteOk = false;
         return { ok: false, fromRemote: false, bundle: cached };
       }
+
+      // 1. Primary fast path: Direct Firestore REST API v1 (no SDK long-polling hangs or stale IndexedDB)
+      const restRes = await fetchFirestoreBundleViaRest(5500);
+      if (restRes.ok && restRes.bundle) {
+        const parsed = restRes.bundle;
+        if (Array.isArray(parsed.deletedIds)) {
+          for (const delId of parsed.deletedIds) {
+            markDeletedId(delId);
+          }
+        }
+        _bundleFetchedAt = Date.now();
+        _bundleLastRemoteOk = true;
+        _bundleRemoteAuthoritative = parsed;
+        writeCachedCatalogBundle(parsed);
+        return { ok: true, fromRemote: true, bundle: parsed };
+      }
+      if (restRes.quota) {
+        const cached = readCachedCatalogBundle();
+        _bundleLastRemoteOk = false;
+        return { ok: false, fromRemote: false, bundle: cached };
+      }
+
+      // 2. Fallback: Firebase JS SDK
       const ref = doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID);
       let snap = null;
       try {
@@ -371,6 +512,7 @@ async function fetchFirestoreCatalogBundle({ force = false } = {}) {
             }
             _bundleFetchedAt = Date.now();
             _bundleLastRemoteOk = true;
+            _bundleRemoteAuthoritative = parsed;
             writeCachedCatalogBundle(parsed);
             return { ok: true, fromRemote: true, bundle: parsed };
           }
@@ -387,25 +529,84 @@ async function fetchFirestoreCatalogBundle({ force = false } = {}) {
       _bundleLastRemoteOk = false;
       return { ok: false, fromRemote: false, bundle: cached };
     } finally {
-      _bundleInFlight = null;
+      if (_bundleInFlight === runner) {
+        _bundleInFlight = null;
+      }
     }
   })();
 
-  return _bundleInFlight;
+  _bundleInFlight = runner;
+  return runner;
 }
 
 let _bundleWriteTimer = null;
 const _liveCollectionSnapshots = new Map();
+const _locallyMutatedCollections = new Set();
+const _hydratedRemoteCollections = new Set();
 
-function buildCurrentLocalBundleObject() {
-  const prevBundle = readCachedCatalogBundle() || { collections: {}, deletedIds: [] };
+function getSeedFallback(col) {
+  switch (col) {
+    case "app_settings":
+      return typeof dedupedSeedSettings !== "undefined" && Array.isArray(dedupedSeedSettings)
+        ? dedupedSeedSettings
+        : seedAppSettings || [];
+    case "books":
+      return seedBooks || [];
+    case "videos":
+      return seedVideos || [];
+    case "video_channels":
+      return seedVideoChannels || [];
+    case "social_channels":
+      return seedSocialChannels || [];
+    default:
+      return [];
+  }
+}
+
+function buildCurrentLocalBundleObject(remoteBundleOverride = null) {
+  const remoteBundle = remoteBundleOverride || _bundleRemoteAuthoritative || readCachedCatalogBundle() || { collections: {}, deletedIds: [] };
   const deleted = getDeletedIds();
+  if (Array.isArray(remoteBundle?.deletedIds)) {
+    for (const d of remoteBundle.deletedIds) {
+      if (d) deleted.add(String(d));
+    }
+  }
   const getCol = (col) => {
-    const raw = _liveCollectionSnapshots.has(col)
-      ? _liveCollectionSnapshots.get(col) || []
-      : Array.isArray(prevBundle.collections?.[col])
-      ? prevBundle.collections[col]
-      : [];
+    const live = _liveCollectionSnapshots.has(col) ? _liveCollectionSnapshots.get(col) : null;
+    const remote = Array.isArray(remoteBundle?.collections?.[col]) ? remoteBundle.collections[col] : null;
+    let raw;
+    if (_locallyMutatedCollections.has(col) && Array.isArray(live)) {
+      if (col === "app_settings" && Array.isArray(remote)) {
+        // Merge remote settings with locally mutated settings so un-touched keys from another device are preserved
+        const mergedMap = new Map();
+        for (const item of remote) {
+          if (!item || isInternalBundleSetting(item)) continue;
+          const k = String(item.setting_key || item.id || "");
+          if (k) mergedMap.set(k, item);
+        }
+        for (const item of live) {
+          if (!item || isInternalBundleSetting(item)) continue;
+          const k = String(item.setting_key || item.id || "");
+          if (!k) continue;
+          const prev = mergedMap.get(k);
+          if (!prev || String(item.updated_date || "") >= String(prev.updated_date || "")) {
+            mergedMap.set(k, item);
+          }
+        }
+        raw = Array.from(mergedMap.values());
+      } else {
+        raw = live;
+      }
+    } else if (Array.isArray(remote)) {
+      // Never overwrite an un-mutated remote collection with local/seed snapshot!
+      raw = remote;
+    } else if (_hydratedRemoteCollections.has(col) && Array.isArray(live)) {
+      raw = live;
+    } else if (Array.isArray(live)) {
+      raw = live;
+    } else {
+      raw = getSeedFallback(col);
+    }
     return raw.filter(
       (item) =>
         item &&
@@ -433,6 +634,7 @@ function updateLocalBundleSnapshot(collectionName, items, syncToLocalStorage = f
   if (!Array.isArray(items)) return;
   _liveCollectionSnapshots.set(collectionName, items);
   if (syncToLocalStorage) {
+    _locallyMutatedCollections.add(collectionName);
     const nextBundle = buildCurrentLocalBundleObject();
     writeCachedCatalogBundle(nextBundle);
   }
@@ -442,28 +644,41 @@ function serializeCatalogBundleUnderLimit(rawBundle, maxChars = 460000) {
   let serialized = JSON.stringify(rawBundle);
   if (serialized.length <= maxChars) return serialized;
 
-  const stripHeavyField = (val, limit) =>
-    typeof val === "string" && val.startsWith("data:") && val.length > limit ? "" : val;
+  const stripHeavyField = (val, limit) => {
+    if (typeof val !== "string") return val;
+    if (val.startsWith("data:") && val.length > limit) return "";
+    if (limit <= 4000 && val.length > Math.max(limit, 800)) return val.slice(0, Math.max(limit, 800));
+    return val;
+  };
 
-  for (const dataLimit of [60000, 20000, 4000, 0]) {
+  for (const dataLimit of [60000, 20000, 4000, 1000, 0]) {
     const compacted = {
       ...rawBundle,
       collections: {
         app_settings: (rawBundle.collections?.app_settings || []).map((s) => ({
           ...s,
-          setting_value: stripHeavyField(s?.setting_value, dataLimit || 30000),
+          setting_value: stripHeavyField(s?.setting_value, dataLimit || 15000),
           previous_value: null,
+          description: null,
         })),
         books: (rawBundle.collections?.books || []).map((b) => {
           const { toc: _omitToc, ...rest } = b || {};
           return {
             ...rest,
+            description:
+              dataLimit === 0 && typeof rest.description === "string" && rest.description.length > 350
+                ? rest.description.slice(0, 350)
+                : rest.description,
             cover_image: stripHeavyField(rest.cover_image, dataLimit),
             pdf_url: stripHeavyField(rest.pdf_url, dataLimit),
           };
         }),
         videos: (rawBundle.collections?.videos || []).map((v) => ({
           ...v,
+          description:
+            dataLimit === 0 && typeof v?.description === "string" && v.description.length > 250
+              ? v.description.slice(0, 250)
+              : v?.description,
           thumbnail: stripHeavyField(v?.thumbnail, dataLimit),
           video_url: stripHeavyField(v?.video_url, dataLimit),
         })),
@@ -483,35 +698,83 @@ function serializeCatalogBundleUnderLimit(rawBundle, maxChars = 460000) {
   return serialized;
 }
 
+let _bundlePushChain = Promise.resolve(true);
+
 async function pushClientFirestoreBundleNow() {
   if (_bundleWriteTimer) {
     clearTimeout(_bundleWriteTimer);
     _bundleWriteTimer = null;
   }
-  const nextBundle = buildCurrentLocalBundleObject();
-  _bundleFetchedAt = Date.now();
-  writeCachedCatalogBundle(nextBundle);
 
-  if (!canAttemptFirestoreWrite()) return false;
-  try {
+  const task = async () => {
+    // Always hydrate latest remote bundle before first write on this session so we never clobber other collections!
+    let remoteForMerge = _bundleRemoteAuthoritative;
+    if (!remoteForMerge && canAttemptFirestoreRead()) {
+      const fetched = await fetchFirestoreCatalogBundle({ force: true }).catch(() => null);
+      if (fetched?.fromRemote && fetched.bundle) {
+        remoteForMerge = fetched.bundle;
+      }
+    }
+
+    const nextBundle = buildCurrentLocalBundleObject(remoteForMerge);
+    _bundleFetchedAt = Date.now();
+    writeCachedCatalogBundle(nextBundle);
+
+    if (!canAttemptFirestoreWrite()) return false;
     const serialized = serializeCatalogBundleUnderLimit(nextBundle, 460000);
-    if (serialized.length <= 490000) {
-      const now = new Date().toISOString();
-      await setDoc(doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID), {
-        id: LIVE_CATALOG_BUNDLE_DOC_ID,
-        setting_key: LIVE_CATALOG_BUNDLE_SETTING_KEY,
-        setting_value: serialized,
-        setting_type: "json_bundle",
-        changed_by: auth.currentUser?.email || OWNER_EMAIL,
-        created_date: "2026-01-01T00:00:00.000Z",
-        updated_date: now,
-      });
+    if (serialized.length > 490000) return false;
+
+    const now = new Date().toISOString();
+    const docPayload = {
+      id: LIVE_CATALOG_BUNDLE_DOC_ID,
+      setting_key: LIVE_CATALOG_BUNDLE_SETTING_KEY,
+      setting_value: serialized,
+      setting_type: "json_bundle",
+      changed_by: auth.currentUser?.email || OWNER_EMAIL,
+      created_date: "2026-01-01T00:00:00.000Z",
+      updated_date: now,
+    };
+
+    // 1. Primary fast path: Direct Firestore REST API v1 PATCH (~200ms, reliable on all browsers & WebViews)
+    let restRes = await writeFirestoreBundleViaRest(docPayload, 8000);
+    if (restRes.ok) {
+      _bundleLastRemoteOk = true;
+      _bundleRemoteAuthoritative = nextBundle;
       return true;
     }
-  } catch (err) {
-    if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
-  }
-  return false;
+
+    // Retry REST once after short delay on transient network error
+    if (!restRes.quota) {
+      await new Promise((r) => setTimeout(r, 350));
+      restRes = await writeFirestoreBundleViaRest(docPayload, 8000);
+      if (restRes.ok) {
+        _bundleLastRemoteOk = true;
+        _bundleRemoteAuthoritative = nextBundle;
+        return true;
+      }
+    }
+
+    // 2. Fallback: Firebase JS SDK setDoc
+    if (!restRes.quota && canAttemptFirestoreWrite()) {
+      try {
+        await Promise.race([
+          setDoc(doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID), docPayload),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("SDK bundle write timeout")), 6000)),
+        ]);
+        _bundleLastRemoteOk = true;
+        _bundleRemoteAuthoritative = nextBundle;
+        return true;
+      } catch (err) {
+        if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
+      }
+    }
+    return false;
+  };
+
+  // Serialize bundle pushes so rapid edits never overwrite each other out of order
+  const chained = _bundlePushChain.catch(() => false).then(task);
+  _bundlePushChain = chained;
+  return chained;
 }
 
 function scheduleClientFirestoreBundlePush() {
@@ -524,19 +787,44 @@ function scheduleClientFirestoreBundlePush() {
   }, 150);
 }
 
+let _serverCatalogStoreUnreachableUntil = 0;
+
+function getCatalogStoreUrls(path) {
+  // On standard web browsers, only hit same-origin `/api/catalog-store/*` (never cross-origin dev/pre proxy URLs
+  // that return 404/HTML auth redirects and stall Device 2!). On Capacitor native Android, try configured API_BASE.
+  if (!IS_NATIVE_APP) {
+    const clean = path.startsWith("/") ? path : `/${path}`;
+    return [clean];
+  }
+  return getApiCandidateUrls(path).slice(0, 1);
+}
+
 async function fetchServerCatalogStore(collectionName) {
-  const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
+  if (Date.now() < _serverCatalogStoreUnreachableUntil) {
+    return { items: [], deletedIds: [], updatedAt: "", ok: false };
+  }
+  const urls = getCatalogStoreUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
   for (const url of urls) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 1800) : null;
     try {
-      const res = await Promise.race([
-        fetch(url, { cache: "no-store" }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("server catalog timeout")), 5500)),
-      ]);
-      if (!res || !res.ok) continue;
+      const res = await fetch(url, {
+        cache: "no-store",
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res || !res.ok) {
+        _serverCatalogStoreUnreachableUntil = Date.now() + 60000;
+        continue;
+      }
       const ct = (res.headers.get("content-type") || "").toLowerCase();
-      if (!ct.includes("application/json")) continue;
+      if (!ct.includes("application/json")) {
+        _serverCatalogStoreUnreachableUntil = Date.now() + 60000;
+        continue;
+      }
       const data = await res.json();
       if (data && data.ok !== false) {
+        _serverCatalogStoreUnreachableUntil = 0;
         const rawItems = Array.isArray(data.items) ? data.items : [];
         const items =
           collectionName === "app_settings"
@@ -546,11 +834,15 @@ async function fetchServerCatalogStore(collectionName) {
           ok: true,
           items,
           deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+          updatedAt: String(data.updatedAt || ""),
         };
       }
-    } catch {}
+    } catch {
+      if (timer) clearTimeout(timer);
+      _serverCatalogStoreUnreachableUntil = Date.now() + 60000;
+    }
   }
-  return { items: [], deletedIds: [], ok: false };
+  return { items: [], deletedIds: [], updatedAt: "", ok: false };
 }
 
 async function saveToServerCatalogStore(collectionName, item) {
@@ -560,18 +852,22 @@ async function saveToServerCatalogStore(collectionName, item) {
 async function saveBatchToServerCatalogStore(collectionName, items) {
   const payloadItems = Array.isArray(items) ? items.filter(Boolean) : [];
   if (payloadItems.length === 0) return { ok: true, verified: true };
-  const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
+  if (Date.now() < _serverCatalogStoreUnreachableUntil) {
+    return { ok: false, error: "server store skipped" };
+  }
+  const urls = getCatalogStoreUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
   let lastErr = "Server save network error";
   for (const url of urls) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
     try {
-      const res = await Promise.race([
-        fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payloadItems.length === 1 ? { item: payloadItems[0] } : { items: payloadItems }),
-        }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("server save timeout")), 6000)),
-      ]);
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadItems.length === 1 ? { item: payloadItems[0] } : { items: payloadItems }),
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
       if (!res || !res.ok) {
         const errBody = await res?.json?.().catch(() => null);
         lastErr = errBody?.error || `HTTP ${res?.status || 0}`;
@@ -581,10 +877,12 @@ async function saveBatchToServerCatalogStore(collectionName, items) {
       if (!ct.includes("application/json")) continue;
       const data = await res.json().catch(() => null);
       if (data && data.ok === true) {
+        _serverCatalogStoreUnreachableUntil = 0;
         return { ok: true, verified: Boolean(data.verified) };
       }
       lastErr = data?.error || "Unverified server response";
     } catch (err) {
+      if (timer) clearTimeout(timer);
       lastErr = err?.message || "Server save network error";
     }
   }
@@ -592,14 +890,20 @@ async function saveBatchToServerCatalogStore(collectionName, items) {
 }
 
 async function deleteFromServerCatalogStore(collectionName, docId) {
-  const urls = getApiCandidateUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`);
+  if (Date.now() < _serverCatalogStoreUnreachableUntil) {
+    return { ok: false, error: "server store skipped" };
+  }
+  const urls = getCatalogStoreUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`);
   let lastErr = "Server delete network error";
   for (const url of urls) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
     try {
-      const res = await Promise.race([
-        fetch(url, { method: "DELETE" }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("server delete timeout")), 6000)),
-      ]);
+      const res = await fetch(url, {
+        method: "DELETE",
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
       if (!res || !res.ok) {
         const errBody = await res?.json?.().catch(() => null);
         lastErr = errBody?.error || `HTTP ${res?.status || 0}`;
@@ -609,10 +913,12 @@ async function deleteFromServerCatalogStore(collectionName, docId) {
       if (!ct.includes("application/json")) continue;
       const data = await res.json().catch(() => null);
       if (data && data.ok === true) {
+        _serverCatalogStoreUnreachableUntil = 0;
         return { ok: true, verified: Boolean(data.verified) };
       }
       lastErr = data?.error || "Unverified server delete response";
     } catch (err) {
+      if (timer) clearTimeout(timer);
       lastErr = err?.message || "Server delete network error";
     }
   }
@@ -1142,16 +1448,7 @@ function createPublicCatalogEntity({
 
     localLoadPromise = (async () => {
       try {
-        const [cached, serverStore] = await Promise.all([
-          getCachedAll().catch(() => []),
-          fetchServerCatalogStore(collectionName),
-        ]);
-        if (Array.isArray(serverStore.deletedIds)) {
-          for (const delId of serverStore.deletedIds) {
-            markDeletedId(delId);
-          }
-        }
-
+        const cached = await getCachedAll().catch(() => []);
         const cachedBundle = readCachedCatalogBundle();
         if (Array.isArray(cachedBundle?.deletedIds)) {
           for (const delId of cachedBundle.deletedIds) {
@@ -1161,23 +1458,25 @@ function createPublicCatalogEntity({
         const hasBundleCol = Array.isArray(cachedBundle?.collections?.[collectionName]);
         const bundleItems = hasBundleCol ? cachedBundle.collections[collectionName] : [];
 
-        const hasAuthoritativeRemote = Boolean(serverStore.ok) || hasBundleCol;
+        const hasAuthoritativeLocalBundle = hasBundleCol;
         let working;
         if (collectionName === "app_settings") {
-          working = reconcileAuthoritativeCatalogItems(cached, [bundleItems, serverStore.ok ? serverStore.items : []]);
-        } else if (serverStore.ok) {
-          working = reconcileAuthoritativeCatalogItems(cached, [serverStore.items]);
+          working = hasBundleCol
+            ? reconcileAuthoritativeCatalogItems(cached, [bundleItems])
+            : filterDeleted(cached);
         } else if (hasBundleCol) {
           working = reconcileAuthoritativeCatalogItems(cached, [bundleItems]);
         } else {
           working = filterDeleted(cached);
         }
 
-        const base = mergeSeedWithItems(working, hasAuthoritativeRemote);
+        const base = mergeSeedWithItems(working, hasAuthoritativeLocalBundle);
         const withPending = applyPendingOpsToCatalogList(collectionName, base, sanitizeFn);
         const cleaned = filterDeleted(withPending);
         memCache = cleaned;
-        updateLocalBundleSnapshot(collectionName, cleaned);
+        if (hasAuthoritativeLocalBundle || cached.length > 0) {
+          updateLocalBundleSnapshot(collectionName, cleaned);
+        }
         return cleaned;
       } finally {
         localLoadPromise = null;
@@ -1314,49 +1613,35 @@ function createPublicCatalogEntity({
     const ops = readPendingCatalogOps().filter((op) => op.collectionName === collectionName);
     if (ops.length === 0) return;
 
-    for (const op of ops) {
-      let serverRes = { ok: false };
-      if (op.op === "delete") {
-        serverRes = await deleteFromServerCatalogStore(collectionName, op.docId).catch(() => ({ ok: false }));
-      } else if ((op.op === "create" || op.op === "update") && op.payload) {
-        serverRes = await saveToServerCatalogStore(collectionName, op.payload).catch(() => ({ ok: false }));
-      }
-      if (serverRes.ok && !canAttemptFirestoreWrite()) {
-        clearPendingCatalogOp(collectionName, op.docId);
-        continue;
-      }
+    // Ensure memCache reflects pending ops before pushing the bundle
+    const current = await loadLocalList().catch(() => []);
+    updateLocalBundleSnapshot(collectionName, current, true);
 
-      if (!canAttemptFirestoreWrite()) {
-        if (serverRes.ok) clearPendingCatalogOp(collectionName, op.docId);
-        continue;
-      }
-      try {
+    const serverResults = await Promise.all(
+      ops.map((op) => {
         if (op.op === "delete") {
-          await deleteDoc(doc(db, collectionName, op.docId)).catch((e) => {
-            if (isWriteQuotaExceededError(e)) throw e;
-          });
-          if (op.cleanId && op.cleanId !== op.docId) {
-            await deleteDoc(doc(db, collectionName, op.cleanId)).catch((e) => {
-              if (isWriteQuotaExceededError(e)) throw e;
-            });
-          }
-          clearPendingCatalogOp(collectionName, op.docId);
-        } else if (op.op === "create" || op.op === "update") {
-          await writeDocSafelyToFirestore(op.docId, op.payload || {}, op.payload || {});
-          clearPendingCatalogOp(collectionName, op.docId);
+          return deleteFromServerCatalogStore(collectionName, op.docId).catch(() => ({ ok: false }));
         }
-      } catch (err) {
-        if (isWriteQuotaExceededError(err)) {
-          markWriteQuotaExhausted();
-          if (serverRes.ok) clearPendingCatalogOp(collectionName, op.docId);
-          break;
+        if ((op.op === "create" || op.op === "update") && op.payload) {
+          return saveToServerCatalogStore(collectionName, op.payload).catch(() => ({ ok: false }));
         }
-        if (serverRes.ok) {
-          clearPendingCatalogOp(collectionName, op.docId);
-        }
+        return Promise.resolve({ ok: false });
+      })
+    );
+
+    const pushed = await pushClientFirestoreBundleNow().catch(() => false);
+    if (pushed) {
+      for (const op of ops) {
+        clearPendingCatalogOp(collectionName, op.docId);
+      }
+      return;
+    }
+
+    for (let i = 0; i < ops.length; i++) {
+      if (serverResults[i]?.ok && isWriteQuotaExhausted()) {
+        clearPendingCatalogOp(collectionName, ops[i].docId);
       }
     }
-    scheduleClientFirestoreBundlePush();
   }
 
   function hasListChanged(prevList, nextList) {
@@ -1528,17 +1813,17 @@ function createPublicCatalogEntity({
     }
   }
 
-  async function fetchFromFirestore({ notifyOnDiff = false } = {}) {
-    if (inFlightFetch) return inFlightFetch;
+  async function fetchFromFirestore({ notifyOnDiff = false, forceBundle = false } = {}) {
+    if (inFlightFetch && !forceBundle) return inFlightFetch;
 
-    inFlightFetch = (async () => {
+    const runner = (async () => {
       const fetchStartedAt = Date.now();
       try {
         await flushPendingForThisCollection();
         const [localBefore, bundleRes, serverStore] = await Promise.all([
           loadLocalList().catch(() => []),
-          fetchFirestoreCatalogBundle(),
-          fetchServerCatalogStore(collectionName),
+          fetchFirestoreCatalogBundle({ force: forceBundle }),
+          fetchServerCatalogStore(collectionName).catch(() => ({ items: [], deletedIds: [], updatedAt: "", ok: false })),
         ]);
         if (Array.isArray(serverStore.deletedIds)) {
           for (const delId of serverStore.deletedIds) {
@@ -1558,7 +1843,7 @@ function createPublicCatalogEntity({
           ? bundleRes.bundle.collections[collectionName]
           : [];
 
-        // Only query the multi-doc Firestore collection directly if the 1-doc catalog bundle was missing on Firestore
+        // Query the multi-doc Firestore collection directly ONLY if BOTH the 1-doc bundle AND server store are unavailable
         let directFs = { ok: false, items: [] };
         if (!hasRemoteBundleCol && !serverStore.ok && canAttemptFirestoreRead()) {
           directFs = await queryFirestoreCollectionDirect();
@@ -1573,27 +1858,44 @@ function createPublicCatalogEntity({
         const hasAuthoritativeRemote =
           Boolean(directFs.ok) || Boolean(serverStore.ok) || hasRemoteBundleCol;
 
+        const bundleUpdatedAt = String(bundleRes?.bundle?.updatedAt || "");
+        const serverUpdatedAt = String(serverStore?.updatedAt || "");
+
         let docs;
         if (collectionName === "app_settings") {
           const remoteLists = [];
-          if (hasRemoteBundleCol) remoteLists.push(bundleItems);
-          if (serverStore.ok) remoteLists.push(serverStore.items);
+          if (hasRemoteBundleCol && serverStore.ok) {
+            if (bundleUpdatedAt && serverUpdatedAt && bundleUpdatedAt >= serverUpdatedAt) {
+              remoteLists.push(serverStore.items, bundleItems);
+            } else {
+              remoteLists.push(bundleItems, serverStore.items);
+            }
+          } else {
+            if (hasRemoteBundleCol) remoteLists.push(bundleItems);
+            if (serverStore.ok) remoteLists.push(serverStore.items);
+          }
           if (directFs.ok) remoteLists.push(directFs.items);
+          // When authoritative remote settings exist, use remote as base (not stale local/seed cache!)
           docs =
             remoteLists.length > 0
-              ? reconcileAuthoritativeCatalogItems(localBefore, remoteLists)
+              ? reconcileAuthoritativeCatalogItems([], remoteLists)
               : localBefore;
           docs = mergeSeedWithItems(docs, hasAuthoritativeRemote);
-        } else if (directFs.ok) {
-          docs = reconcileAuthoritativeCatalogItems(localBefore, [directFs.items]);
         } else if (serverStore.ok && hasRemoteBundleCol) {
-          const bundleTs = String(bundleRes?.bundle?.updatedAt || "");
-          const primaryList = bundleTs ? bundleItems : serverStore.items;
-          docs = reconcileAuthoritativeCatalogItems(localBefore, [primaryList]);
+          // Pick the fresher authoritative source so items deleted in the newer store are NOT resurrected by an older container
+          if (bundleUpdatedAt && serverUpdatedAt && bundleUpdatedAt > serverUpdatedAt) {
+            docs = reconcileAuthoritativeCatalogItems(localBefore, [bundleItems]);
+          } else if (serverUpdatedAt && bundleUpdatedAt && serverUpdatedAt > bundleUpdatedAt) {
+            docs = reconcileAuthoritativeCatalogItems(localBefore, [serverStore.items]);
+          } else {
+            docs = reconcileAuthoritativeCatalogItems(localBefore, [bundleItems, serverStore.items]);
+          }
         } else if (hasRemoteBundleCol) {
           docs = reconcileAuthoritativeCatalogItems(localBefore, [bundleItems]);
         } else if (serverStore.ok) {
           docs = reconcileAuthoritativeCatalogItems(localBefore, [serverStore.items]);
+        } else if (directFs.ok) {
+          docs = reconcileAuthoritativeCatalogItems(localBefore, [directFs.items]);
         } else {
           docs = mergeSeedWithItems(localBefore, false);
         }
@@ -1606,6 +1908,9 @@ function createPublicCatalogEntity({
         docs = filterDeleted(docs);
 
         lastNetworkFetchAt = Date.now();
+        if (hasAuthoritativeRemote) {
+          _hydratedRemoteCollections.add(collectionName);
+        }
         if (typeof localStorage !== "undefined" && (hasAuthoritativeRemote || docs.length > 0)) {
           localStorage.setItem(`dau_${collectionName}_initialized`, "true");
         }
@@ -1623,7 +1928,7 @@ function createPublicCatalogEntity({
             cacheAll(docs).catch(() => {});
           }
         }
-        if (changed && notifyOnDiff && prev !== null) {
+        if ((changed || hasAuthoritativeRemote) && notifyOnDiff) {
           dispatchChanged();
         }
 
@@ -1631,11 +1936,14 @@ function createPublicCatalogEntity({
       } catch (error) {
         return loadLocalList();
       } finally {
-        inFlightFetch = null;
+        if (inFlightFetch === runner) {
+          inFlightFetch = null;
+        }
       }
     })();
 
-    return inFlightFetch;
+    inFlightFetch = runner;
+    return runner;
   }
 
   return {
@@ -1643,7 +1951,7 @@ function createPublicCatalogEntity({
       if (navigator.onLine && lastNetworkFetchAt === 0) {
         const remoteFirst = await Promise.race([
           fetchFromFirestore({ notifyOnDiff: true }),
-          new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+          new Promise((resolve) => setTimeout(() => resolve(null), 6500)),
         ]);
         if (Array.isArray(remoteFirst)) {
           return sortRecords(remoteFirst, sort, limit);
@@ -1656,7 +1964,7 @@ function createPublicCatalogEntity({
         }
         return sortRecords(localItems, sort, limit);
       }
-      const items = navigator.onLine ? await fetchFromFirestore() : localItems;
+      const items = navigator.onLine ? await fetchFromFirestore({ notifyOnDiff: true }) : localItems;
       return sortRecords(items, sort, limit);
     },
 
@@ -1696,6 +2004,12 @@ function createPublicCatalogEntity({
     },
 
     async create(payload) {
+      if (navigator.onLine && lastNetworkFetchAt === 0) {
+        await Promise.race([
+          fetchFromFirestore({ notifyOnDiff: false }),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]).catch(() => {});
+      }
       const existingList = await loadLocalList().catch(() => []);
       const prevDates = [payload?.updated_date];
       if (collectionName === "app_settings") {
@@ -1717,54 +2031,45 @@ function createPublicCatalogEntity({
       enqueueCatalogOp({ collectionName, op: "create", docId: item.id, cleanId: item.id, payload: item });
       upsertMemCacheItems([item]);
 
-      let firestoreSaved = false;
-      let firestoreErr = null;
-      const fsPromise = canAttemptFirestoreWrite()
-        ? writeDocSafelyToFirestore(item.id, item, item)
-            .then(async (saved) => {
-              firestoreSaved = Boolean(saved);
-              if (saved && saved.updated_date !== item.updated_date) {
-                upsertMemCacheItems([saved]);
-                cacheAll([saved]).catch(() => {});
-              }
-              await pushClientFirestoreBundleNow().catch(() => {});
-              return saved;
-            })
-            .catch((error) => {
-              firestoreErr = error;
-              if (isWriteQuotaExceededError(error)) markWriteQuotaExhausted();
-              return null;
-            })
-        : Promise.resolve(null);
-
-      const [, serverRes] = await Promise.all([
+      // Primary cross-device cloud write: 1-doc Firestore REST bundle (~200ms) + local server store in parallel
+      const [, serverRes, bundlePushed] = await Promise.all([
         cacheAll([item]).catch(() => false),
-        saveToServerCatalogStore(collectionName, item),
-        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 4500))]),
+        saveToServerCatalogStore(collectionName, item).catch(() => ({ ok: false })),
+        pushClientFirestoreBundleNow().catch(() => false),
       ]);
 
-      if (!serverRes.ok && !firestoreSaved && canAttemptFirestoreWrite()) {
-        await fsPromise;
+      // Background individual doc mirror (best-effort, never blocks or delays DevPanel save)
+      if (canAttemptFirestoreWrite()) {
+        writeDocSafelyToFirestore(item.id, item, item).catch((err) => {
+          if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
+        });
       }
 
-      if (serverRes.ok || firestoreSaved) {
+      if (bundlePushed) {
         clearPendingCatalogOp(collectionName, item.id);
         dispatchChanged();
         return item;
       }
 
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline && firestoreErr && !isQuotaExceededError(firestoreErr)) {
-        throw new Error(
-          `تعذر حفظ البيانات في الخادم (${serverRes.error || firestoreErr?.message || "خطأ غير معروف"})`
-        );
+      if (isOnline && !serverRes?.ok && !isWriteQuotaExhausted()) {
+        throw new Error("تعذر حفظ البيانات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
       }
 
+      if (serverRes?.ok) {
+        clearPendingCatalogOp(collectionName, item.id);
+      }
       dispatchChanged();
       return item;
     },
 
     async update(id, payload) {
+      if (navigator.onLine && lastNetworkFetchAt === 0) {
+        await Promise.race([
+          fetchFromFirestore({ notifyOnDiff: false }),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]).catch(() => {});
+      }
       const rawId = String(id);
       const cleanId = sanitizeId(id);
       const existingList = await loadLocalList().catch(() => []);
@@ -1813,49 +2118,32 @@ function createPublicCatalogEntity({
       enqueueCatalogOp({ collectionName, op: "update", docId: updated.id, cleanId: updated.id, payload: updated });
       upsertMemCacheItems([updated]);
 
-      let firestoreSaved = false;
-      let firestoreErr = null;
-      const fsPromise = canAttemptFirestoreWrite()
-        ? writeDocSafelyToFirestore(updated.id, updated, existing)
-            .then(async (saved) => {
-              firestoreSaved = Boolean(saved);
-              if (saved && (saved.updated_date !== updated.updated_date || saved.created_date !== updated.created_date)) {
-                upsertMemCacheItems([saved]);
-                cacheAll([saved]).catch(() => {});
-              }
-              await pushClientFirestoreBundleNow().catch(() => {});
-              return saved;
-            })
-            .catch((error) => {
-              firestoreErr = error;
-              if (isWriteQuotaExceededError(error)) markWriteQuotaExhausted();
-              return null;
-            })
-        : Promise.resolve(null);
-
-      const [, serverRes] = await Promise.all([
+      const [, serverRes, bundlePushed] = await Promise.all([
         cacheAll([updated]).catch(() => false),
-        saveToServerCatalogStore(collectionName, updated),
-        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 4500))]),
+        saveToServerCatalogStore(collectionName, updated).catch(() => ({ ok: false })),
+        pushClientFirestoreBundleNow().catch(() => false),
       ]);
 
-      if (!serverRes.ok && !firestoreSaved && canAttemptFirestoreWrite()) {
-        await fsPromise;
+      if (canAttemptFirestoreWrite()) {
+        writeDocSafelyToFirestore(updated.id, updated, existing).catch((err) => {
+          if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
+        });
       }
 
-      if (serverRes.ok || firestoreSaved) {
+      if (bundlePushed) {
         clearPendingCatalogOp(collectionName, updated.id);
         dispatchChanged();
         return updated;
       }
 
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline && firestoreErr && !isQuotaExceededError(firestoreErr)) {
-        throw new Error(
-          `تعذر تحديث البيانات في الخادم (${serverRes.error || firestoreErr?.message || "خطأ غير معروف"})`
-        );
+      if (isOnline && !serverRes?.ok && !isWriteQuotaExhausted()) {
+        throw new Error("تعذر تحديث البيانات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
       }
 
+      if (serverRes?.ok) {
+        clearPendingCatalogOp(collectionName, updated.id);
+      }
       dispatchChanged();
       return updated;
     },
@@ -1863,6 +2151,12 @@ function createPublicCatalogEntity({
     async batchUpdate(entries) {
       const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
       if (list.length === 0) return [];
+      if (navigator.onLine && lastNetworkFetchAt === 0) {
+        await Promise.race([
+          fetchFromFirestore({ notifyOnDiff: false }),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]).catch(() => {});
+      }
       const existingList = await loadLocalList().catch(() => []);
       const existingByKey = new Map();
       for (const row of existingList) {
@@ -1872,7 +2166,6 @@ function createPublicCatalogEntity({
       }
 
       const sanitizedItems = [];
-      const pairs = [];
       for (const entry of list) {
         const rawId = String(entry.id || entry.setting_key || "");
         const cleanId = sanitizeId(rawId, collectionName === "app_settings" ? "set" : "doc");
@@ -1896,7 +2189,6 @@ function createPublicCatalogEntity({
         unmarkDeletedId(updated.id);
         enqueueCatalogOp({ collectionName, op: "update", docId: updated.id, cleanId: updated.id, payload: updated });
         sanitizedItems.push(updated);
-        pairs.push({ updated, existing });
       }
 
       if (typeof localStorage !== "undefined") {
@@ -1904,46 +2196,42 @@ function createPublicCatalogEntity({
       }
       upsertMemCacheItems(sanitizedItems);
 
-      let firestoreSavedCount = 0;
-      const fsPromise = canAttemptFirestoreWrite()
-        ? Promise.allSettled(
-            pairs.map(({ updated, existing }) =>
-              writeDocSafelyToFirestore(updated.id, updated, existing).then((saved) => {
-                if (saved) firestoreSavedCount++;
-                return saved;
-              })
-            )
-          ).then(async (results) => {
-            for (const r of results) {
-              if (r.status === "rejected" && isWriteQuotaExceededError(r.reason)) {
-                markWriteQuotaExhausted();
-              }
-            }
-            await pushClientFirestoreBundleNow().catch(() => {});
-          })
-        : Promise.resolve();
-
-      const [, serverRes] = await Promise.all([
+      // Single atomic Firestore REST bundle write (1 write unit total even for 20+ settings!)
+      const [, serverRes, bundlePushed] = await Promise.all([
         cacheAll(sanitizedItems).catch(() => false),
-        saveBatchToServerCatalogStore(collectionName, sanitizedItems),
-        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 4500))]),
+        saveBatchToServerCatalogStore(collectionName, sanitizedItems).catch(() => ({ ok: false })),
+        pushClientFirestoreBundleNow().catch(() => false),
       ]);
 
-      if (!serverRes.ok && firestoreSavedCount === 0 && canAttemptFirestoreWrite()) {
-        await fsPromise;
+      if (bundlePushed) {
+        for (const item of sanitizedItems) {
+          clearPendingCatalogOp(collectionName, item.id);
+        }
+        dispatchChanged();
+        return sanitizedItems;
       }
 
-      if (serverRes.ok || firestoreSavedCount > 0) {
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      if (isOnline && !isWriteQuotaExhausted()) {
+        throw new Error("تعذر حفظ التعديلات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
+      }
+
+      if (serverRes?.ok) {
         for (const item of sanitizedItems) {
           clearPendingCatalogOp(collectionName, item.id);
         }
       }
-
       dispatchChanged();
       return sanitizedItems;
     },
 
     async delete(id) {
+      if (navigator.onLine && lastNetworkFetchAt === 0) {
+        await Promise.race([
+          fetchFromFirestore({ notifyOnDiff: false }),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]).catch(() => {});
+      }
       const rawId = String(id);
       const cleanId = sanitizeId(id);
       const existingList = Array.isArray(memCache) ? memCache : [];
@@ -1960,70 +2248,100 @@ function createPublicCatalogEntity({
       }
       enqueueCatalogOp({ collectionName, op: "delete", docId: rawId, cleanId });
 
-      let firestoreDeleted = false;
-      let firestoreErr = null;
-      const doFirestoreDelete = async () => {
-        if (!canAttemptFirestoreWrite()) return false;
-        let lastErr = null;
-        try {
-          await deleteDoc(doc(db, collectionName, rawId));
-        } catch (error) {
-          lastErr = error;
+      const [, , serverDelRes, , bundlePushed] = await Promise.all([
+        deleteCached ? deleteCached(rawId).catch(() => false) : Promise.resolve(true),
+        deleteCached && cleanId !== rawId ? deleteCached(cleanId).catch(() => false) : Promise.resolve(true),
+        deleteFromServerCatalogStore(collectionName, rawId).catch(() => ({ ok: false })),
+        cleanId !== rawId ? deleteFromServerCatalogStore(collectionName, cleanId).catch(() => ({ ok: false })) : Promise.resolve({ ok: true }),
+        pushClientFirestoreBundleNow().catch(() => false),
+      ]);
+
+      // Background cleanup of individual Firestore doc & PDF chunks
+      if (canAttemptFirestoreWrite()) {
+        deleteDoc(doc(db, collectionName, rawId)).catch(() => {});
+        if (cleanId !== rawId) {
+          deleteDoc(doc(db, collectionName, cleanId)).catch(() => {});
         }
-        if (cleanId !== rawId && !isWriteQuotaExceededError(lastErr)) {
-          try {
-            await deleteDoc(doc(db, collectionName, cleanId));
-            lastErr = null;
-          } catch (error) {
-            lastErr = lastErr || error;
-          }
-        }
-        await pushClientFirestoreBundleNow().catch(() => {});
         if (collectionName === "books" && toDeleteItem?.pdf_url) {
           deleteFirestorePdfChunks(toDeleteItem.pdf_url).catch(() => {});
         }
-        if (lastErr) {
-          if (isWriteQuotaExceededError(lastErr)) markWriteQuotaExhausted();
-          firestoreErr = lastErr;
-          return false;
-        }
-        firestoreDeleted = true;
-        return true;
-      };
-
-      const fsPromise = doFirestoreDelete();
-      const [, , serverDelRes] = await Promise.all([
-        deleteCached ? deleteCached(rawId).catch(() => false) : Promise.resolve(true),
-        deleteCached && cleanId !== rawId ? deleteCached(cleanId).catch(() => false) : Promise.resolve(true),
-        deleteFromServerCatalogStore(collectionName, rawId),
-        cleanId !== rawId ? deleteFromServerCatalogStore(collectionName, cleanId) : Promise.resolve({ ok: true }),
-        Promise.race([fsPromise, new Promise((resolve) => setTimeout(resolve, 4500))]),
-      ]);
-
-      if (!serverDelRes.ok && !firestoreDeleted && canAttemptFirestoreWrite()) {
-        await fsPromise;
       }
 
-      if (serverDelRes.ok || firestoreDeleted) {
+      if (bundlePushed) {
         clearPendingCatalogOp(collectionName, rawId);
         dispatchChanged();
         return { id: rawId, deleted: true, verified: true };
       }
 
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline && firestoreErr && !isQuotaExceededError(firestoreErr)) {
-        throw new Error(
-          `تعذر حذف العنصر من الخادم (${serverDelRes.error || firestoreErr?.message || "خطأ غير معروف"})`
-        );
+      if (isOnline && !serverDelRes?.ok && !isWriteQuotaExhausted()) {
+        throw new Error("تعذر حذف العنصر من السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
       }
 
+      if (serverDelRes?.ok) {
+        clearPendingCatalogOp(collectionName, rawId);
+      }
       dispatchChanged();
-      return { id: rawId, deleted: true, verified: false };
+      return { id: rawId, deleted: true, verified: Boolean(serverDelRes?.ok) };
     },
     flushPending: flushPendingForThisCollection,
-    syncFromServer: () => fetchFromFirestore({ notifyOnDiff: true }),
+    syncFromServer: () => fetchFromFirestore({ notifyOnDiff: true, forceBundle: true }),
     subscribeRealtime() {
       if (realtimeUnsub) return realtimeUnsub;
+      if (collectionName === "app_settings" && canAttemptFirestoreRead()) {
+        try {
+          const ref = doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID);
+          const unsubSnap = onSnapshot(
+            ref,
+            (snap) => {
+              if (!snap || !snap.exists()) return;
+              try {
+                const rawJson = snap.data()?.setting_value;
+                if (!rawJson || typeof rawJson !== "string") return;
+                const parsed = JSON.parse(rawJson);
+                if (!parsed || typeof parsed !== "object" || !parsed.collections) return;
+                const prevTs = _bundleMemCache?.updatedAt || "";
+                if (parsed.updatedAt && parsed.updatedAt === prevTs) return;
+                if (Array.isArray(parsed.deletedIds)) {
+                  for (const delId of parsed.deletedIds) {
+                    markDeletedId(delId);
+                  }
+                }
+                _bundleFetchedAt = Date.now();
+                _bundleLastRemoteOk = true;
+                writeCachedCatalogBundle(parsed);
+                fetchFromFirestore({ notifyOnDiff: true }).catch(() => {});
+                if (typeof window !== "undefined") {
+                  for (const col of ["app_settings", "books", "videos", "video_channels", "social_channels"]) {
+                    window.dispatchEvent(new CustomEvent("dau_bundle_remote_updated", { detail: { entity: col } }));
+                  }
+                }
+              } catch {}
+            },
+            (err) => {
+              if (isQuotaExceededError(err)) markReadQuotaExhausted();
+            }
+          );
+          realtimeUnsub = () => {
+            try { unsubSnap(); } catch {}
+            realtimeUnsub = null;
+          };
+          return realtimeUnsub;
+        } catch {}
+      }
+      if (typeof window !== "undefined") {
+        const onBundleRemote = (e) => {
+          if (e?.detail?.entity === collectionName) {
+            fetchFromFirestore({ notifyOnDiff: true }).catch(() => {});
+          }
+        };
+        window.addEventListener("dau_bundle_remote_updated", onBundleRemote);
+        realtimeUnsub = () => {
+          window.removeEventListener("dau_bundle_remote_updated", onBundleRemote);
+          realtimeUnsub = null;
+        };
+        return realtimeUnsub;
+      }
       realtimeUnsub = () => {
         realtimeUnsub = null;
       };
@@ -2474,21 +2792,28 @@ function readCurrentUserProfile() {
         (resolvedEmail ? localStorage.getItem(`dau_avatar_${resolvedEmail}`) : "") ||
         localStorage.getItem("dau_avatar_local") ||
         "";
+      if (!resolvedEmail && !auth.currentUser) {
+        return null;
+      }
       return {
-        ...DEFAULT_OWNER_USER,
         ...parsed,
-        id: parsed?.id || (auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${resolvedEmail || "local"}`, "usr")),
-        uid: parsed?.uid || (auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${resolvedEmail || "local"}`, "usr")),
+        id: parsed?.id || (auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${resolvedEmail}`, "usr")),
+        uid: parsed?.uid || (auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${resolvedEmail}`, "usr")),
         email: resolvedEmail,
-        full_name: savedName || parsed?.full_name || auth.currentUser?.displayName || (resolvedEmail ? resolvedEmail.split("@")[0] : DEFAULT_OWNER_USER.full_name),
+        full_name: savedName || parsed?.full_name || auth.currentUser?.displayName || (resolvedEmail ? resolvedEmail.split("@")[0] : ""),
         avatar_url: resolvedAvatar,
         verified,
+        notifications_enabled: parsed?.notifications_enabled ?? true,
+        preferred_language: parsed?.preferred_language || "العربية",
         role: isOwnerAddress(resolvedEmail) && verified ? "admin" : "user",
       };
     }
   } catch {}
 
   const effectiveEmail = savedEmail || fbEmail || "";
+  if (!effectiveEmail && !auth.currentUser) {
+    return null;
+  }
   const verified = isEmailMarkedVerified(effectiveEmail);
   const resolvedAvatar =
     (effectiveEmail ? localStorage.getItem(`dau_avatar_${effectiveEmail}`) : "") ||
@@ -2497,14 +2822,17 @@ function readCurrentUserProfile() {
     "";
 
   return {
-    ...DEFAULT_OWNER_USER,
-    id: auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${effectiveEmail || "local"}`, "usr"),
-    uid: auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${effectiveEmail || "local"}`, "usr"),
+    id: auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${effectiveEmail}`, "usr"),
+    uid: auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid, "usr") : sanitizeId(`usr_${effectiveEmail}`, "usr"),
     email: effectiveEmail,
     role: isOwnerAddress(effectiveEmail) && verified ? "admin" : "user",
     verified,
+    notifications_enabled: true,
+    preferred_language: "العربية",
     avatar_url: resolvedAvatar,
-    full_name: savedName || auth.currentUser?.displayName || (effectiveEmail ? effectiveEmail.split("@")[0] : DEFAULT_OWNER_USER.full_name),
+    full_name: savedName || auth.currentUser?.displayName || (effectiveEmail ? effectiveEmail.split("@")[0] : ""),
+    created_date: new Date().toISOString(),
+    updated_date: new Date().toISOString(),
   };
 }
 
@@ -2526,6 +2854,9 @@ function writeCurrentUserProfile(profile) {
     }
   } catch {}
 }
+
+// Complete any pending mobile redirect sign-in on boot
+getRedirectResult(auth).catch(() => {});
 
 // Keep user profile synced when Firebase Auth state changes
 onAuthStateChanged(auth, async (fbUser) => {
@@ -3470,6 +3801,21 @@ const entitiesProxy = new Proxy(entitiesMap, {
 export const base44 = {
   entities: entitiesProxy,
 
+  async refreshCatalogBundle() {
+    const prevTs = _bundleMemCache?.updatedAt || "";
+    const res = await fetchFirestoreCatalogBundle({ force: true });
+    if (res?.fromRemote && res.bundle) {
+      const nextTs = res.bundle.updatedAt || "";
+      if (typeof window !== "undefined" && (!prevTs || nextTs !== prevTs)) {
+        for (const col of ["app_settings", "books", "videos", "video_channels", "social_channels"]) {
+          window.dispatchEvent(new CustomEvent("dau_bundle_remote_updated", { detail: { entity: col } }));
+        }
+      }
+      return { ok: true, changed: !prevTs || nextTs !== prevTs, updatedAt: nextTs };
+    }
+    return { ok: false, changed: false, updatedAt: prevTs };
+  },
+
   startRealtimeCatalogSync() {
     const unsubs = [
       BookEntity.subscribeRealtime?.(),
@@ -3643,6 +3989,15 @@ export const base44 = {
           code === "auth/operation-not-supported-in-this-environment" ||
           code === "auth/popup-blocked"
         ) {
+          const inIframe = typeof window !== "undefined" && window.self !== window.top;
+          const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+          const inWebView = /;\s*wv\)/i.test(ua) || (typeof window !== "undefined" && Boolean(window.Capacitor?.isNativePlatform?.()));
+          if (!inIframe && !inWebView && code === "auth/popup-blocked") {
+            try {
+              await signInWithRedirect(auth, basicGoogleProvider);
+              return null;
+            } catch {}
+          }
           const err = new Error("تعذر فتح نافذة تسجيل الدخول عبر Google في هذا المتصفح. يمكنك استخدام تسجيل الدخول برمز التحقق (OTP).");
           err.code = "WEBVIEW_GOOGLE_BLOCKED";
           throw err;

@@ -64,10 +64,14 @@ export default function DevBranding() {
         youtube_label: youtubeLabel,
         youtube_sub: youtubeSub,
       });
-      await flushAllPendingSettings().catch(() => {});
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-      toast.success("تم حفظ الهوية البصرية ✓");
+      const res = await flushAllPendingSettings();
+      if (res?.ok) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2000);
+        toast.success("تم حفظ الهوية البصرية ومزامنتها لجميع الأجهزة ✓");
+      } else {
+        toast.warning("تم الحفظ محلياً — تعذر المزامنة السحابية حالياً، حاول مرة أخرى");
+      }
     } catch (err) {
       toast.error(err?.message || "فشل حفظ الهوية البصرية");
     } finally {

@@ -188,28 +188,41 @@ async function startServer() {
   const serializeServerBundleUnderLimit = (rawBundle: any, maxChars = 460000): string => {
     let serialized = JSON.stringify(rawBundle);
     if (serialized.length <= maxChars) return serialized;
-    const stripHeavyField = (val: any, limit: number) =>
-      typeof val === 'string' && val.startsWith('data:') && val.length > limit ? '' : val;
+    const stripHeavyField = (val: any, limit: number) => {
+      if (typeof val !== 'string') return val;
+      if (val.startsWith('data:') && val.length > limit) return '';
+      if (limit <= 4000 && val.length > Math.max(limit, 800)) return val.slice(0, Math.max(limit, 800));
+      return val;
+    };
 
-    for (const dataLimit of [60000, 20000, 4000, 0]) {
+    for (const dataLimit of [60000, 20000, 4000, 1000, 0]) {
       const compacted = {
         ...rawBundle,
         collections: {
           app_settings: (rawBundle.collections?.app_settings || []).map((s: any) => ({
             ...s,
-            setting_value: stripHeavyField(s?.setting_value, dataLimit || 30000),
+            setting_value: stripHeavyField(s?.setting_value, dataLimit || 15000),
             previous_value: null,
+            description: null,
           })),
           books: (rawBundle.collections?.books || []).map((b: any) => {
             const { toc: _omitToc, ...rest } = b || {};
             return {
               ...rest,
+              description:
+                dataLimit === 0 && typeof rest.description === 'string' && rest.description.length > 350
+                  ? rest.description.slice(0, 350)
+                  : rest.description,
               cover_image: stripHeavyField(rest.cover_image, dataLimit),
               pdf_url: stripHeavyField(rest.pdf_url, dataLimit),
             };
           }),
           videos: (rawBundle.collections?.videos || []).map((v: any) => ({
             ...v,
+            description:
+              dataLimit === 0 && typeof v?.description === 'string' && v.description.length > 250
+                ? v.description.slice(0, 250)
+                : v?.description,
             thumbnail: stripHeavyField(v?.thumbnail, dataLimit),
             video_url: stripHeavyField(v?.video_url, dataLimit),
           })),
@@ -229,32 +242,23 @@ async function startServer() {
     return serialized;
   };
 
-  // Asynchronously push compact catalog bundle (1 single Firestore document: app_settings/set___live_catalog_bundle__)
-  // so Android/Google Play app devices receive all Developer Panel edits in 1 Firestore read unit!
-  let serverFirestoreDb: any = null;
+  // Push compact catalog bundle (1 single Firestore document: app_settings/set___live_catalog_bundle__)
+  // via direct Firestore REST API v1 so Android/Google Play and all secondary devices receive edits reliably!
+  const getServerFirestoreBundleRestUrl = () => {
+    const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf-8');
+    const cfg = JSON.parse(cfgRaw);
+    const projectId = encodeURIComponent(cfg.projectId || '');
+    const databaseId = encodeURIComponent(cfg.firestoreDatabaseId || '(default)');
+    const apiKey = encodeURIComponent(cfg.apiKey || '');
+    return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/app_settings/set___live_catalog_bundle__?key=${apiKey}`;
+  };
+
   let bundlePushTimer: ReturnType<typeof setTimeout> | null = null;
   const scheduleServerFirestoreBundlePush = (store: LiveCatalogStore = liveCatalogCache) => {
     if (bundlePushTimer) clearTimeout(bundlePushTimer);
     bundlePushTimer = setTimeout(async () => {
       bundlePushTimer = null;
       try {
-        if (!serverFirestoreDb) {
-          const { initializeApp, getApps, getApp } = await import('firebase/app');
-          const { getFirestore, initializeFirestore } = await import('firebase/firestore');
-          const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf-8');
-          const cfg = JSON.parse(cfgRaw);
-          const fbApp = getApps().length ? getApp() : initializeApp(cfg);
-          try {
-            serverFirestoreDb = initializeFirestore(
-              fbApp,
-              { experimentalAutoDetectLongPolling: true },
-              cfg.firestoreDatabaseId
-            );
-          } catch {
-            serverFirestoreDb = getFirestore(fbApp, cfg.firestoreDatabaseId);
-          }
-        }
-        const { doc, setDoc } = await import('firebase/firestore');
         const deletedSet = new Set(store.deletedIds || []);
         const compactPayload = {
           collections: {
@@ -277,21 +281,68 @@ async function startServer() {
         const serializedBundle = serializeServerBundleUnderLimit(compactPayload, 460000);
         if (serializedBundle.length <= 490000) {
           const now = new Date().toISOString();
-          await setDoc(doc(serverFirestoreDb, 'app_settings', 'set___live_catalog_bundle__'), {
-            id: 'set___live_catalog_bundle__',
-            setting_key: '__live_catalog_bundle__',
-            setting_value: serializedBundle,
-            setting_type: 'json_bundle',
-            changed_by: 'daraltawhid25@gmail.com',
-            created_date: '2026-01-01T00:00:00.000Z',
-            updated_date: now,
+          const url = getServerFirestoreBundleRestUrl();
+          const res = await fetch(url, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fields: {
+                id: { stringValue: 'set___live_catalog_bundle__' },
+                setting_key: { stringValue: '__live_catalog_bundle__' },
+                setting_value: { stringValue: serializedBundle },
+                setting_type: { stringValue: 'json_bundle' },
+                changed_by: { stringValue: 'daraltawhid25@gmail.com' },
+                created_date: { stringValue: '2026-01-01T00:00:00.000Z' },
+                updated_date: { stringValue: now },
+              },
+            }),
           });
+          if (!res.ok) {
+            const errTxt = await res.text().catch(() => '');
+            console.warn('[catalog-store] Server Firestore REST bundle push failed:', res.status, errTxt.slice(0, 200));
+          }
         }
       } catch (err: any) {
         console.warn('[catalog-store] Server Firestore bundle push skipped:', err?.message || err);
       }
-    }, 350);
+    }, 150);
   };
+
+  // Hydrate server liveCatalogCache from Firestore bundle once on startup via REST if Firestore is newer
+  (async () => {
+    try {
+      const url = getServerFirestoreBundleRestUrl();
+      const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+      if (!res.ok) return;
+      const docJson: any = await res.json().catch(() => null);
+      const rawJson = docJson?.fields?.setting_value?.stringValue;
+      if (rawJson && typeof rawJson === 'string') {
+        const parsed = JSON.parse(rawJson);
+        if (parsed?.collections && parsed?.updatedAt) {
+          const localTs = String(liveCatalogCache.updatedAt || '');
+          const remoteTs = String(parsed.updatedAt || '');
+          if (!localTs || remoteTs > localTs) {
+            const mergedDeleted = Array.from(
+              new Set([...(liveCatalogCache.deletedIds || []), ...(parsed.deletedIds || [])])
+            );
+            const nextStore: LiveCatalogStore = {
+              collections: {
+                ...liveCatalogCache.collections,
+                ...parsed.collections,
+              },
+              deletedIds: mergedDeleted,
+              updatedAt: remoteTs,
+            };
+            const serialized = JSON.stringify(nextStore, null, 2);
+            try {
+              atomicWriteJsonFile(primaryCatalogStorePath, serialized);
+            } catch {}
+            liveCatalogCache = nextStore;
+          }
+        }
+      }
+    } catch {}
+  })();
 
   const writeLiveCatalogStore = (store: LiveCatalogStore): { ok: boolean; path?: string; error?: string } => {
     store.updatedAt = new Date().toISOString();

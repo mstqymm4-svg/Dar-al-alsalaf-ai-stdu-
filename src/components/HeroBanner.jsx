@@ -189,9 +189,9 @@ export default function HeroBanner() {
       initial={{ opacity: 0, y: 30 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.6 }}
-      className="py-12 md:py-20">
+      className="py-4 sm:py-8 md:py-14">
 
-      <div className="relative overflow-hidden rounded-3xl min-h-[300px] md:min-h-[360px] flex items-center">
+      <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl min-h-[220px] sm:min-h-[290px] md:min-h-[360px] flex items-center">
         {/* Background layer */}
         {renderBg()}
 
@@ -204,25 +204,25 @@ export default function HeroBanner() {
         {/* Subtle Islamic decoration */}
         {!["video_mp4", "video_webm"].includes(s.bgType) &&
         <div className="absolute inset-0 pointer-events-none">
-            <div className="absolute top-6 right-10 text-7xl opacity-10 text-white select-none">﷽</div>
-            <div className="absolute bottom-4 left-8 text-5xl opacity-10 text-white select-none">☪</div>
+            <div className="absolute top-4 sm:top-6 right-5 sm:right-10 text-5xl sm:text-7xl opacity-10 text-white select-none">﷽</div>
+            <div className="absolute bottom-3 sm:bottom-4 left-5 sm:left-8 text-4xl sm:text-5xl opacity-10 text-white select-none">☪</div>
           </div>
         }
 
         {/* Content */}
-        <div className="relative z-10 max-w-2xl p-8 md:p-14 w-full">
-          <h1 className="mb-4 text-3xl font-black leading-tight md:text-5xl text-white drop-shadow-lg">
+        <div className="relative z-10 max-w-2xl p-5 sm:p-8 md:p-14 w-full">
+          <h1 className="mb-3 sm:mb-4 text-2xl sm:text-3xl font-black leading-tight md:text-5xl text-white drop-shadow-lg">
             {(t.langCode === "ar" && s.title) || t.heroTitle}
           </h1>
-          <p className="mb-8 text-base leading-relaxed opacity-90 md:text-lg max-w-lg text-white/90 drop-shadow">
+          <p className="mb-5 sm:mb-8 text-sm sm:text-base leading-relaxed opacity-90 md:text-lg max-w-lg text-white/90 drop-shadow">
             {(t.langCode === "ar" && s.subtitle) || t.heroSub}
           </p>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <Link
               to={s.btnLink || "/books"}
-              className="inline-flex items-center gap-2 px-6 py-3 bg-accent text-accent-foreground font-bold text-sm hover:opacity-90 transition-opacity shadow-lg rounded-[4px_24px_4px_28px]">
+              className="inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 min-h-[42px] bg-accent text-accent-foreground font-bold text-xs sm:text-sm hover:opacity-90 transition-opacity shadow-lg rounded-[4px_24px_4px_28px]">
               {(t.langCode === "ar" && s.btnText) || t.browseLib}
-              <ArrowLeft className="w-4 h-4" />
+              <ArrowLeft className="w-4 h-4 shrink-0" />
             </Link>
             {(() => {
               const yt = read("youtube_url");
@@ -230,7 +230,7 @@ export default function HeroBanner() {
               const yl = (t.langCode === "ar" && rawYl && rawYl !== "قناتنا على يوتيوب") ? rawYl : t.youtubeBtn;
               return yt ? (
                 <a href={yt} target="_blank" rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-5 py-3 bg-white/15 text-white font-semibold text-sm hover:bg-white/25 transition-colors rounded-[4px_20px_4px_20px] backdrop-blur-sm">
+                className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 sm:py-3 min-h-[42px] bg-white/15 text-white font-semibold text-xs sm:text-sm hover:bg-white/25 transition-colors rounded-[4px_20px_4px_20px] backdrop-blur-sm">
                   ▶ {yl}
                 </a>
               ) : null;

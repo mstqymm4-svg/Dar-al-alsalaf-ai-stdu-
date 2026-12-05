@@ -134,7 +134,7 @@ export default function BookDetails() {
         
         {/* Cover */}
         <div className="md:col-span-1">
-          <div className="aspect-[3/4] rounded-2xl overflow-hidden bg-gradient-to-br from-primary/15 to-primary/5 border border-border flex items-center justify-center shadow-lg shadow-primary/10">
+          <div className="aspect-[3/4] max-w-[230px] sm:max-w-[260px] md:max-w-none mx-auto md:mx-0 rounded-2xl overflow-hidden bg-gradient-to-br from-primary/15 to-primary/5 border border-border flex items-center justify-center shadow-lg shadow-primary/10">
             {book.cover_image ?
             <SmartImage src={book.cover_image} alt={book.title} className="w-full h-full object-cover" fallback={() => <BookOpen className="w-16 h-16 text-primary/30" />} /> :
 
@@ -144,13 +144,13 @@ export default function BookDetails() {
         </div>
 
         {/* Details */}
-        <div className="md:col-span-2">
-          <div className="flex items-start justify-between gap-4 mb-4">
-            <div>
+        <div className="md:col-span-2 min-w-0">
+          <div className="flex items-start justify-between gap-3 sm:gap-4 mb-4">
+            <div className="min-w-0 flex-1">
               <span className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full bg-primary/10 font-semibold mb-3 text-[hsl(var(--primary))]">
                 {catLabel(book.category, t.langCode)}
               </span>
-              <h1 className="text-2xl md:text-3xl font-black text-foreground leading-tight">{book.title}</h1>
+              <h1 className="text-xl sm:text-2xl md:text-3xl font-black text-foreground leading-tight break-words">{book.title}</h1>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button

@@ -339,10 +339,11 @@ export default function Favorites() {
           <VideoPlayer
             video={playingVideo}
             onClose={() => setPlayingVideo(null)}
-            playlist={filteredVideos.filter(
+            allVideos={filteredVideos.filter(
               (v) => v.video_type !== "short" && !v.youtube_url?.includes("/shorts/")
             )}
-            onSelectVideo={handlePlayVideo}
+            isFav={videoFavIds.includes(playingVideo.id)}
+            onToggleFav={(vid) => handleToggleVideoFav(typeof vid === "string" ? vid : vid?.id)}
           />
         )}
 
@@ -351,10 +352,10 @@ export default function Favorites() {
           <ShortsPlayerModal
             initialVideo={playingShort}
             shortsList={allShorts.length > 0 ? allShorts : [playingShort]}
-            channelsById={channelsById}
-            isOpen={Boolean(playingShort)}
+            channels={channels}
+            favSet={new Set(videoFavIds)}
+            onToggleFav={(vid) => handleToggleVideoFav(typeof vid === "string" ? vid : vid?.id)}
             onClose={() => setPlayingShort(null)}
-            user={user}
           />
         )}
       </div>

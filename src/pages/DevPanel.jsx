@@ -397,7 +397,7 @@ export default function DevPanel() {
             animate={{ width: 256, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="shrink-0 fixed md:relative top-14 md:top-0 bottom-0 right-0 bg-card border-l border-border flex flex-col overflow-hidden z-40 shadow-2xl md:shadow-none"
+            className="shrink-0 fixed md:relative top-14 md:top-0 bottom-0 right-0 max-w-[85vw] bg-card border-l border-border flex flex-col overflow-hidden z-40 shadow-2xl md:shadow-none"
             style={{ width: 256 }}
           >
             {/* Sidebar Header */}
@@ -497,16 +497,16 @@ export default function DevPanel() {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col md:overflow-hidden">
         {/* Top bar */}
-        <header className="sticky top-14 md:static z-20 bg-card border-b border-border px-4 py-3 flex items-center gap-3 shrink-0">
+        <header className="sticky top-14 md:static z-20 bg-card border-b border-border px-2.5 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
           <button onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="p-2 rounded-lg hover:bg-muted transition-colors">
+            className="p-2 rounded-lg hover:bg-muted transition-colors shrink-0">
             {sidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
-          <div className="flex items-center gap-2">
-            {(() => { const t = TABS.find(t => t.id === activeTab); return t ? <><t.icon className="w-4 h-4 text-primary" /><h1 className="font-bold text-sm">{t.label}</h1></> : null; })()}
+          <div className="flex items-center gap-2 min-w-0">
+            {(() => { const t = TABS.find(t => t.id === activeTab); return t ? <><t.icon className="w-4 h-4 text-primary shrink-0" /><h1 className="font-bold text-sm truncate">{t.label}</h1></> : null; })()}
           </div>
-          <div className="flex-1" />
-          <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-[8px]" />
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <Button
               variant="outline"
               size="sm"

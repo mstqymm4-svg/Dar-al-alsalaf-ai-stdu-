@@ -327,14 +327,25 @@ const ls = {
 };
 
 // ─── DB helpers ───────────────────────────────────────────────────────────────
-async function dbGetAllWithMeta() {
+async function dbGetAllWithMeta(forceRemote = false) {
   try {
-    const rows = await entities.AppSettings.list('-updated_date', 1000);
+    let rows;
+    if (forceRemote && typeof entities.AppSettings.syncFromServer === "function") {
+      rows = await entities.AppSettings.syncFromServer();
+      if (Array.isArray(rows)) {
+        rows = [...rows].sort((a, b) =>
+          String(b?.updated_date || "").localeCompare(String(a?.updated_date || ""))
+        );
+      }
+    } else {
+      rows = await entities.AppSettings.list('-updated_date', 1000);
+    }
     const map = {};
     const timestamps = {};
     // rows are sorted newest-first (-updated_date): only take the first (newest) entry per setting_key
-    rows.forEach((r) => {
+    (rows || []).forEach((r) => {
       if (
+        r &&
         r.setting_key &&
         !String(r.setting_key).startsWith("__live_") &&
         !String(r.setting_key).startsWith("set___live_") &&
@@ -859,8 +870,8 @@ export async function loadSettings(userEmail) {
   applySettingsToDom(_cache);
   dispatchChange();
 
-  // 2. Load from DB and merge without clobbering locally saved or dirty edits
-  const dbRes = await dbGetAllWithMeta();
+  // 2. Load from DB (force fresh Firestore bundle read so secondary devices get latest DevPanel edits immediately)
+  const dbRes = await dbGetAllWithMeta(true);
   const dbData = dbRes?.map;
   if (dbData && Object.keys(dbData).length > 0) {
     const merged = { ...DEFAULT_SETTINGS, ...dbData };
@@ -915,13 +926,13 @@ export async function loadSettings(userEmail) {
 }
 
 let _isRefreshingRemoteSettings = false;
-async function refreshSettingsFromRemote() {
-  if (_isRefreshingRemoteSettings) return;
+export async function refreshSettingsFromRemote(forceRemote = false) {
+  if (_isRefreshingRemoteSettings) return false;
   _isRefreshingRemoteSettings = true;
   try {
-    const dbRes = await dbGetAllWithMeta();
+    const dbRes = await dbGetAllWithMeta(forceRemote);
     const dbData = dbRes?.map;
-    if (!dbData || Object.keys(dbData).length === 0) return;
+    if (!dbData || Object.keys(dbData).length === 0) return false;
     const merged = { ...DEFAULT_SETTINGS, ...dbData };
     const latestLocal = ls.getAll();
     const savedKeys = readSavedKeysSet();
@@ -941,7 +952,7 @@ async function refreshSettingsFromRemote() {
       if (k in latestLocal && latestLocal[k] !== undefined && latestLocal[k] !== null) {
         const localTs = localTsMap[k] || "";
         const dbTs = dbTsMap[k] || "";
-        if (!dbTs || (localTs && localTs > dbTs) || _inFlightSaves.has(k)) {
+        if ((localTs && dbTs && localTs > dbTs) || _inFlightSaves.has(k)) {
           merged[k] = String(latestLocal[k]);
         } else if (dbTs) {
           recordKeyTimestamp(k, dbTs);
@@ -957,25 +968,29 @@ async function refreshSettingsFromRemote() {
 
     const changed = Object.keys(merged).some((k) => (_cache[k] ?? "") !== (merged[k] ?? "")) ||
       Object.keys(_cache).some((k) => !(k in merged));
-    if (!changed) return;
+    if (!changed) return false;
 
     _cache = merged;
     ls.setAll(_cache);
     applySettingsToDom(_cache);
     dispatchChange();
+    return true;
   } catch {
     // ignore refresh failures
+    return false;
   } finally {
     _isRefreshingRemoteSettings = false;
   }
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("dau_content_changed", (e) => {
+  const onRemoteSettingsSignal = (e) => {
     if (e?.detail?.entity === "app_settings") {
-      refreshSettingsFromRemote();
+      refreshSettingsFromRemote(false);
     }
-  });
+  };
+  window.addEventListener("dau_content_changed", onRemoteSettingsSignal);
+  window.addEventListener("dau_bundle_remote_updated", onRemoteSettingsSignal);
 }
 
 /** Get all current settings */

@@ -676,28 +676,30 @@ export default function Videos() {
             </div>
 
             {/* Sort Dropdown & Randomize Discovery Button */}
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 text-xs text-muted-foreground w-full sm:w-auto">
               <button
                 onClick={handleRefreshDiscovery}
                 title={t.refreshSuggestionsTip || "تحديث الاقتراحات"}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 font-bold text-xs transition-all active:scale-95"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 font-bold text-xs transition-all active:scale-95 shrink-0"
               >
                 <Shuffle className="w-3.5 h-3.5" />
                 <span>{t.refreshSuggestionsTip || "تحديث الاقتراحات"}</span>
               </button>
-              <ArrowUpDown className="w-3.5 h-3.5 text-primary mr-1" />
-              <span className="hidden sm:inline">{t.sortBy || "الترتيب"}:</span>
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                className="bg-muted/70 border border-border rounded-lg px-2.5 py-1 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-              >
-                <option value="discovery">{t.smartRandomSort || "اقتراحات متنوعة (ذكي)"}</option>
-                <option value="newest">{t.sortNewest || "الأحدث أولاً"}</option>
-                <option value="oldest">{t.sortOldest || "الأقدم أولاً"}</option>
-                <option value="duration">{t.sortDuration || "الأطول مدة"}</option>
-                <option value="title">{t.sortTitle || "العنوان (أبجدياً)"}</option>
-              </select>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ArrowUpDown className="w-3.5 h-3.5 text-primary shrink-0" />
+                <span className="hidden sm:inline shrink-0">{t.sortBy || "الترتيب"}:</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  className="bg-muted/70 border border-border rounded-lg px-2 py-1 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary max-w-[175px] sm:max-w-none"
+                >
+                  <option value="discovery">{t.smartRandomSort || "اقتراحات متنوعة (ذكي)"}</option>
+                  <option value="newest">{t.sortNewest || "الأحدث أولاً"}</option>
+                  <option value="oldest">{t.sortOldest || "الأقدم أولاً"}</option>
+                  <option value="duration">{t.sortDuration || "الأطول مدة"}</option>
+                  <option value="title">{t.sortTitle || "العنوان (أبجدياً)"}</option>
+                </select>
+              </div>
             </div>
           </div>
 

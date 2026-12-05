@@ -12,7 +12,7 @@ export default function About() {
   const rawName = (getSetting("app_name") || "").trim();
   const rawSub = (getSetting("app_subtitle") || "").trim();
   const appName =
-    rawName && rawName !== "." && rawName !== "المكتبة الدينية" && rawName.toUpperCase() !== "DAR AL ULOOM"
+    t.langCode === "ar" && rawName && rawName !== "." && rawName !== "المكتبة الدينية" && rawName.toUpperCase() !== "DAR AL ULOOM"
       ? rawName
       : (t.brandName || t.appName || "DAR AL TAWHID");
   const appSubtitle =

@@ -68,25 +68,47 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
 
     if (!res.ok && res.data?.requiresGmailAuth) {
       const authRes = await googleSignIn();
+      const authedUser = authRes?.user;
+      const authedEmail = (authedUser?.email || "").toLowerCase().trim();
       token = authRes?.accessToken || null;
-      if (!token) {
+
+      if (token) {
+        res = await fetchApiJson("/api/send-otp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ email: targetEmail }),
+        });
+      }
+
+      if (
+        authedEmail &&
+        authedEmail === targetEmail.toLowerCase().trim() &&
+        (!res.ok || res.data?.verifiedViaGoogleOAuth)
+      ) {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            success: true,
+            verifiedViaGoogleOAuth: true,
+            email: authedEmail,
+          },
+        };
+      }
+
+      if (!token && !authedEmail) {
         return {
           ok: false,
           status: 401,
           data: {
             success: false,
-            error: "يرجى إتمام تسجيل الدخول بحساب Google لإرسال رمز التحقق إلى بريدك الإلكتروني.",
+            error: t.googleAuthRequired || "يرجى إتمام تسجيل الدخول بحساب Google لتوثيق بريدك الإلكتروني.",
           },
         };
       }
-      res = await fetchApiJson("/api/send-otp", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ email: targetEmail }),
-      });
     }
     return res;
   };
@@ -117,6 +139,24 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
             : (data?.error || t.sendFailed || "فشل إرسال رمز التحقق");
         setErrorMsg(errText);
         toast.error(errText);
+        return;
+      }
+
+      if (data.verifiedViaGoogleOAuth) {
+        try {
+          localStorage.setItem(`email_verified_${targetEmail}`, "true");
+          localStorage.removeItem("dau_logged_out");
+        } catch {}
+        setAccountEmail(targetEmail);
+        try {
+          await base44.auth.signInWithVerifiedEmail(targetEmail);
+        } catch {}
+        setVerifiedEmail(targetEmail);
+        setStep("verified");
+        toast.success(t.evSuccess || "تم توثيق البريد الإلكتروني بنجاح ✓");
+        if (onEmailVerified) {
+          onEmailVerified(targetEmail);
+        }
         return;
       }
 

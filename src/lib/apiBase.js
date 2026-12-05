@@ -63,7 +63,7 @@ export function getApiCandidateUrls(path) {
   const cleanPath = !path ? "" : path.startsWith("/") ? path : `/${path}`;
   const bases = IS_NATIVE_APP
     ? Array.from(new Set([API_BASE, ...FALLBACK_REMOTE_APIS].filter(Boolean)))
-    : [API_BASE || ""];
+    : Array.from(new Set([API_BASE || "", ...FALLBACK_REMOTE_APIS]));
   return bases.map((b) => `${String(b || "").replace(/\/+$/, "")}${cleanPath}`);
 }
 
@@ -80,9 +80,9 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
 
   const candidateBases = IS_NATIVE_APP
     ? Array.from(new Set([API_BASE, ...FALLBACK_REMOTE_APIS].filter(Boolean)))
-    : [API_BASE];
+    : Array.from(new Set([API_BASE || "", ...FALLBACK_REMOTE_APIS]));
 
-  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.min(timeoutMs, 3500) : timeoutMs;
+  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.max(timeoutMs, 15000) : Math.max(timeoutMs, 12000);
 
   let lastError = null;
   for (const base of candidateBases) {

@@ -71,12 +71,16 @@ export default function DevTheme() {
 
   const handleApply = async (modeId) => {
     setMode(modeId);
-    await flushAllPendingSettings().catch(() => {});
-    toast.success(
-      modeId === "dark" ? "🌙 تم تفعيل الوضع الليلي على جميع الصفحات" :
-      modeId === "light" ? "☀️ تم تفعيل الوضع الفاتح على جميع الصفحات" :
-      "🔄 تم تفعيل الوضع التلقائي حسب الجهاز"
-    );
+    const res = await flushAllPendingSettings();
+    if (res?.ok) {
+      toast.success(
+        modeId === "dark" ? "🌙 تم تفعيل الوضع الليلي ومزامنته لجميع الأجهزة ✓" :
+        modeId === "light" ? "☀️ تم تفعيل الوضع الفاتح ومزامنته لجميع الأجهزة ✓" :
+        "🔄 تم تفعيل الوضع التلقائي ومزامنته لجميع الأجهزة ✓"
+      );
+    } else {
+      toast.warning("تم التغيير محلياً — تعذر المزامنة السحابية حالياً، تحقق من الاتصال");
+    }
   };
 
   return (

@@ -272,11 +272,11 @@ export default function Books() {
         )}
 
         {/* Controls / Stats Row */}
-        <div className="flex items-center justify-between mb-5 gap-2">
+        <div className="flex flex-wrap items-center justify-between mb-5 gap-2.5">
           <p className="text-sm text-muted-foreground shrink-0 font-medium">
             {filteredBooks.length} {t.booksCount}
           </p>
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
             {preferredLanguage !== "الكل" && (
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-xs text-muted-foreground">
@@ -306,7 +306,7 @@ export default function Books() {
 
         {/* Books Content: Grid vs List */}
         {viewMode === "grid" ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
             {filteredBooks.map((book) => (
               <BookCard
                 key={book.id}

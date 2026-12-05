@@ -65,21 +65,28 @@ export default function Layout() {
           label,
         };
       }),
-    ...(showDevNav ? [{ path: "/dev", icon: Code, label: "Dev" }] : []),
+    ...(showDevNav ? [{ path: "/dev", icon: Code, label: t.devPanel || "Dev" }] : []),
   ];
 
   const cleanNameOverride = (appNameOverride ?? "").trim();
   const cleanSubOverride = (appSubtitleOverride ?? "").trim();
+  const isDefaultArName =
+    !cleanNameOverride ||
+    cleanNameOverride === "المكتبة الدينية" ||
+    cleanNameOverride === "دار التوحيد" ||
+    cleanNameOverride === "دار التوحيد والسنة";
   const displayAppName =
-    !cleanNameOverride || cleanNameOverride === "."
+    cleanNameOverride === "."
       ? ""
-      : cleanNameOverride !== "المكتبة الدينية"
+      : t.langCode === "ar" && cleanNameOverride && cleanNameOverride !== "المكتبة الدينية"
         ? cleanNameOverride
-        : t.appName;
+        : !isDefaultArName && t.langCode === "ar"
+          ? cleanNameOverride
+          : t.appName;
   const displayAppSubtitle =
-    !cleanSubOverride || cleanSubOverride === "."
+    cleanSubOverride === "."
       ? ""
-      : t.langCode === "ar" && cleanSubOverride !== "نور العلم والمعرفة"
+      : t.langCode === "ar" && cleanSubOverride && cleanSubOverride !== "نور العلم والمعرفة"
         ? cleanSubOverride
         : t.appSubtitle;
 
@@ -90,7 +97,7 @@ export default function Layout() {
 
   useEffect(() => {
     const html = document.documentElement;
-    html.setAttribute("dir", t.dir || "rtl");
+    html.setAttribute("dir", "rtl");
     html.setAttribute("lang", t.langCode || "ar");
     if (t.fontFamily) {
       html.style.setProperty("--font-app", t.fontFamily);
@@ -100,7 +107,7 @@ export default function Layout() {
 
   return (
     <div
-      dir={t.dir}
+      dir="rtl"
       lang={t.langCode}
       className="min-h-screen min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip flex flex-col bg-background"
       style={{ fontFamily: t.fontFamily }}
@@ -160,14 +167,14 @@ export default function Layout() {
 
       {/* Bottom Nav — Mobile & Small Tablet Only */}
       <nav id="bottom-nav" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-card/95 backdrop-blur-sm border-t border-border shadow-lg shadow-black/5">
-        <div className="flex items-center justify-around py-1 px-1 sm:px-2 safe-area-bottom">
+        <div className="max-w-lg mx-auto flex items-center justify-around py-1 px-1 sm:px-3 safe-area-bottom">
           {navItems.map((item) => {
             const isActive = location.pathname === item.path;
             return (
               <Link
                 key={item.path}
                 to={item.path}
-                className={`relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl transition-all duration-200 ${
+                className={`relative flex-1 min-w-0 min-h-[48px] flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl transition-all duration-200 ${
                 isActive ? "text-primary font-bold" : "text-muted-foreground"}`
                 }>
                 <item.icon className={`w-5 h-5 shrink-0 transition-transform ${isActive ? "fill-primary/20 scale-110" : ""}`} />
@@ -179,14 +186,11 @@ export default function Layout() {
 
       {/* Footer — Desktop Only */}
       <footer className="hidden md:block border-t border-border bg-card/50 mt-auto">
-       <div className="max-w-7xl sm:px-6 lg:px-8 py-6 px-6">
-         <div className="flex items-center justify-between">
+       <div className="max-w-7xl mx-auto sm:px-6 lg:px-8 py-6 px-6">
+         <div className="flex items-center justify-between gap-4">
            <p className="text-xs text-muted-foreground">© {new Date().getFullYear()} {displayAppName}</p>
            <nav className="flex items-center gap-5">
-             <Link to="/about" className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">{t.aboutTitle} 
-
-
-              </Link>
+             <Link to="/about" className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">{t.aboutTitle}</Link>
              <Link to="/contact" className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">
                <MessageCircle className="w-3.5 h-3.5" />
                {t.contactTitle}

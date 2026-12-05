@@ -22,6 +22,8 @@ import {
   downloadVideoForOffline,
   removeOfflineVideo,
 } from "@/lib/offlineDB";
+import { useT } from "@/lib/i18n";
+import { catLabel } from "@/lib/i18n-terms";
 
 function fmt(s) {
   if (!s || isNaN(s) || s < 0) return "0:00";
@@ -41,6 +43,7 @@ export default function VideoPlayer({
   isFav: initialIsFav = false,
   onToggleFav,
 }) {
+  const t = useT();
   const [currentVideo, setCurrentVideo] = useState(initialVideo);
   const videoId = useMemo(
     () => extractVideoId(currentVideo?.youtube_url),
@@ -243,25 +246,25 @@ export default function VideoPlayer({
           URL.revokeObjectURL(offlineBlobUrl);
           setOfflineBlobUrl(null);
         }
-        toast.success("تم حذف الفيديو من التنزيلات بدون إنترنت");
+        toast.success(t.removedOfflineVideo || t.offlineDeleted || "تم حذف الفيديو من التنزيلات بدون إنترنت");
       } catch {
-        toast.error("تعذر حذف الفيديو");
+        toast.error(t.offlineDeleteError || "تعذر حذف الفيديو");
       }
       return;
     }
 
     setDownloadingOffline(true);
     setDownloadProgress(5);
-    const toastId = toast.loading("جاري تنزيل الفيديو للمشاهدة بدون إنترنت...");
+    const toastId = toast.loading(t.downloadingOffline || "جاري تنزيل الفيديو للمشاهدة بدون إنترنت...");
 
     try {
       await downloadVideoForOffline(currentVideo, (pct) => {
         setDownloadProgress(pct);
       });
       setIsOfflineSaved(true);
-      toast.success("تم حفظ الفيديو للمشاهدة بدون إنترنت!", { id: toastId });
+      toast.success(t.savedVideoOfflineSuccess || t.savedOfflineSuccess || "تم حفظ الفيديو للمشاهدة بدون إنترنت!", { id: toastId });
     } catch (err) {
-      toast.error(err?.message || "تعذر تنزيل الفيديو حالياً", { id: toastId });
+      toast.error(err?.message || t.downloadVideoFailed || "تعذر تنزيل الفيديو حالياً", { id: toastId });
     } finally {
       setDownloadingOffline(false);
       setDownloadProgress(0);
@@ -968,7 +971,7 @@ export default function VideoPlayer({
   const handleShare = async () => {
     const shareUrl = currentVideo?.youtube_url || window.location.href;
     const shareData = {
-      title: currentVideo?.title || "دار التوحيد",
+      title: currentVideo?.title || t.appName || "DAR AL TAWHID",
       text: currentVideo?.title || "",
       url: shareUrl,
     };
@@ -977,7 +980,7 @@ export default function VideoPlayer({
         await navigator.share(shareData);
       } else {
         await navigator.clipboard.writeText(shareUrl);
-        toast.success("تم نسخ رابط الفيديو");
+        toast.success(t.linkCopied || "تم نسخ رابط الفيديو");
       }
     } catch {}
   };
@@ -1025,12 +1028,12 @@ export default function VideoPlayer({
               {isLive ? (
                 <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold animate-pulse shrink-0">
                   <Radio className="w-3 h-3" />
-                  مباشر
+                  {t.liveBadge || "مباشر"}
                 </span>
               ) : (
                 currentVideo?.category && (
                   <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold shrink-0">
-                    {currentVideo.category}
+                    {catLabel(currentVideo.category, t.langCode)}
                   </span>
                 )
               )}
@@ -1044,25 +1047,25 @@ export default function VideoPlayer({
                 <button
                   onClick={() => switchToVideo(prevVideo)}
                   className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/80 hover:text-white text-xs font-bold transition-all"
-                  title={`السابق: ${prevVideo.title}`}
+                  title={`${t.prevVideo || "السابق"}: ${prevVideo.title}`}
                 >
                   <SkipForward className="w-3.5 h-3.5" />
-                  <span>السابق</span>
+                  <span>{t.prevVideo || "السابق"}</span>
                 </button>
               )}
               {nextVideo && (
                 <button
                   onClick={() => switchToVideo(nextVideo)}
                   className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/80 hover:text-white text-xs font-bold transition-all"
-                  title={`التالي: ${nextVideo.title}`}
+                  title={`${t.nextVideo || "التالي"}: ${nextVideo.title}`}
                 >
-                  <span>التالي</span>
+                  <span>{t.nextVideo || "التالي"}</span>
                   <SkipBack className="w-3.5 h-3.5" />
                 </button>
               )}
               <button
                 onClick={handleClosePlayer}
-                aria-label="إغلاق المشغل"
+                aria-label={t.closePlayer || "إغلاق المشغل"}
                 className="w-9 h-9 rounded-xl bg-white/10 hover:bg-red-500/20 hover:text-red-400 border border-white/10 flex items-center justify-center text-white/80 transition-all"
               >
                 <X className="w-5 h-5" />
@@ -1228,10 +1231,10 @@ export default function VideoPlayer({
                 <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
                   <AlertCircle className="w-11 h-11 text-amber-400 mb-3" />
                   <p className="text-white font-bold text-sm sm:text-base mb-1">
-                    تعذر تحميل بث الفيديو في المشغل المدمج
+                    {t.videoLoadError || "تعذر تحميل بث الفيديو في المشغل المدمج"}
                   </p>
                   <p className="text-white/60 text-xs mb-4 max-w-sm">
-                    يمكنك إعادة المحاولة أو فتح الفيديو مباشرة.
+                    {t.videoLoadErrorSub || "يمكنك إعادة المحاولة أو فتح الفيديو مباشرة."}
                   </p>
                   <div className="flex items-center gap-3">
                     <button
@@ -1239,14 +1242,14 @@ export default function VideoPlayer({
                       className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition-all"
                     >
                       <RefreshCw className="w-4 h-4" />
-                      <span>إعادة المحاولة</span>
+                      <span>{t.retryBtn || "إعادة المحاولة"}</span>
                     </button>
                     {nextVideo && (
                       <button
                         onClick={() => switchToVideo(nextVideo)}
                         className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition-all"
                       >
-                        <span>الفيديو التالي</span>
+                        <span>{t.nextVideo || "الفيديو التالي"}</span>
                         <SkipBack className="w-4 h-4" />
                       </button>
                     )}
@@ -1264,7 +1267,7 @@ export default function VideoPlayer({
                       e.stopPropagation();
                       togglePlay();
                     }}
-                    aria-label="تشغيل الفيديو"
+                    aria-label={t.playVideoLabel || "تشغيل الفيديو"}
                     className="pointer-events-auto w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center transition-all duration-200 hover:scale-110 active:scale-95 shadow-[0_0_50px_rgba(212,175,55,0.45)] bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950"
                   >
                     <Play className="w-8 h-8 fill-zinc-950 ml-0.5" />
@@ -1359,7 +1362,7 @@ export default function VideoPlayer({
                   <div className="flex items-center gap-1 sm:gap-1.5">
                     <PlayerButton
                       onClick={togglePlay}
-                      title={playing ? "إيقاف مؤقت (Space)" : "تشغيل (Space)"}
+                      title={playing ? `${t.pauseBtn || "إيقاف مؤقت"} (Space)` : `${t.playVideoLabel || "تشغيل"} (Space)`}
                       variant="gold"
                     >
                       {playing ? (
@@ -1372,7 +1375,7 @@ export default function VideoPlayer({
                     {prevVideo && (
                       <PlayerButton
                         onClick={() => switchToVideo(prevVideo)}
-                        title={`الفيديو السابق: ${prevVideo.title}`}
+                        title={`${t.prevVideo || "السابق"}: ${prevVideo.title}`}
                         size="sm"
                       >
                         <SkipBack className="w-4 h-4" />
@@ -1381,7 +1384,7 @@ export default function VideoPlayer({
 
                     <PlayerButton
                       onClick={() => skip(-10)}
-                      title="رجوع 10 ثوانٍ"
+                      title={t.rewind10s || "رجوع 10 ثوانٍ"}
                       size="sm"
                     >
                       <Rewind className="w-4 h-4" />
@@ -1389,7 +1392,7 @@ export default function VideoPlayer({
 
                     <PlayerButton
                       onClick={() => skip(10)}
-                      title="تقديم 10 ثوانٍ"
+                      title={t.forward10s || "تقديم 10 ثوانٍ"}
                       size="sm"
                     >
                       <FastForward className="w-4 h-4" />
@@ -1398,7 +1401,7 @@ export default function VideoPlayer({
                     {nextVideo && (
                       <PlayerButton
                         onClick={() => switchToVideo(nextVideo)}
-                        title={`الفيديو التالي: ${nextVideo.title}`}
+                        title={`${t.nextVideo || "التالي"}: ${nextVideo.title}`}
                         size="sm"
                       >
                         <SkipForward className="w-4 h-4" />
@@ -1410,7 +1413,7 @@ export default function VideoPlayer({
                       <PlayerButton
                         onClick={toggleMute}
                         onMouseEnter={() => setShowVol(true)}
-                        title={muted ? "إلغاء الكتم (M)" : "كتم الصوت (M)"}
+                        title={muted ? `${t.unmuteLabel || "إلغاء الكتم"} (M)` : `${t.muteLabel || "كتم الصوت"} (M)`}
                         size="sm"
                       >
                         {muted || volume === 0 ? (
@@ -1449,7 +1452,7 @@ export default function VideoPlayer({
                     ) : (
                       <span className="text-[11px] font-bold text-red-400 px-2 flex items-center gap-1">
                         <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
-                        بث مباشر
+                        {t.liveStreamBadge || "بث مباشر"}
                       </span>
                     )}
                   </div>
@@ -1460,7 +1463,7 @@ export default function VideoPlayer({
                       <PlayerButton
                         onClick={quickBookmark}
                         active={justAddedBm}
-                        title="حفظ علامة زمنية سريعة"
+                        title={t.quickBookmarkTip || "حفظ علامة زمنية سريعة"}
                         size="sm"
                       >
                         {justAddedBm ? (
@@ -1475,7 +1478,7 @@ export default function VideoPlayer({
                     <PlayerButton
                       onClick={() => setLoop((l) => !l)}
                       active={loop}
-                      title="تكرار الفيديو"
+                      title={t.loopVideoTip || "تكرار الفيديو"}
                       size="sm"
                     >
                       <Repeat className="w-4 h-4" />
@@ -1486,7 +1489,7 @@ export default function VideoPlayer({
                       <PlayerButton
                         onClick={() => setShowSpeed((s) => !s)}
                         active={speed !== 1}
-                        title="سرعة التشغيل"
+                        title={t.playbackSpeed || "سرعة التشغيل"}
                         size="sm"
                       >
                         <span className="text-[11px] font-mono font-bold px-1">
@@ -1515,7 +1518,7 @@ export default function VideoPlayer({
                     {/* Fullscreen */}
                     <PlayerButton
                       onClick={toggleFs}
-                      title={fullscreen ? "إنهاء ملء الشاشة (F)" : "ملء الشاشة (F)"}
+                      title={fullscreen ? `${t.exitFullscreenTip || "إنهاء ملء الشاشة"} (F)` : `${t.fullscreenTip || "ملء الشاشة"} (F)`}
                       size="sm"
                     >
                       {fullscreen ? (
@@ -1551,7 +1554,7 @@ export default function VideoPlayer({
                       localFav ? "fill-rose-400 text-rose-400" : ""
                     }`}
                   />
-                  <span>{localFav ? "في المفضلة" : "أعجبني"}</span>
+                  <span>{localFav ? (t.inFavoritesBtn || "في المفضلة") : (t.likeBtn || "أعجبني")}</span>
                 </button>
 
                 {/* Offline Download */}
@@ -1572,12 +1575,12 @@ export default function VideoPlayer({
                   ) : isOfflineSaved ? (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>محفوظ بدون نت</span>
+                      <span>{t.offlineSavedShort || "محفوظ بدون نت"}</span>
                     </>
                   ) : (
                     <>
                       <Download className="w-3.5 h-3.5" />
-                      <span>تنزيل بدون نت</span>
+                      <span>{t.downloadOfflineBtn || "تنزيل بدون نت"}</span>
                     </>
                   )}
                 </button>
@@ -1588,12 +1591,12 @@ export default function VideoPlayer({
                   className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 transition-all"
                 >
                   <Share2 className="w-3.5 h-3.5" />
-                  <span>مشاركة</span>
+                  <span>{t.shareBtn || "مشاركة"}</span>
                 </button>
               </div>
 
               {/* Tabs: Bookmarks, Notes, Related Playlist */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {user && (
                   <>
                     <button
@@ -1607,7 +1610,7 @@ export default function VideoPlayer({
                       }`}
                     >
                       <Bookmark className="w-3.5 h-3.5" />
-                      <span>العلامات ({bookmarks.length})</span>
+                      <span>{t.bookmarksTab || "العلامات"} ({bookmarks.length})</span>
                     </button>
 
                     <button
@@ -1621,7 +1624,7 @@ export default function VideoPlayer({
                       }`}
                     >
                       <StickyNote className="w-3.5 h-3.5" />
-                      <span>الملاحظات ({notes.length})</span>
+                      <span>{t.notesTab || "الملاحظات"} ({notes.length})</span>
                     </button>
                   </>
                 )}
@@ -1638,7 +1641,7 @@ export default function VideoPlayer({
                     }`}
                   >
                     <ListVideo className="w-3.5 h-3.5" />
-                    <span>مقاطع مقترحة ({relatedVideos.length})</span>
+                    <span>{t.suggestedVideosTab || "مقاطع مقترحة"} ({relatedVideos.length})</span>
                   </button>
                 )}
               </div>
@@ -1653,7 +1656,7 @@ export default function VideoPlayer({
                 >
                   <span className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    تفاصيل ووصف المقطع
+                    {t.videoDetailsTitle || "تفاصيل ووصف المقطع"}
                   </span>
                   {showDetails ? (
                     <ChevronUp className="w-4 h-4" />
@@ -1676,7 +1679,7 @@ export default function VideoPlayer({
                   <input
                     value={bmLabel}
                     onChange={(e) => setBmLabel(e.target.value)}
-                    placeholder={`اسم العلامة عند ${fmt(currentTime)}...`}
+                    placeholder={`${t.bookmarkPlaceholder || "اسم العلامة عند"} ${fmt(currentTime)}...`}
                     className="flex-1 bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400/50"
                   />
                   <button
@@ -1685,18 +1688,18 @@ export default function VideoPlayer({
                         video_id: currentVideo.id,
                         user_email: user.email,
                         timestamp: Math.floor(currentTime),
-                        label: bmLabel.trim() || `علامة عند ${fmt(currentTime)}`,
+                        label: bmLabel.trim() || `${t.bookmarkPlaceholder || "علامة عند"} ${fmt(currentTime)}`,
                       })
                     }
                     className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    إضافة
+                    {t.addBtn || "إضافة"}
                   </button>
                 </div>
                 {bookmarks.length === 0 ? (
                   <p className="text-center text-white/40 text-xs py-3">
-                    لا توجد علامات محفوظة لهذا الفيديو بعد
+                    {t.noVideoBookmarksYet || "لا توجد علامات محفوظة لهذا الفيديو بعد"}
                   </p>
                 ) : (
                   <div className="space-y-1.5 max-h-44 overflow-y-auto">
@@ -1733,7 +1736,7 @@ export default function VideoPlayer({
                   <input
                     value={noteText}
                     onChange={(e) => setNoteText(e.target.value)}
-                    placeholder={`اكتب فائدة أو ملاحظة عند ${fmt(currentTime)}...`}
+                    placeholder={`${t.notePlaceholder || "اكتب فائدة أو ملاحظة عند"} ${fmt(currentTime)}...`}
                     className="flex-1 bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400/50"
                   />
                   <button
@@ -1749,12 +1752,12 @@ export default function VideoPlayer({
                     className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    حفظ
+                    {t.save || "حفظ"}
                   </button>
                 </div>
                 {notes.length === 0 ? (
                   <p className="text-center text-white/40 text-xs py-3">
-                    لا توجد ملاحظات مسجلة لهذا الفيديو بعد
+                    {t.noVideoNotesYet || "لا توجد ملاحظات مسجلة لهذا الفيديو بعد"}
                   </p>
                 ) : (
                   <div className="space-y-1.5 max-h-48 overflow-y-auto">

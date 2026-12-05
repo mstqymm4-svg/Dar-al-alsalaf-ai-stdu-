@@ -16,6 +16,7 @@ import {
   ChevronDown,
   User,
   Check,
+  CheckCircle2,
   LogIn,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,7 @@ import { Link } from "react-router-dom";
 import { useT, TRANSLATIONS } from "@/lib/i18n";
 import { setSetting } from "@/lib/settingsStore";
 import { bookLangLabel, BOOK_LANG_VALUES } from "@/lib/i18n-terms";
-import { getAccountEmail } from "@/lib/activeUser";
+import { getAccountEmail, getAvatarUrl } from "@/lib/activeUser";
 import { setThemeMode, getThemeState, subscribeToTheme } from "@/lib/themeEngine";
 import { PageSpinner } from "@/components/Skeleton";
 
@@ -61,10 +62,11 @@ export default function Settings() {
   const [verified, setVerified] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [userName, setUserName] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState(() => getAvatarUrl(getAccountEmail()));
 
   const [openCards, setOpenCards] = useState({
     profile: true,
-    lang: false,
+    lang: true,
     appearance: false,
     preferences: false,
     security: false,
@@ -85,22 +87,28 @@ export default function Settings() {
     const onVerified = () => {
       const em = getAccountEmail();
       setUserEmail(em || "");
+      setAvatarUrl(getAvatarUrl(em));
       try {
         const flag = em ? localStorage.getItem(`email_verified_${em}`) : "";
         setVerified(flag === "1" || flag === "true");
       } catch {}
+    };
+    const onAvatarChange = () => {
+      setAvatarUrl(getAvatarUrl(getAccountEmail()));
     };
     const onLangChange = () => {
       setAppLang(ls.get("dev_app_lang", "ar"));
     };
     window.addEventListener("dau-email-verified", onVerified);
     window.addEventListener("dau-email-change", onVerified);
+    window.addEventListener("dau-avatar-change", onAvatarChange);
     window.addEventListener("app-lang-change", onLangChange);
 
     return () => {
       unsub();
       window.removeEventListener("dau-email-verified", onVerified);
       window.removeEventListener("dau-email-change", onVerified);
+      window.removeEventListener("dau-avatar-change", onAvatarChange);
       window.removeEventListener("app-lang-change", onLangChange);
     };
   }, []);
@@ -122,6 +130,7 @@ export default function Settings() {
     }
     const em = getAccountEmail(u) || (u?.email !== "guest@local" ? u?.email : "");
     setUserEmail(em || "");
+    setAvatarUrl(getAvatarUrl(em));
     const name =
       localStorage.getItem("dau_user_full_name") ||
       localStorage.getItem("dau_full_name") ||
@@ -186,67 +195,62 @@ export default function Settings() {
 
   if (loading) return <PageSpinner />;
 
-  const appLangNames = {
-    ar: "العربية",
-    en: "English",
-    fr: "Français",
-    ur: "اردو",
-    hi: "हिंदी",
-    tr: "Türkçe",
-  };
-
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8" dir={t.dir}>
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8" dir={t.dir}>
       <MobileHeader title={t.settings} />
 
       {/* Header */}
-      <div className="mb-6 sm:mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-black text-foreground">
-            {t.settings}
-          </h1>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-            {t.settingsSub}
-          </p>
-        </div>
-
-        <Button
-          asChild
-          variant={userEmail ? "outline" : "default"}
-          className="gap-2 rounded-[4px_20px_4px_20px] font-bold text-xs sm:text-sm px-5 h-10 shrink-0 self-start sm:self-auto shadow-xs"
-        >
-          <Link to="/login">
-            <LogIn className="w-4 h-4" />
-            <span>{userEmail ? (t.switchAccount || t.loginBtn) : t.loginBtn}</span>
-          </Link>
-        </Button>
+      <div className="mb-5 sm:mb-6">
+        <h1 className="text-2xl sm:text-3xl font-black text-foreground">
+          {t.settings}
+        </h1>
+        <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+          {t.settingsSub}
+        </p>
       </div>
 
-      <div className="space-y-4">
-        {/* 1. Profile Card (Collapsible) */}
+      <div className="space-y-4 sm:space-y-5">
+        {/* 1. Profile Card (Collapsible with Live Summary Header) */}
         <div className="bg-card border border-border/80 rounded-3xl overflow-hidden shadow-xs transition-all">
           <button
             type="button"
             onClick={() => toggleCard("profile")}
-            className="w-full flex items-center justify-between p-4 sm:p-5 text-start hover:bg-muted/30 transition-colors cursor-pointer select-none"
+            aria-expanded={openCards.profile}
+            className="w-full flex items-center justify-between p-4 sm:p-5 text-start hover:bg-muted/30 transition-colors cursor-pointer select-none min-h-[68px]"
           >
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0 shadow-xs">
-                <User className="w-5 h-5" />
+              <div className="w-11 h-11 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0 overflow-hidden border border-primary/20 shadow-xs">
+                {avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={userName || t.profile || "الملف الشخصي"}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <User className="w-5 h-5" />
+                )}
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <h2 className="text-sm sm:text-base font-bold text-foreground truncate">
                     {t.profile || "الملف الشخصي"}
                   </h2>
+                  {verified && userEmail && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                  )}
                 </div>
+                <p className="text-xs text-muted-foreground truncate mt-0.5">
+                  {userName || userEmail || t.userDefaultName || "مستخدم DAR AL TAWHID"}
+                </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 ms-2">
               <div
                 className={`w-8 h-8 rounded-full bg-muted/60 flex items-center justify-center transition-transform duration-300 ${
-                  openCards.profile ? "rotate-180 bg-primary/15 text-primary" : "text-muted-foreground"
+                  openCards.profile
+                    ? "rotate-180 bg-primary/15 text-primary"
+                    : "text-muted-foreground"
                 }`}
               >
                 <ChevronDown className="w-4 h-4" />
@@ -260,22 +264,23 @@ export default function Settings() {
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: "auto", opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.3 }}
+                transition={{ duration: 0.28 }}
                 className="overflow-hidden border-t border-border/60"
               >
-                <div className="p-4 sm:p-6">
-                  <ProfileCard
-                    user={{ email: userEmail, full_name: userName }}
-                    accountEmail={userEmail}
-                    dark={darkMode}
-                    onAccountEmailChange={(nextEmail) => {
-                      setUserEmail(nextEmail || "");
-                      const flag = nextEmail ? localStorage.getItem(`email_verified_${nextEmail}`) : "";
-                      setVerified(flag === "1" || flag === "true");
-                    }}
-                    onUserNameChange={(nextName) => setUserName(nextName || "")}
-                  />
-                </div>
+                <ProfileCard
+                  embedded
+                  user={{ email: userEmail, full_name: userName }}
+                  accountEmail={userEmail}
+                  onAccountEmailChange={(nextEmail) => {
+                    setUserEmail(nextEmail || "");
+                    setAvatarUrl(getAvatarUrl(nextEmail || ""));
+                    const flag = nextEmail
+                      ? localStorage.getItem(`email_verified_${nextEmail}`)
+                      : "";
+                    setVerified(flag === "1" || flag === "true");
+                  }}
+                  onUserNameChange={(nextName) => setUserName(nextName || "")}
+                />
               </motion.div>
             )}
           </AnimatePresence>
@@ -300,6 +305,9 @@ export default function Settings() {
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0 ms-2">
+              <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-primary/10 text-primary border border-primary/20">
+                {{ ar: "العربية", en: "English", fr: "Français", ur: "اردو", hi: "हिंदी", tr: "Türkçe" }[appLang] || "العربية"}
+              </span>
               <div
                 className={`w-8 h-8 rounded-full bg-muted/60 flex items-center justify-center transition-transform duration-300 ${
                   openCards.lang ? "rotate-180 bg-primary/15 text-primary" : "text-muted-foreground"

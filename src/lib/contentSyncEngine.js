@@ -13,9 +13,10 @@
 import { base44 } from "@/api/base44Client";
 import { entities } from "@/lib/dataSource";
 import * as db from "@/lib/offlineDB";
+import { refreshSettingsFromRemote } from "@/lib/settingsStore";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-const POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const POLL_INTERVAL_MS = 25 * 1000; // 25 seconds (1 single lightweight Firestore bundle read while visible)
 const META_LAST_FULL_SYNC = "lastFullSync";
 
 // ─── Event system ─────────────────────────────────────────────────────────────
@@ -153,10 +154,11 @@ async function syncSettingsIncremental() {
   ).catch(() => []);
   if (Array.isArray(serverSettings) && serverSettings.length > 0) {
     await db.replaceCachedSettings(serverSettings).catch(() => {});
-    return { total: serverSettings.length };
+    const applied = await refreshSettingsFromRemote(false).catch(() => false);
+    return { total: serverSettings.length, updated: applied ? 1 : 0 };
   }
   const cachedSettings = await db.getCachedSettings().catch(() => []);
-  return { total: cachedSettings.length };
+  return { total: cachedSettings.length, updated: 0 };
 }
 
 // ─── Main sync ────────────────────────────────────────────────────────────────
@@ -167,8 +169,8 @@ function hasChanges(r) {
 
 /**
  * Run a full incremental sync of all content.
- * Only downloads new/changed items, deletes removed items.
- * Emits events so pages can auto-refresh.
+ * Fetches the 1-doc Firestore bundle once, reconciles all 5 collections,
+ * applies remote settings to DOM/UI, and emits events so pages auto-refresh.
  */
 export async function syncAllContent() {
   if (syncStatus.isSyncing) return syncStatus;
@@ -179,6 +181,11 @@ export async function syncAllContent() {
   const result = { books: null, videos: null, channels: null, social: null, settings: null };
 
   try {
+    // Force a single fresh Firestore REST bundle fetch shared across all 5 collections below
+    if (typeof base44.refreshCatalogBundle === "function") {
+      await base44.refreshCatalogBundle().catch(() => {});
+    }
+
     result.books = await syncBooksIncremental().catch((e) => ({ error: e.message }));
     if (hasChanges(result.books)) emit({ type: "content_changed", entity: "books", ...result.books });
 
@@ -192,6 +199,9 @@ export async function syncAllContent() {
     if (hasChanges(result.social)) emit({ type: "content_changed", entity: "social", ...result.social });
 
     result.settings = await syncSettingsIncremental().catch((e) => ({ error: e.message }));
+    if (result.settings?.updated > 0) {
+      emit({ type: "content_changed", entity: "settings", updated: result.settings.updated });
+    }
 
     // Sync pending favorites (user data — never affected by content sync)
     try {
@@ -230,28 +240,37 @@ export function startContentSyncEngine() {
   if (isRunning) return;
   isRunning = true;
 
-  // Initial sync — delayed so app renders first
+  // Initial sync — runs immediately after first paint so secondary devices get latest DevPanel edits right away
   const initialTimer = setTimeout(() => {
     syncAllContent().catch(() => {});
-  }, 3000);
+  }, 400);
 
-  // Periodic polling
+  // Periodic polling (only while app tab is visible — 1 single Firestore REST bundle read)
   pollTimer = setInterval(() => {
-    if (navigator.onLine) syncAllContent().catch(() => {});
+    if (navigator.onLine && !document.hidden) {
+      syncAllContent().catch(() => {});
+    }
   }, POLL_INTERVAL_MS);
 
   // Sync immediately when back online
   const handleOnline = () => syncAllContent().catch(() => {});
   window.addEventListener("online", handleOnline);
 
-  // Sync when tab regains focus (throttled to at most once every 3 minutes)
+  // Sync when app/tab regains focus (throttled to at most once every 4 seconds)
   const handleVisibility = () => {
     const elapsed = Date.now() - (syncStatus.lastSync || 0);
-    if (!document.hidden && navigator.onLine && elapsed > 3 * 60 * 1000) {
+    if (!document.hidden && navigator.onLine && elapsed > 4000) {
       syncAllContent().catch(() => {});
     }
   };
   document.addEventListener("visibilitychange", handleVisibility);
+  const handleFocus = () => {
+    const elapsed = Date.now() - (syncStatus.lastSync || 0);
+    if (navigator.onLine && elapsed > 4000) {
+      syncAllContent().catch(() => {});
+    }
+  };
+  window.addEventListener("focus", handleFocus);
 
   // Start real-time Firestore listeners so DevPanel changes propagate immediately
   const stopRealtime =
@@ -282,6 +301,7 @@ export function startContentSyncEngine() {
     () => clearInterval(pollTimer),
     () => window.removeEventListener("online", handleOnline),
     () => document.removeEventListener("visibilitychange", handleVisibility),
+    () => window.removeEventListener("focus", handleFocus),
     () => window.removeEventListener("dau_content_changed", handleLocalContentChanged),
   ];
 

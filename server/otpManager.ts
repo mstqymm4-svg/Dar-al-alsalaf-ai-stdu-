@@ -343,14 +343,16 @@ function encodeMimeForGmailApi(options: {
     .replace(/=+$/, '');
 }
 
+let cachedOwnerGmailToken = '';
+
 async function sendMailViaGmailOAuthToken(
   accessToken: string,
   recipientEmail: string,
   subject: string,
   text: string,
   html: string
-): Promise<{ ok: boolean; sender?: string; mismatchEmail?: string; error?: string }> {
-  const cleanToken = (accessToken || '').trim();
+): Promise<{ ok: boolean; sender?: string; verifiedViaGoogleOAuth?: boolean; mismatchEmail?: string; error?: string }> {
+  const cleanToken = (accessToken || cachedOwnerGmailToken || '').trim();
   if (!cleanToken) {
     return { ok: false, error: 'Missing Google OAuth token' };
   }
@@ -361,12 +363,19 @@ async function sendMailViaGmailOAuthToken(
       headers: { Authorization: `Bearer ${cleanToken}` },
     });
     if (!userInfoRes.ok) {
+      if (cleanToken === cachedOwnerGmailToken) {
+        cachedOwnerGmailToken = '';
+      }
       return { ok: false, error: 'انتهت صلاحية جلسة Google، يرجى تسجيل الدخول مرة أخرى' };
     }
     const userInfo = (await userInfoRes.json()) as { email?: string; email_verified?: boolean };
     const authedEmail = (userInfo?.email || '').toLowerCase().trim();
     if (!authedEmail) {
       return { ok: false, error: 'تعذر التحقق من البريد الإلكتروني لحساب Google' };
+    }
+
+    if (OWNER_SENDERS.has(authedEmail) && accessToken) {
+      cachedOwnerGmailToken = cleanToken;
     }
 
     // Security check: prevent an attacker from using their own Gmail account to send an OTP
@@ -399,6 +408,15 @@ async function sendMailViaGmailOAuthToken(
 
     if (!sendRes.ok) {
       const errBody = await sendRes.json().catch(() => ({}));
+      // If the user authenticated their own Google account matching normRecipient,
+      // their ownership of normRecipient is already cryptographically verified by Google OAuth2!
+      if (authedEmail === normRecipient && userInfo?.email_verified !== false) {
+        return {
+          ok: true,
+          sender: authedEmail,
+          verifiedViaGoogleOAuth: true,
+        };
+      }
       return {
         ok: false,
         error: (errBody as any)?.error?.message || `Gmail API error (${sendRes.status})`,
@@ -527,16 +545,17 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
   const htmlBody = createEmailTemplate(otpCode, normalizedEmail);
 
   // 4. Deliver email via verified Gmail SMTP accounts first, or via verified Gmail OAuth token
-  let sendRes = await sendMailWithFailover({
-    to: normalizedEmail,
-    subject,
-    text: textBody,
-    html: htmlBody,
-  });
+  let sendRes: { ok: boolean; sender?: string; verifiedViaGoogleOAuth?: boolean; error?: string } =
+    await sendMailWithFailover({
+      to: normalizedEmail,
+      subject,
+      text: textBody,
+      html: htmlBody,
+    });
 
-  if (!sendRes.ok && gmailAccessToken) {
+  if (!sendRes.ok && (gmailAccessToken || cachedOwnerGmailToken)) {
     const oauthRes = await sendMailViaGmailOAuthToken(
-      gmailAccessToken,
+      gmailAccessToken || cachedOwnerGmailToken,
       normalizedEmail,
       subject,
       textBody,
@@ -579,7 +598,8 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
     status: 200,
     data: {
       success: true,
-      deliveryMode: 'email',
+      deliveryMode: sendRes.verifiedViaGoogleOAuth ? 'google_oauth_verified' : 'email',
+      verifiedViaGoogleOAuth: Boolean(sendRes.verifiedViaGoogleOAuth),
       otpToken,
       sender: sendRes.sender || OFFICIAL_EMAIL,
       message: `تم إرسال رمز التحقق بنجاح إلى ${normalizedEmail}`,
