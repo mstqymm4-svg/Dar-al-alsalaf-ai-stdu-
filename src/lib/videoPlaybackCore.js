@@ -21,6 +21,7 @@ import {
   isVideoDownloadedOffline,
   getOfflineVideoBlobUrl,
 } from "./offlineDB.js";
+import { getCurrentT } from "./i18n.js";
 
 // ─── Explicit Playback State Machine ─────────────────────────────────────────
 export const PLAYBACK_STATES = Object.freeze({
@@ -46,54 +47,30 @@ export function isErrorState(state) {
   );
 }
 
-export function getErrorDescription(state, tOrIsRtl = true) {
-  const tObj = tOrIsRtl && typeof tOrIsRtl === "object" ? tOrIsRtl : null;
-  const isRtl = typeof tOrIsRtl === "boolean" ? tOrIsRtl : true;
+export function getErrorDescription(state, tOrIsRtl = null) {
+  const tObj =
+    tOrIsRtl && typeof tOrIsRtl === "object" ? tOrIsRtl : getCurrentT();
   switch (state) {
     case PLAYBACK_STATES.ERROR_NETWORK:
       return {
-        title:
-          tObj?.playerErrNetworkTitle ||
-          (isRtl ? "انقطاع الاتصال بالشبكة" : "Network Connection Lost"),
-        subtitle:
-          tObj?.playerErrNetworkSub ||
-          (isRtl
-            ? "تحقق من اتصالك بالإنترنت ثم أعد المحاولة."
-            : "Please check your internet connection and try again."),
+        title: tObj.playerErrNetworkTitle,
+        subtitle: tObj.playerErrNetworkSub,
       };
     case PLAYBACK_STATES.ERROR_INVALID_URL:
       return {
-        title:
-          tObj?.playerErrInvalidTitle ||
-          (isRtl ? "رابط الفيديو غير صالح" : "Invalid Video Link"),
-        subtitle:
-          tObj?.playerErrInvalidSub ||
-          (isRtl
-            ? "تعذر العثور على مصدر صالح لهذا الفيديو."
-            : "Could not find a valid source for this video."),
+        title: tObj.playerErrInvalidTitle,
+        subtitle: tObj.playerErrInvalidSub,
       };
     case PLAYBACK_STATES.ERROR_UNSUPPORTED:
       return {
-        title:
-          tObj?.playerErrUnsupportedTitle ||
-          (isRtl ? "صيغة الفيديو غير مدعومة" : "Unsupported Video Format"),
-        subtitle:
-          tObj?.playerErrUnsupportedSub ||
-          (isRtl
-            ? "هذا المقطع بصيغة لا يدعمها المشغل الحالي."
-            : "This video format is not supported by the current player."),
+        title: tObj.playerErrUnsupportedTitle,
+        subtitle: tObj.playerErrUnsupportedSub,
       };
     case PLAYBACK_STATES.ERROR_SERVER:
     default:
       return {
-        title:
-          tObj?.playerErrServerTitle ||
-          (isRtl ? "تعذر تحميل الفيديو من الخادم" : "Unable to Load Video"),
-        subtitle:
-          tObj?.playerErrServerSub ||
-          (isRtl
-            ? "حدث خطأ أثناء الاتصال بخادم البث. يرجى إعادة المحاولة."
-            : "A server error occurred while loading the stream. Please retry."),
+        title: tObj.playerErrServerTitle,
+        subtitle: tObj.playerErrServerSub,
       };
   }
 }

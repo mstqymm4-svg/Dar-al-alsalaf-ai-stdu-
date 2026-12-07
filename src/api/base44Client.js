@@ -2912,17 +2912,19 @@ onAuthStateChanged(auth, async (fbUser) => {
           serverUser.full_name !== syncedProfile.full_name ||
           (isOwner && serverUser.role !== "admin");
         if (needsWrite) {
-          const toSave = serverUser
-            ? {
-                ...syncedProfile,
-                id: serverUser.id || syncedProfile.id,
-                uid: serverUser.uid || syncedProfile.uid,
-                email: serverUser.email || syncedProfile.email,
-                role: isOwner ? "admin" : serverUser.role || syncedProfile.role,
-                created_date: serverUser.created_date || syncedProfile.created_date,
-              }
-            : syncedProfile;
-          await setDoc(userRef, toSave);
+          const firestoreUserPayload = {
+            id: serverUser?.id || syncedProfile.id,
+            uid: serverUser?.uid || syncedProfile.uid,
+            email: truncStr(serverUser?.email || syncedProfile.email, 256),
+            full_name: truncStr(syncedProfile.full_name || "", 200),
+            role: isOwner ? "admin" : serverUser?.role || "user",
+            notifications_enabled: Boolean(syncedProfile.notifications_enabled ?? true),
+            preferred_language: truncStr(syncedProfile.preferred_language || "العربية", 64),
+            avatar_url: truncStr(syncedProfile.avatar_url || "", 500000),
+            created_date: truncStr(serverUser?.created_date || syncedProfile.created_date, 64),
+            updated_date: syncedProfile.updated_date,
+          };
+          await setDoc(userRef, firestoreUserPayload);
         }
       } catch (err) {
         if (isReadQuotaExceededError(err)) markReadQuotaExhausted();
@@ -3938,13 +3940,20 @@ export const base44 = {
       const current = readCurrentUserProfile() || {};
       const isSameEmail = String(current.email || "").trim().toLowerCase() === normalized;
       const now = new Date().toISOString();
-      const profileId = isSameEmail && current.id ? current.id : sanitizeId(`otp_${normalized}`, "usr");
+      const fbUidMatches =
+        auth.currentUser?.uid &&
+        String(auth.currentUser.email || "").trim().toLowerCase() === normalized
+          ? sanitizeId(auth.currentUser.uid, "usr")
+          : "";
+      const profileId =
+        fbUidMatches ||
+        (isSameEmail && current.id ? current.id : sanitizeId(`otp_${normalized}`, "usr"));
       const resolvedFullName = truncStr(
         fullName ||
           (isSameEmail ? current.full_name : "") ||
           localStorage.getItem("dau_full_name") ||
           normalized.split("@")[0] ||
-          "مستخدم DAR AL TAWHID",
+          "DAR AL TAWHID User",
         200
       );
       try {
@@ -3956,7 +3965,7 @@ export const base44 = {
       const profile = {
         ...(isSameEmail ? current : {}),
         id: profileId,
-        uid: isSameEmail && current.uid ? current.uid : profileId,
+        uid: fbUidMatches || (isSameEmail && current.uid ? current.uid : profileId),
         email: normalized,
         full_name: resolvedFullName,
         role: isOwnerAddress(normalized) ? "admin" : isSameEmail && current.role ? current.role : "user",
@@ -3977,8 +3986,61 @@ export const base44 = {
     },
 
     async signInWithGoogle() {
+      const lang = (() => {
+        try {
+          return localStorage.getItem("dev_app_lang") || "ar";
+        } catch {
+          return "ar";
+        }
+      })();
+      const authMsgs = {
+        ar: {
+          offline: "لا يوجد اتصال بالإنترنت حالياً. يرجى التحقق من الشبكة والمحاولة مرة أخرى.",
+          closed: "تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.",
+          network: "تعذر الاتصال بخادم مصادقة Google. يرجى التحقق من الشبكة والمحاولة مرة أخرى.",
+          blocked: "تعذر فتح نافذة تسجيل الدخول عبر Google. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.",
+          generic: "تعذر إتمام تسجيل الدخول عبر Google حالياً.",
+        },
+        en: {
+          offline: "No internet connection right now. Please check your network and try again.",
+          closed: "Sign-in window was closed before completing.",
+          network: "Could not reach Google authentication server. Please check your connection and try again.",
+          blocked: "Could not open the Google sign-in window. Please allow popups and try again.",
+          generic: "Could not complete Google sign-in right now.",
+        },
+        fr: {
+          offline: "Aucune connexion Internet actuellement. Veuillez vérifier votre réseau et réessayer.",
+          closed: "La fenêtre de connexion a été fermée avant la fin.",
+          network: "Impossible de joindre le serveur d'authentification Google. Vérifiez votre connexion.",
+          blocked: "Impossible d'ouvrir la fenêtre Google. Veuillez autoriser les pop-ups et réessayer.",
+          generic: "Impossible de terminer la connexion Google pour le moment.",
+        },
+        ur: {
+          offline: "اس وقت انٹرنیٹ کنکشن دستیاب نہیں۔ براہ کرم نیٹ ورک چیک کریں اور دوبارہ کوشش کریں۔",
+          closed: "مکمل ہونے سے پہلے سائن ان ونڈو بند کر دی گئی۔",
+          network: "Google تصدیقی سرور سے رابطہ نہیں ہو سکا۔ براہ کرم انٹرنیٹ چیک کریں۔",
+          blocked: "Google سائن ان ونڈو نہیں کھل سکی۔ براہ کرم پاپ اپس کی اجازت دیں اور دوبارہ کوشش کریں۔",
+          generic: "اس وقت Google کے ذریعے سائن ان مکمل نہیں ہو سکا۔",
+        },
+        hi: {
+          offline: "अभी इंटरनेट कनेक्शन नहीं है। कृपया नेटवर्क जांचें और पुनः प्रयास करें।",
+          closed: "प्रक्रिया पूरी होने से पहले साइन-इन विंडो बंद कर दी गई।",
+          network: "Google प्रमाणीकरण सर्वर से कनेक्ट नहीं हो सका। कृपया इंटरनेट जांचें।",
+          blocked: "Google साइन-इन विंडो नहीं खुल सकी। कृपया पॉपअप की अनुमति दें और पुनः प्रयास करें।",
+          generic: "अभी Google साइन-इन पूरा नहीं हो सका।",
+        },
+        tr: {
+          offline: "Şu anda internet bağlantısı yok. Lütfen ağınızı kontrol edip tekrar deneyin.",
+          closed: "Giriş penceresi işlem tamamlanmadan kapatıldı.",
+          network: "Google kimlik doğrulama sunucusuna ulaşılamadı. Bağlantınızı kontrol edin.",
+          blocked: "Google giriş penceresi açılamadı. Lütfen açılır pencerelere izin verip tekrar deneyin.",
+          generic: "Google ile giriş şu anda tamamlanamadı.",
+        },
+      };
+      const m = authMsgs[lang] || authMsgs.ar;
+
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        const err = new Error("لا يوجد اتصال بالإنترنت حالياً. يرجى التحقق من الشبكة والمحاولة مرة أخرى.");
+        const err = new Error(m.offline);
         err.code = "NETWORK_ERROR";
         throw err;
       }
@@ -3993,12 +4055,12 @@ export const base44 = {
       } catch (error) {
         const code = error?.code || "";
         if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-          const err = new Error("تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.");
+          const err = new Error(m.closed);
           err.code = "POPUP_CLOSED";
           throw err;
         }
         if (code === "auth/network-request-failed") {
-          const err = new Error("تعذر الاتصال بخادم مصادقة Google. يرجى التحقق من الشبكة أو استخدام تسجيل الدخول برمز التحقق (OTP).");
+          const err = new Error(m.network);
           err.code = "NETWORK_ERROR";
           throw err;
         }
@@ -4016,11 +4078,11 @@ export const base44 = {
               return null;
             } catch {}
           }
-          const err = new Error("تعذر فتح نافذة تسجيل الدخول عبر Google في هذا المتصفح. يمكنك استخدام تسجيل الدخول برمز التحقق (OTP).");
+          const err = new Error(m.blocked);
           err.code = "WEBVIEW_GOOGLE_BLOCKED";
           throw err;
         }
-        const err = new Error("تعذر إتمام تسجيل الدخول عبر Google حالياً.");
+        const err = new Error(m.generic);
         err.code = code || "AUTH_ERROR";
         throw err;
       }
@@ -4031,6 +4093,7 @@ export const base44 = {
       if (fbUser.displayName) {
         try {
           localStorage.setItem("dau_full_name", fbUser.displayName);
+          localStorage.setItem("dau_user_full_name", fbUser.displayName);
         } catch {}
       }
       if (fbUser.photoURL) {

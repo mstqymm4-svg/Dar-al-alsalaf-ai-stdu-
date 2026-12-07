@@ -191,8 +191,7 @@ export default function Videos() {
   const handleRefreshDiscovery = () => {
     const nextSeed = refreshSessionDiscoverySeed();
     setDiscoverySeed(nextSeed);
-    setSortBy("discovery");
-    toast.success(t.refreshSuggestionsTip || "تم تحديث ترتيب الاقتراحات العشوائية");
+    toast.success(t.refreshSuggestionsTip);
   };
 
   // Sort & Discovery helper

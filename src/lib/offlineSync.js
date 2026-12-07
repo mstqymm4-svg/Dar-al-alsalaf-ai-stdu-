@@ -14,6 +14,7 @@ import { entities } from "@/lib/dataSource";
 import * as db from "@/lib/offlineDB";
 import { getSetting } from "@/lib/settingsStore";
 import { getAccountEmail } from "@/lib/activeUser";
+import { getCurrentT } from "@/lib/i18n";
 
 // ─── Online status ────────────────────────────────────────────────────────────
 export function isOnline() {
@@ -85,7 +86,7 @@ export async function syncBooks(onProgress) {
  * Fetches as ArrayBuffer and stores in IndexedDB.
  */
 export async function downloadBookPdf(book, onProgress) {
-  if (!book.pdf_url) throw new Error("لا يوجد ملف PDF لهذا الكتاب");
+  if (!book.pdf_url) throw new Error(getCurrentT().offlineErrNoPdf);
 
   // Check if already downloaded
   const existing = await db.getCachedPdf(book.pdf_url);
@@ -101,7 +102,7 @@ export async function downloadBookPdf(book, onProgress) {
   }
 
   const res = await fetch(book.pdf_url);
-  if (!res.ok) throw new Error("فشل تنزيل الملف");
+  if (!res.ok) throw new Error(getCurrentT().offlineErrDownloadFailed);
 
   const reader = res.body?.getReader();
   const contentLength = +res.headers.get('Content-Length') || 0;

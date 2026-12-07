@@ -8,6 +8,7 @@ import {
   onAuthStateChanged,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getCurrentT } from '@/lib/i18n';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
@@ -132,11 +133,9 @@ export const initAuth = (onAuthSuccess, onAuthFailure) => {
 
 // Must be called from a button click or user interaction
 export const googleSignIn = async () => {
+  const t = getCurrentT();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw createCodedError(
-      'لا يوجد اتصال بالإنترنت حالياً. يرجى التحقق من الشبكة والمحاولة مرة أخرى.',
-      'NETWORK_ERROR'
-    );
+    throw createCodedError(t.gmailErrOffline, 'NETWORK_ERROR');
   }
 
   try {
@@ -172,10 +171,7 @@ export const googleSignIn = async () => {
     const inIframe = typeof window !== 'undefined' && window.self !== window.top;
 
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw createCodedError(
-        'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.',
-        'POPUP_CLOSED'
-      );
+      throw createCodedError(t.gmailErrPopupClosed, 'POPUP_CLOSED');
     }
 
     // Standard mobile browser blocked popup -> retry with redirect outside WebView/iframe
@@ -188,18 +184,12 @@ export const googleSignIn = async () => {
         await signInWithRedirect(auth, provider);
         return null;
       } catch {
-        throw createCodedError(
-          'تعذر فتح نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة أو استخدام رمز التحقق (OTP).',
-          'POPUP_BLOCKED'
-        );
+        throw createCodedError(t.gmailErrPopupBlocked, 'POPUP_BLOCKED');
       }
     }
 
     if (code === 'auth/network-request-failed' || code === 'NETWORK_ERROR') {
-      throw createCodedError(
-        'تعذر الاتصال بخادم مصادقة Google. تحقق من اتصال الإنترنت أو استخدم تسجيل الدخول برمز التحقق (OTP).',
-        'NETWORK_ERROR'
-      );
+      throw createCodedError(t.gmailErrNetwork, 'NETWORK_ERROR');
     }
 
     if (
@@ -208,16 +198,10 @@ export const googleSignIn = async () => {
       code === 'auth/operation-not-supported-in-this-environment' ||
       msg.includes('disallowed_useragent')
     ) {
-      throw createCodedError(
-        'تسجيل الدخول عبر نافذة Google غير مدعوم في هذا المتصفح أو النطاق.',
-        'WEBVIEW_GOOGLE_BLOCKED'
-      );
+      throw createCodedError(t.gmailErrWebView, 'WEBVIEW_GOOGLE_BLOCKED');
     }
 
-    throw createCodedError(
-      'تعذر إتمام تسجيل الدخول عبر Google حالياً.',
-      code || 'AUTH_ERROR'
-    );
+    throw createCodedError(t.gmailErrGeneric, code || 'AUTH_ERROR');
   } finally {
     isSigningIn = false;
   }
@@ -269,7 +253,7 @@ async function gmailFetch(endpoint, options = {}, explicitToken = null) {
     }
     const errBody = await res.json().catch(() => ({}));
     throw createCodedError(
-      errBody?.error?.message || 'انتهت صلاحية الجلسة أو لا توجد صلاحية كافية لإرسال البريد عبر Gmail',
+      errBody?.error?.message || getCurrentT().gmailErrSessionExpired,
       res.status === 401 ? 'AUTH_REQUIRED' : 'PERMISSION_DENIED'
     );
   }
@@ -280,7 +264,10 @@ async function gmailFetch(endpoint, options = {}, explicitToken = null) {
 
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new Error(data?.error?.message || `خطأ في خدمة Gmail (${res.status})`);
+    throw new Error(
+      data?.error?.message ||
+        (getCurrentT().gmailErrApi || 'Gmail error ({status})').replace('{status}', String(res.status))
+    );
   }
   return data;
 }
@@ -368,7 +355,7 @@ export async function sendVerificationEmailViaGmail(recipientEmail, code) {
     token = authRes?.accessToken;
   }
   if (!token) {
-    throw createCodedError('يرجى تسجيل الدخول بحساب Google لإرسال رمز التحقق', 'AUTH_REQUIRED');
+    throw createCodedError(getCurrentT().gmailErrSignInRequired, 'AUTH_REQUIRED');
   }
 
   const appLogoUrl =

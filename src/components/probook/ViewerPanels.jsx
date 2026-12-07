@@ -141,7 +141,7 @@ function OutlineNode({
   currentPage,
   onSelect,
   depth = 0,
-  pageLabel = "ص",
+  pageLabel = "p.",
   palette,
 }) {
   const isCurrent = Boolean(item.pageNumber && item.pageNumber === currentPage);
@@ -589,7 +589,7 @@ export function ThemeComfortPanel({
                       color: th.sampleText,
                     }}
                   >
-                    أب
+                    {t.sampleGlyph || "Aa"}
                   </span>
                 </div>
                 <span className="text-[10px] leading-tight">{th.label}</span>

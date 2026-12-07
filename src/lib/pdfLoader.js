@@ -4,6 +4,7 @@ import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/base44C
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { generateWaswasaPdfArrayBuffer } from "./intelligentReader/sampleUrduBook";
+import { getCurrentT } from "./i18n";
 
 // Bundle worker locally using Vite's asset handling with fallback for older Android WebViews
 let workerPort = null;
@@ -149,7 +150,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
   }
 
   if (!loadingTask && !url) {
-    throw new Error("لا يتوفر رابط ملف PDF لهذا الكتاب.");
+    throw new Error(getCurrentT().pdfErrNoUrl);
   }
 
   // 3.Uploaded PDF (firestore://book_files/<fileId>)
@@ -476,23 +477,24 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
 }
 
 function getArabicPdfErrorMessage(error) {
-  if (!error) return "حدث خطأ غير معروف أثناء تحميل الكتاب.";
+  const t = getCurrentT();
+  if (!error) return t.pdfErrUnknown;
 
   const msg = (error.message || "").toLowerCase();
   const name = (error.name || "").toLowerCase();
 
   if (name === "invalidpdferror" || msg.includes("invalid pdf")) {
-    return "ملف الكتاب تالف أو ليس بصيغة PDF صالحة.";
+    return t.pdfErrInvalid;
   }
   if (name === "missingpdferror" || msg.includes("missing pdf") || msg.includes("404")) {
-    return "لم يتم العثور على ملف الكتاب في الخادم (404).";
+    return t.pdfErrMissing;
   }
   if (name === "unexpectedresponseexception" || msg.includes("network") || msg.includes("failed to fetch") || msg.includes("cors")) {
-    return "تعذر الاتصال بالخادم لتحميل الكتاب. يرجى التحقق من اتصال الإنترنت أو صلاحيات الرابط.";
+    return t.pdfErrNetwork;
   }
   if (name === "passwordexception" || msg.includes("password")) {
-    return "هذا الكتاب محمي بكلمة مرور ولا يمكن فتحه.";
+    return t.pdfErrPassword;
   }
 
-  return "تعذر فتح الكتاب. قد يكون الرابط غير مدعوم أو هناك مشكلة في الشبكة.";
+  return t.pdfErrOpenFailed;
 }

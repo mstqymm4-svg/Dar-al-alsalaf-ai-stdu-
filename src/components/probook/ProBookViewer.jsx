@@ -277,11 +277,7 @@ export default function ProBookViewer({
         })
         .catch(() => {});
     } catch (err) {
-      setError(
-        err?.message ||
-          t.readerLoadError ||
-          "فشل تحميل PDF: تعذر فتح ملف الكتاب."
-      );
+      setError(err?.message || t.readerLoadError || t.pdfErrOpenFailed);
     } finally {
       setLoading(false);
     }

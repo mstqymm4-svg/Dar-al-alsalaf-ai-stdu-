@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import tr from "@/lib/i18n-tr";
 import { EXTRA_TRANSLATIONS } from "@/lib/i18n-extra";
+import { READER_TRANSLATIONS } from "@/lib/i18n-reader";
 
 // ─── Centralised translation strings ───────────────────────────────────────
 export const TRANSLATIONS = {
@@ -3677,6 +3678,7 @@ for (const langKey of Object.keys(TRANSLATIONS)) {
   TRANSLATIONS[langKey] = {
     ...TRANSLATIONS[langKey],
     ...(EXTRA_TRANSLATIONS[langKey] || {}),
+    ...(READER_TRANSLATIONS[langKey] || {}),
     dir: "rtl",
   };
 }
@@ -3684,6 +3686,19 @@ for (const langKey of Object.keys(TRANSLATIONS)) {
 const ls = {
   get: (k, fb = "") => { try { return localStorage.getItem(k) || fb; } catch(e) { return fb; } },
 };
+
+export function getCurrentLangCode() {
+  const code = ls.get("dev_app_lang", "ar");
+  return TRANSLATIONS[code] ? code : "ar";
+}
+
+export function getCurrentT() {
+  const lang = getCurrentLangCode();
+  const baseArabic = TRANSLATIONS["ar"] || {};
+  const active = TRANSLATIONS[lang] || baseArabic;
+  const meta = LANG_META[lang] || LANG_META["ar"];
+  return { ...baseArabic, ...active, ...meta, dir: "rtl" };
+}
 
 // Language metadata: fixed RTL direction (never moves app layout), BCP-47 locale, font family
 export const LANG_META = {

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   Shield, Lock, Eye, EyeOff,
   LayoutDashboard, BookOpen, Type, Palette, Layers, Sliders,
@@ -17,6 +17,8 @@ import { auth, base44 } from "@/api/base44Client";
 import { onAuthStateChanged } from "firebase/auth";
 import { forceSyncNow } from "@/lib/contentSyncEngine";
 import { apiUrl } from "@/lib/apiBase";
+import { useDevT } from "@/lib/i18n-dev";
+import DevAutoTranslate from "@/components/dev/DevAutoTranslate";
 
 // ─── Section Components ───────────────────────────────────────────────────────
 import DevDashboard from "@/components/dev/DevDashboard";
@@ -54,41 +56,42 @@ const getPassword = () => {
   try { return localStorage.getItem(DEV_PASSWORD_KEY) || DEFAULT_PASSWORD; } catch(e) { return DEFAULT_PASSWORD; }
 };
 
-// ─── Tabs ─────────────────────────────────────────────────────────────────────
-const TABS = [
-  { id: "dashboard",    label: "لوحة التحكم",      icon: LayoutDashboard },
-  { id: "books",        label: "إدارة الكتب",       icon: BookOpen },
-  { id: "fonts",        label: "إدارة الخطوط",      icon: Type },
-  { id: "colors",       label: "الألوان والثيمات",   icon: Palette },
-  { id: "cards",        label: "البطاقات والمكونات", icon: Layers },
-  { id: "app_design",   label: "تصميم التطبيق",     icon: Sliders },
-  { id: "navigation",   label: "إدارة التنقل",      icon: Navigation },
-  { id: "branding",     label: "الشعار والهوية",     icon: Image },
-  { id: "users",        label: "إدارة المستخدمين",   icon: Users },
-  { id: "storage",      label: "إدارة التخزين",      icon: HardDrive },
-  { id: "backup",       label: "النسخ الاحتياطي",    icon: Archive },
-  { id: "logs",         label: "سجلات النشاط",       icon: Activity },
-  { id: "security",     label: "مركز الأمان",        icon: Shield },
-  { id: "performance",  label: "مركز الأداء",        icon: Zap },
-  { id: "system",       label: "إعدادات النظام",     icon: Settings },
-  { id: "theme",        label: "نظام الثيمات",        icon: Paintbrush },
-  { id: "background",   label: "إدارة الخلفيات",     icon: ImagePlay },
-  { id: "bg_library",   label: "مكتبة الخلفيات",     icon: GalleryHorizontal },
-  { id: "social",        label: "قنوات التواصل",        icon: Share2 },
-  { id: "videos",        label: "إدارة الفيديوهات",      icon: Video },
-  { id: "contact",       label: "إدارة صفحة التواصل",   icon: MessageCircle },
-  { id: "offline",       label: "إدارة وضع عدم الاتصال",  icon: WifiOff },
-  { id: "maintenance",   label: "أدوات الصيانة",           icon: Wrench },
-  { id: "testing",       label: "أدوات الاختبار",          icon: FlaskConical },
+// ─── Tab Definitions ──────────────────────────────────────────────────────────
+const TAB_DEFS = [
+  { id: "dashboard",    icon: LayoutDashboard },
+  { id: "books",        icon: BookOpen },
+  { id: "fonts",        icon: Type },
+  { id: "colors",       icon: Palette },
+  { id: "cards",        icon: Layers },
+  { id: "app_design",   icon: Sliders },
+  { id: "navigation",   icon: Navigation },
+  { id: "branding",     icon: Image },
+  { id: "users",        icon: Users },
+  { id: "storage",      icon: HardDrive },
+  { id: "backup",       icon: Archive },
+  { id: "logs",         icon: Activity },
+  { id: "security",     icon: Shield },
+  { id: "performance",  icon: Zap },
+  { id: "system",       icon: Settings },
+  { id: "theme",        icon: Paintbrush },
+  { id: "background",   icon: ImagePlay },
+  { id: "bg_library",   icon: GalleryHorizontal },
+  { id: "social",       icon: Share2 },
+  { id: "videos",       icon: Video },
+  { id: "contact",      icon: MessageCircle },
+  { id: "offline",      icon: WifiOff },
+  { id: "maintenance",  icon: Wrench },
+  { id: "testing",      icon: FlaskConical },
 ];
 
-const TAB_GROUPS = [
-  { title: "المحتوى", ids: ["books", "videos", "social", "contact"] },
-  { title: "التصميم والمظهر", ids: ["fonts", "colors", "cards", "app_design", "theme", "branding", "navigation", "background", "bg_library"] },
-  { title: "النظام والأدوات", ids: ["users", "storage", "backup", "logs", "security", "performance", "system", "offline", "maintenance", "testing"] },
+const TAB_GROUP_DEFS = [
+  { titleKey: "devGrpContent", ids: ["books", "videos", "social", "contact"] },
+  { titleKey: "devGrpDesign", ids: ["fonts", "colors", "cards", "app_design", "theme", "branding", "navigation", "background", "bg_library"] },
+  { titleKey: "devGrpSystem", ids: ["users", "storage", "backup", "logs", "security", "performance", "system", "offline", "maintenance", "testing"] },
 ];
 
 export default function DevPanel() {
+  const dt = useDevT();
   const [unlocked, setUnlocked]           = useState(false);
   const [passwordInput, setPasswordInput] = useState("");
   const [showPwd, setShowPwd]             = useState(false);
@@ -111,6 +114,16 @@ export default function DevPanel() {
   const [resigningAab, setResigningAab]   = useState(false);
   const [customVersionCode, setCustomVersionCode] = useState("");
   const [bumpingVersion, setBumpingVersion] = useState(false);
+
+  const tabs = useMemo(
+    () => TAB_DEFS.map((t) => ({ ...t, label: dt[`tab_${t.id}`] || t.id })),
+    [dt]
+  );
+
+  const tabGroups = useMemo(
+    () => TAB_GROUP_DEFS.map((g) => ({ title: dt[g.titleKey], ids: g.ids })),
+    [dt]
+  );
 
   const loadAabInfo = async () => {
     try {
@@ -140,12 +153,16 @@ export default function DevPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "تعذر تحديث رقم الإصدار");
+        throw new Error(data.error || dt.aabBumpErr);
       }
       await loadAabInfo();
-      toast.success(`تم تحديث ملف AAB إلى الإصدار Version Code ${data.versionCode} (${data.versionName}) وتوقيعه بنجاح ✓`);
+      toast.success(
+        (dt.aabBumpSuccess || "")
+          .replace("{code}", String(data.versionCode))
+          .replace("{name}", String(data.versionName))
+      );
     } catch (err) {
-      toast.error(err?.message || "حدث خطأ أثناء تحديث رقم الإصدار");
+      toast.error(err?.message || dt.aabBumpErr);
     } finally {
       setBumpingVersion(false);
     }
@@ -155,7 +172,6 @@ export default function DevPanel() {
     loadAabInfo();
   }, []);
 
-  // Sync dark mode
   useEffect(() => {
     const unsub = subscribeToSettings(() => setDarkMode(getThemeState().isDark));
     const unsubStatus = onSaveStatus((s) => setSaveStatus(s));
@@ -178,12 +194,12 @@ export default function DevPanel() {
       ]);
       await forceSyncNow();
       if (settingsRes?.ok === false) {
-        toast.warning("تعذر حفظ بعض الإعدادات سحابياً — تحقق من اتصال الإنترنت");
+        toast.warning(dt.devSyncPartialWarn);
       } else {
-        toast.success("تمت المزامنة بنجاح وحفظ كافة التعديلات ✓");
+        toast.success(dt.devSyncSuccess);
       }
     } catch (e) {
-      toast.error("حدث خطأ أثناء المزامنة: " + (e?.message || ""));
+      toast.error(dt.devSyncError + (e?.message || ""));
     } finally {
       setSyncingCloud(false);
     }
@@ -192,17 +208,17 @@ export default function DevPanel() {
   const handleGoogleAuth = async () => {
     try {
       await base44.auth.signInWithGoogle();
-      toast.success("تم تسجيل الدخول كمسؤول بنجاح ✓");
+      toast.success(dt.devAdminLoginSuccess);
       await forceSyncNow();
     } catch (e) {
       if (e?.code === "POPUP_CLOSED") return;
-      toast.error(e?.message || "تعذر تسجيل الدخول عبر Google حالياً");
+      toast.error(e?.message || dt.devAdminLoginError);
     }
   };
 
   const handleUnlock = () => {
     if (passwordInput === getPassword()) setUnlocked(true);
-    else toast.error("كلمة المرور غير صحيحة");
+    else toast.error(dt.devWrongPassword);
   };
 
   const handleToggleDark = () => {
@@ -222,11 +238,11 @@ export default function DevPanel() {
     try {
       const res = await fetch(apiUrl("/api/download-aab"), { cache: "no-store" });
       if (!res.ok) {
-        throw new Error("ملف AAB غير متوفر حالياً");
+        throw new Error(dt.aabUnavailableErr);
       }
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       if (contentType.includes("text/html")) {
-        throw new Error("استجابة غير صالحة من الخادم");
+        throw new Error(dt.aabInvalidServerErr);
       }
       const contentLength = Number(res.headers.get("content-length") || 0);
       let blob;
@@ -250,7 +266,7 @@ export default function DevPanel() {
         blob = await res.blob();
       }
       if (!blob || blob.size < 10000) {
-        throw new Error("حجم الملف المحمّل غير مكتمل");
+        throw new Error(dt.aabIncompleteErr);
       }
       setAabProgress(100);
       const blobUrl = URL.createObjectURL(blob);
@@ -264,9 +280,9 @@ export default function DevPanel() {
         document.body.removeChild(link);
         URL.revokeObjectURL(blobUrl);
       }, 4000);
-      toast.success("بدأ تنزيل ملف dar-al-tawhid.aab ✓");
+      toast.success(dt.aabDownloadStarted);
     } catch (err) {
-      toast.error((err?.message || "تعذر تنزيل الملف من داخل الإطار") + " — جرب نسخ الرابط المباشر");
+      toast.error(err?.message || dt.aabDownloadFallbackErr);
     } finally {
       setAabDownloading(false);
     }
@@ -277,7 +293,7 @@ export default function DevPanel() {
     try {
       await navigator.clipboard.writeText(url);
       setAabCopied(true);
-      toast.success("تم نسخ رابط التحميل المباشر ✓ — الصقه في متصفحك لتنزيل الملف");
+      toast.success(dt.aabCopyUrlToast);
       setTimeout(() => setAabCopied(false), 3000);
     } catch {
       toast.info(url);
@@ -287,11 +303,11 @@ export default function DevPanel() {
   const handleResignAab = async (e) => {
     e?.preventDefault?.();
     if (!keystoreFile) {
-      toast.error("يرجى اختيار ملف المفتاح الأصلي (release.keystore أو .jks)");
+      toast.error(dt.aabSelectKeystoreErr);
       return;
     }
     if (!keystorePass.trim()) {
-      toast.error("يرجى إدخال كلمة مرور المفتاح (Keystore Password)");
+      toast.error(dt.aabEnterKeystorePassErr);
       return;
     }
     setResigningAab(true);
@@ -299,7 +315,7 @@ export default function DevPanel() {
       const base64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error("تعذر قراءة ملف المفتاح"));
+        reader.onerror = () => reject(new Error(dt.aabReadKeystoreErr));
         reader.readAsDataURL(keystoreFile);
       });
       const res = await fetch(apiUrl("/api/resign-aab"), {
@@ -314,16 +330,16 @@ export default function DevPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "فشل إعادة توقيع ملف AAB");
+        throw new Error(data.error || dt.aabResignFailed);
       }
       await loadAabInfo();
       if (data.matchesExpectedKey) {
-        toast.success("تم توقيع حزمة AAB بالمفتاح الأصلي المطابق لـ Google Play بنجاح ✓");
+        toast.success(dt.aabResignSuccess);
       } else {
-        toast.warning(`تم توقيع الحزمة ببصمة: ${data.sha1}`);
+        toast.warning((dt.aabResignShaWarn || "").replace("{sha1}", String(data.sha1 || "")));
       }
     } catch (err) {
-      toast.error(err?.message || "تعذر توقيع الحزمة");
+      toast.error(err?.message || dt.aabResignFailed);
     } finally {
       setResigningAab(false);
     }
@@ -331,29 +347,29 @@ export default function DevPanel() {
 
   // ── Lock screen ──
   if (!unlocked) return (
-    <div className="min-h-[80vh] flex items-center justify-center px-4">
+    <div className="min-h-[80vh] flex items-center justify-center px-4" dir="rtl">
       <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}
         className="bg-card border border-border rounded-2xl p-8 w-full max-w-sm shadow-2xl">
         <div className="flex flex-col items-center mb-8">
           <div className="bg-primary/10 mb-4 rounded-2xl w-20 h-20 flex items-center justify-center ring-4 ring-primary/20">
             <Shield className="w-10 h-10 text-primary" />
           </div>
-          <h1 className="text-2xl font-black">مركز التحكم</h1>
-          <p className="text-sm text-muted-foreground mt-1 text-center">لوحة المطور المتقدمة — Enterprise Edition</p>
+          <h1 className="text-2xl font-black">{dt.devCenterTitle}</h1>
+          <p className="text-sm text-muted-foreground mt-1 text-center">{dt.devCenterSub}</p>
         </div>
         <div className="space-y-4">
           <div className="relative">
             <Input type={showPwd ? "text" : "password"} value={passwordInput}
               onChange={e => setPasswordInput(e.target.value)}
               onKeyDown={e => e.key === "Enter" && handleUnlock()}
-              placeholder="كلمة المرور" className="h-12 rounded-xl pl-10 text-center text-lg tracking-widest" />
+              placeholder={dt.devPasswordPlaceholder} className="h-12 rounded-xl pl-10 text-center text-lg tracking-widest" />
             <button onClick={() => setShowPwd(!showPwd)}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
               {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
           <Button onClick={handleUnlock} className="w-full h-12 rounded-xl font-bold text-base gap-2">
-            <Shield className="w-4 h-4" /> دخول إلى مركز التحكم
+            <Shield className="w-4 h-4" /> {dt.devUnlockBtn}
           </Button>
         </div>
       </motion.div>
@@ -407,7 +423,7 @@ export default function DevPanel() {
                   <Shield className="w-5 h-5 text-primary-foreground" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-black truncate">مركز التحكم</p>
+                  <p className="text-sm font-black truncate">{dt.devCenterTitle}</p>
                   <p className="text-[10px] text-muted-foreground">Enterprise Edition</p>
                 </div>
               </div>
@@ -420,7 +436,7 @@ export default function DevPanel() {
                 <input
                   value={tabSearch}
                   onChange={(e) => setTabSearch(e.target.value)}
-                  placeholder="بحث سريع في الأقسام..."
+                  placeholder={dt.devQuickSearch}
                   className="w-full h-9 rounded-lg bg-muted border border-border pr-9 pl-3 text-xs outline-none focus:ring-1 focus:ring-primary/40 text-right" />
               </div>
             </div>
@@ -428,7 +444,7 @@ export default function DevPanel() {
             {/* Nav Items */}
             <nav className="flex-1 overflow-y-auto p-2 space-y-0.5">
               {(() => {
-                const q = tabSearch.trim();
+                const q = tabSearch.trim().toLowerCase();
                 const select = (id) => {
                   flushAllPendingSettings().catch(() => {});
                   setActiveTab(id);
@@ -450,19 +466,19 @@ export default function DevPanel() {
                   );
                 };
                 if (q) {
-                  const found = TABS.filter(tab => tab.label.includes(q));
+                  const found = tabs.filter(tab => tab.label.toLowerCase().includes(q));
                   return found.length > 0
                     ? found.map(tab => <TabBtn key={tab.id} tab={tab} />)
-                    : <p className="text-center text-xs text-muted-foreground py-6">لا توجد نتائج</p>;
+                    : <p className="text-center text-xs text-muted-foreground py-6">{dt.devNoResults}</p>;
                 }
                 return (
                   <>
-                    <TabBtn tab={TABS[0]} />
-                    {TAB_GROUPS.map(group => (
+                    <TabBtn tab={tabs[0]} />
+                    {tabGroups.map(group => (
                       <div key={group.title}>
                         <p className="text-[10px] font-bold text-muted-foreground/70 px-3 pt-4 pb-1">{group.title}</p>
                         {group.ids.map(id => {
-                          const tab = TABS.find(t => t.id === id);
+                          const tab = tabs.find(t => t.id === id);
                           return tab ? <TabBtn key={tab.id} tab={tab} /> : null;
                         })}
                       </div>
@@ -477,12 +493,12 @@ export default function DevPanel() {
               <button onClick={handleToggleDark}
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                <span>{darkMode ? "الوضع النهاري" : "الوضع الليلي"}</span>
+                <span>{darkMode ? dt.devDayMode : dt.devNightMode}</span>
               </button>
               <button onClick={() => { setUnlocked(false); setPasswordInput(""); }}
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
                 <Lock className="w-4 h-4" />
-                <span>قفل اللوحة</span>
+                <span>{dt.devLockPanel}</span>
               </button>
             </div>
           </motion.aside>
@@ -503,7 +519,15 @@ export default function DevPanel() {
             {sidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
           <div className="flex items-center gap-2 min-w-0">
-            {(() => { const t = TABS.find(t => t.id === activeTab); return t ? <><t.icon className="w-4 h-4 text-primary shrink-0" /><h1 className="font-bold text-sm truncate">{t.label}</h1></> : null; })()}
+            {(() => {
+              const cur = tabs.find(t => t.id === activeTab);
+              return cur ? (
+                <>
+                  <cur.icon className="w-4 h-4 text-primary shrink-0" />
+                  <h1 className="font-bold text-sm truncate">{cur.label}</h1>
+                </>
+              ) : null;
+            })()}
           </div>
           <div className="flex-1 min-w-[8px]" />
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -512,10 +536,10 @@ export default function DevPanel() {
               size="sm"
               onClick={() => { loadAabInfo(); setAabDialogOpen(true); }}
               className="h-8 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
-              title="تحميل حزمة الأندرويد الموقعة AAB"
+              title={dt.devAabTitleAttr}
             >
               <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">ملف AAB</span>
+              <span className="hidden sm:inline">{dt.devAabBtn}</span>
               {aabInfo?.available && (
                 <span className="text-[10px] opacity-80 hidden md:inline">({aabInfo.sizeMB} MB)</span>
               )}
@@ -526,16 +550,16 @@ export default function DevPanel() {
               onClick={handleSyncCloud}
               disabled={syncingCloud}
               className="h-8 text-xs gap-1.5"
-              title="مزامنة التعديلات سحابياً"
+              title={dt.devSyncCloudTip}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? "animate-spin text-primary" : ""}`} />
-              <span className="hidden sm:inline">مزامنة سحابية</span>
+              <span className="hidden sm:inline">{dt.devSyncCloudBtn}</span>
             </Button>
             {fbUser ? (
               <span className="text-[11px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-lg border border-emerald-500/20 flex items-center gap-1.5 font-medium">
                 <Cloud className="w-3.5 h-3.5 text-emerald-600" />
                 <span className="hidden md:inline">{fbUser.email}</span>
-                <span className="md:hidden">متصل سحابياً</span>
+                <span className="md:hidden">{dt.devCloudConnectedShort}</span>
               </span>
             ) : (
               <Button
@@ -543,10 +567,10 @@ export default function DevPanel() {
                 size="sm"
                 onClick={handleGoogleAuth}
                 className="h-8 text-xs gap-1.5 text-primary border border-primary/20 hover:bg-primary/10"
-                title="تسجيل الدخول كمسؤول لتفعيل المزامنة السحابية المباشرة مع Firebase"
+                title={dt.devLinkGoogleCloudTip}
               >
                 <CloudUpload className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">ربط حساب Google السحابي</span>
+                <span className="hidden sm:inline">{dt.devLinkGoogleCloud}</span>
               </Button>
             )}
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-1">
@@ -557,10 +581,10 @@ export default function DevPanel() {
                 "bg-emerald-500/80"
               }`} />
               <span className="hidden sm:inline">
-                {saveStatus === "saving" ? "جاري الحفظ..." :
-                 saveStatus === "error"  ? "بانتظار الاتصال" :
-                 saveStatus === "saved"  ? "تم الحفظ ✓" :
-                 "مزامنة تلقائية"}
+                {saveStatus === "saving" ? dt.devSaving :
+                 saveStatus === "error"  ? dt.devWaitingConnection :
+                 saveStatus === "saved"  ? dt.devSavedCheck :
+                 dt.devAutoSync}
               </span>
             </div>
           </div>
@@ -568,7 +592,9 @@ export default function DevPanel() {
 
         {/* Section Content */}
         <div className="flex-1 md:overflow-y-auto p-4 sm:p-6 pb-10">
-          <ActiveSection />
+          <DevAutoTranslate lang={dt.langCode}>
+            <ActiveSection />
+          </DevAutoTranslate>
         </div>
       </div>
 
@@ -578,7 +604,7 @@ export default function DevPanel() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Smartphone className="w-5 h-5 text-primary" />
-              حزمة التطبيق الموقّعة (AAB) وتطابق مفتاح Google Play
+              {dt.aabModalTitle}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 mt-1">
@@ -586,26 +612,26 @@ export default function DevPanel() {
               <>
                 <div className="p-3.5 rounded-xl bg-muted/60 border border-border text-xs space-y-1.5">
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">اسم الملف:</span>
+                    <span className="text-muted-foreground">{dt.aabFileName}</span>
                     <span className="font-bold font-mono" dir="ltr">dar-al-tawhid.aab</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Package Name:</span>
+                    <span className="text-muted-foreground">{dt.aabPackageName}</span>
                     <span className="font-bold font-mono text-primary" dir="ltr">com.daraltawhid.app</span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span className="text-muted-foreground">رقم الإصدار (Version Code):</span>
+                    <span className="text-muted-foreground">{dt.aabVersionCode}</span>
                     <span className="font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" dir="ltr">
                       versionCode {aabInfo.versionCode || 5} (v{aabInfo.versionName || "1.5"})
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">الحجم:</span>
+                    <span className="text-muted-foreground">{dt.aabSize}</span>
                     <span className="font-bold">{aabInfo.sizeMB} MB</span>
                   </div>
                   <div className="pt-1.5 border-t border-border/60 space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">بصمة SHA-1 الحالية للملف:</span>
+                      <span className="text-muted-foreground">{dt.aabCurrentSha1}</span>
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded ${
                           aabInfo.matchesExpectedKey
@@ -613,15 +639,15 @@ export default function DevPanel() {
                             : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                         }`}
                       >
-                        {aabInfo.matchesExpectedKey ? "مطابق لـ Google Play ✓" : "مفتاح مؤقت (يتطلب مفتاحك الأصلي)"}
+                        {aabInfo.matchesExpectedKey ? dt.aabMatchesPlay : dt.aabTempKey}
                       </span>
                     </div>
                     <div className="font-mono text-[10px] break-all bg-background/80 p-1.5 rounded border border-border/50" dir="ltr">
-                      {aabInfo.sha1 || "غير محدد"}
+                      {aabInfo.sha1 || dt.aabUnspecified}
                     </div>
                     {!aabInfo.matchesExpectedKey && aabInfo.expectedSha1 && (
                       <div className="space-y-0.5 pt-1">
-                        <span className="text-[10px] text-muted-foreground">البصمة المطلوبة في Google Play Console:</span>
+                        <span className="text-[10px] text-muted-foreground">{dt.aabExpectedSha1}</span>
                         <div className="font-mono text-[10px] break-all text-emerald-600 dark:text-emerald-400 bg-emerald-500/5 p-1.5 rounded border border-emerald-500/20" dir="ltr">
                           {aabInfo.expectedSha1}
                         </div>
@@ -630,16 +656,16 @@ export default function DevPanel() {
                   </div>
                 </div>
 
-                {/* 1-Click Version Code Bumper (Solves "Version code X has already been used" on Google Play) */}
+                {/* 1-Click Version Code Bumper */}
                 <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2 text-xs">
                   <div className="font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between">
-                    <span>زيادة رقم الإصدار (Version Code) لمتجر Google Play</span>
+                    <span>{dt.aabBumpTitle}</span>
                     <span className="font-mono text-[11px]" dir="ltr">
                       Current: {aabInfo.versionCode || 5}
                     </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    إذا ظهرت رسالة <span className="font-mono text-foreground" dir="ltr">Version code has already been used</span> في Google Play، اختر رقماً أعلى واضغط تحديث ليتم تعديل وتوقيع حزمة AAB فوراً:
+                    {dt.aabBumpDesc}
                   </p>
                   <div className="flex items-center gap-2">
                     <Input
@@ -659,25 +685,28 @@ export default function DevPanel() {
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${bumpingVersion ? "animate-spin" : ""}`} />
                       {bumpingVersion
-                        ? "جاري تحديث الإصدار والتوقيع..."
-                        : `تحديث الملف إلى Version Code ${customVersionCode || (Number(aabInfo.versionCode || 5) + 1)}`}
+                        ? dt.aabBumping
+                        : (dt.aabBumpBtn || "").replace(
+                            "{code}",
+                            String(customVersionCode || Number(aabInfo.versionCode || 5) + 1)
+                          )}
                     </Button>
                   </div>
                 </div>
 
-                {/* Option A: 1-Click Certificate Download for Google Play Upload Key Reset */}
+                {/* Option A: 1-Click Certificate Download */}
                 <div className="p-3.5 rounded-xl border-2 border-emerald-500/40 bg-emerald-500/10 space-y-2.5 text-xs">
                   <div className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center justify-between">
-                    <span>الحل النهائي لقبول الملف في Google Play (خطوة واحدة فقط) ✓</span>
+                    <span>{dt.aabResetTitle}</span>
                   </div>
                   <div className="text-[11px] text-foreground space-y-1 leading-relaxed bg-background/80 p-2.5 rounded-lg border border-emerald-500/20">
-                    <p className="font-bold text-emerald-700 dark:text-emerald-400">لماذا تظهر رسالة الخطأ في صفحة الصاروخ (🚀)؟</p>
-                    <p>لأن Google Play ما زال ينتظر المفتاح القديم. لتبديله بمفتاحنا الدائم على الآيباد:</p>
+                    <p className="font-bold text-emerald-700 dark:text-emerald-400">{dt.aabResetWhy}</p>
+                    <p>{dt.aabResetDesc}</p>
                     <ol className="list-decimal list-inside space-y-1 pt-1 font-medium">
-                      <li>اضغط الزر الأخضر بالأسفل لتحميل ملف الشهادة (<span className="font-mono" dir="ltr">upload_certificate.pem</span>).</li>
-                      <li>في صفحة Google Play Console، اضغط على <strong>أيقونة الدرع (🛡️)</strong> الموجودة في القائمة اليسرى <strong>فوق أيقونة الصاروخ الأزرق (🚀) مباشرةً</strong>.</li>
-                      <li>اضغط على <strong>Settings / الإعدادات</strong> بجانب <strong>App signing</strong> ثم اختر <strong>Request upload key reset</strong>.</li>
-                      <li>اختر <strong>I lost my upload key</strong> وارفع ملف <span className="font-mono" dir="ltr">upload_certificate.pem</span> ثم اضغط <strong>Request</strong>.</li>
+                      <li>{dt.aabResetStep1}</li>
+                      <li>{dt.aabResetStep2}</li>
+                      <li>{dt.aabResetStep3}</li>
+                      <li>{dt.aabResetStep4}</li>
                     </ol>
                   </div>
                   <a
@@ -686,18 +715,18 @@ export default function DevPanel() {
                     className="w-full h-10 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center gap-1.5 text-xs font-bold shadow-sm"
                   >
                     <Download className="w-4 h-4" />
-                    1. تحميل ملف الشهادة (upload_certificate.pem)
+                    {dt.aabDownloadPemBtn}
                   </a>
                 </div>
 
-                {/* Option B: Upload Original Keystore to Re-Sign AAB & Save Permanently */}
+                {/* Option B: Upload Original Keystore */}
                 <form onSubmit={handleResignAab} className="p-3.5 rounded-xl border border-primary/30 bg-primary/5 space-y-2.5 text-xs">
                   <div className="font-bold text-foreground flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5 text-primary" />
-                    أو ارفع مفتاحك القديم مرة واحدة (سيُحفظ تلقائياً لكل المرات القادمة)
+                    {dt.aabResignTitle}
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    إذا كان ملف المفتاح القديم (<span className="font-mono" dir="ltr">C5:C3:CB...</span>) موجوداً لديك، ارفعه هنا مرة واحدة فقط وسيتم توقيع الحزمة وحفظه تلقائياً لكل الإصدارات المستقبلية:
+                    {dt.aabResignDesc}
                   </p>
                   <div className="space-y-2">
                     <Input
@@ -709,7 +738,7 @@ export default function DevPanel() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <Input
                         type="password"
-                        placeholder="كلمة مرور الـ Keystore *"
+                        placeholder={dt.aabKeystorePassPh}
                         value={keystorePass}
                         onChange={(e) => setKeystorePass(e.target.value)}
                         className="h-9 text-xs bg-background"
@@ -717,7 +746,7 @@ export default function DevPanel() {
                       />
                       <Input
                         type="text"
-                        placeholder="الـ Alias (اتركه فارغاً للكشف التلقائي)"
+                        placeholder={dt.aabAliasPh}
                         value={keyAlias}
                         onChange={(e) => setKeyAlias(e.target.value)}
                         className="h-9 text-xs bg-background"
@@ -726,7 +755,7 @@ export default function DevPanel() {
                     </div>
                     <Input
                       type="password"
-                      placeholder="كلمة مرور الـ Key (اتركها فارغة إذا كانت مطابقة للـ Keystore)"
+                      placeholder={dt.aabKeyPassPh}
                       value={keyPass}
                       onChange={(e) => setKeyPass(e.target.value)}
                       className="h-9 text-xs bg-background"
@@ -740,14 +769,14 @@ export default function DevPanel() {
                     className="w-full h-9 rounded-lg text-xs font-bold gap-1.5 border border-primary/30"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${resigningAab ? "animate-spin" : ""}`} />
-                    {resigningAab ? "جاري توقيع ملف AAB بمفتاحك..." : "توقيع ملف AAB بالمفتاح المرفوع الآن"}
+                    {resigningAab ? dt.aabResigning : dt.aabResignBtn}
                   </Button>
                 </form>
 
                 {aabDownloading && (
                   <div className="space-y-1.5">
                     <div className="flex justify-between text-xs">
-                      <span className="text-muted-foreground">جاري التحميل...</span>
+                      <span className="text-muted-foreground">{dt.aabDownloadingText}</span>
                       <span className="font-bold text-primary tabular-nums">{aabProgress}%</span>
                     </div>
                     <div className="h-2 rounded-full bg-muted overflow-hidden">
@@ -763,7 +792,9 @@ export default function DevPanel() {
                     className="w-full h-11 rounded-xl font-bold gap-2"
                   >
                     <Download className="w-4 h-4" />
-                    {aabDownloading ? `جاري التنزيل (${aabProgress}%)...` : "تنزيل ملف AAB الآن"}
+                    {aabDownloading
+                      ? (dt.aabDownloadingBtn || "").replace("{progress}", String(aabProgress))
+                      : dt.aabDownloadNowBtn}
                   </Button>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -773,7 +804,7 @@ export default function DevPanel() {
                       className="h-9 rounded-xl border border-border bg-card hover:bg-muted transition-colors flex items-center justify-center gap-1.5 text-xs font-bold"
                     >
                       <Download className="w-3.5 h-3.5 text-primary" />
-                      تنزيل عبر المتصفح
+                      {dt.aabDownloadBrowserBtn}
                     </a>
 
                     <Button
@@ -783,14 +814,14 @@ export default function DevPanel() {
                       className="h-9 rounded-xl text-xs font-bold gap-1.5"
                     >
                       {aabCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                      {aabCopied ? "تم النسخ ✓" : "نسخ الرابط المباشر"}
+                      {aabCopied ? dt.aabCopiedBtn : dt.aabCopyUrlBtn}
                     </Button>
                   </div>
                 </div>
               </>
             ) : (
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
-                ملف AAB غير جاهز بعد. سيتم تحديث الحالة فور اكتمال البناء.
+                {dt.aabNotReady}
               </div>
             )}
           </div>

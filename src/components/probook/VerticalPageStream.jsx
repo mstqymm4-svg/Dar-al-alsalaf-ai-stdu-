@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useMemo } from "react";
 import PdfPageRenderer from "./PdfPageRenderer";
 import PageAnnotationLayer from "./PageAnnotationLayer";
 import SmartWordHighlightLayer from "./SmartWordHighlightLayer";
+import { useT } from "@/lib/i18n";
 
 /**
  * Virtualized Vertical PDF Stream
@@ -35,6 +36,7 @@ function VerticalPageStream({
   highlightColorId = "cyan",
   onSelectSentenceOrWord,
 }) {
+  const t = useT();
   const containerRef = useRef(null);
   const pageRefs = useRef({});
   const onVisiblePageChangeRef = useRef(onVisiblePageChange);
@@ -257,7 +259,9 @@ function VerticalPageStream({
                   backgroundColor: themeCfg?.pageBg || "#ffffff",
                 }}
               >
-                <span className="text-xs font-medium tabular-nums">صفحة {p}</span>
+                <span className="text-xs font-medium tabular-nums">
+                  {(t.pageNumberLabel || "Page {page}").replace("{page}", String(p))}
+                </span>
               </div>
             )}
             <div className="mt-1 text-[11px] opacity-50 font-medium tabular-nums">

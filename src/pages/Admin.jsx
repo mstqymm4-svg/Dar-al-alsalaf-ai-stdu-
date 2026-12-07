@@ -11,6 +11,8 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { inspectPdfFileForBook } from "@/lib/pdfLoader";
+import { useDevT } from "@/lib/i18n-dev";
+import { catLabel, bookLangLabel } from "@/lib/i18n-terms";
 
 const categoryOptions = [
   "القرآن وعلومه",
@@ -22,6 +24,8 @@ const categoryOptions = [
   "التاريخ الإسلامي",
   "أخرى",
 ];
+
+const languageOptions = ["العربية", "الإنجليزية", "الفرنسية", "الأوردو", "أخرى"];
 
 const emptyBook = {
   title: "",
@@ -38,6 +42,7 @@ const emptyBook = {
 };
 
 export default function Admin() {
+  const dt = useDevT();
   const [books, setBooks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -100,14 +105,14 @@ export default function Admin() {
   const handleSave = async () => {
     const cleanTitle = (form.title || "").trim();
     if (!cleanTitle) {
-      toast.error("يرجى إدخال عنوان الكتاب");
+      toast.error(dt.adminEnterTitleErr);
       return;
     }
     if (uploadingPdf || uploadingCover) {
-      toast.info("يرجى الانتظار لحظة حتى يكتمل رفع الملف...");
+      toast.info(dt.adminWaitUploadInfo);
       return;
     }
-    const cleanAuthor = (form.author || "").trim() || "دار التوحيد";
+    const cleanAuthor = (form.author || "").trim() || "DAR AL TAWHID";
     setSaving(true);
     const cleanToc = parseTocList(form.toc);
     const data = {
@@ -123,15 +128,15 @@ export default function Admin() {
     try {
       if (editingBook) {
         await base44.entities.Book.update(editingBook.id, data);
-        toast.success("تم تحديث الكتاب ✓");
+        toast.success(dt.adminBookUpdated);
       } else {
         await base44.entities.Book.create(data);
-        toast.success("تمت إضافة الكتاب ✓");
+        toast.success(dt.adminBookAdded);
       }
       setDialogOpen(false);
       await loadBooks();
     } catch (err) {
-      toast.error("فشل الحفظ: " + (err?.message || "خطأ غير معروف"));
+      toast.error(dt.adminSaveFailed + (err?.message || dt.adminUnknownErr));
     } finally {
       setSaving(false);
     }
@@ -145,10 +150,10 @@ export default function Admin() {
     setConfirmDeleteId(null);
     try {
       await base44.entities.Book.delete(book.id);
-      toast.success("تم حذف الكتاب ✓");
+      toast.success(dt.adminBookDeleted);
       await loadBooks();
     } catch (err) {
-      toast.error("فشل الحذف: " + (err?.message || "خطأ غير معروف"));
+      toast.error(dt.adminDeleteFailed + (err?.message || dt.adminUnknownErr));
     }
   };
 
@@ -170,12 +175,12 @@ export default function Admin() {
 
       const uploadRes = await base44.integrations.Core.UploadFile({ file });
       const file_url = uploadRes?.file_url || uploadRes?.url || "";
-      if (!file_url) throw new Error("تعذر إنشاء رابط الملف");
+      if (!file_url) throw new Error(dt.adminUploadLinkErr);
 
       if (type === "cover") {
         setForm((prev) => ({ ...prev, cover_image: file_url }));
         setUploadingCover(false);
-        toast.success("تم رفع الغلاف ✓");
+        toast.success(dt.adminCoverUploaded);
       } else {
         setForm((prev) => ({
           ...prev,
@@ -183,7 +188,7 @@ export default function Admin() {
           pdf_url: file_url,
         }));
         setUploadingPdf(false);
-        toast.success("تم رفع ملف PDF بنجاح ✓");
+        toast.success(dt.adminPdfUploaded);
 
         Promise.race([
           inspectPdfFileForBook(file),
@@ -199,13 +204,18 @@ export default function Admin() {
                 (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : ""),
             }));
             if (extractedMeta.outline?.length > 0) {
-              toast.success(`تم استخراج الفهرس الأصلي (${extractedMeta.outline.length} قسم) ✓`);
+              toast.success(
+                (dt.adminTocExtracted || "").replace(
+                  "{count}",
+                  String(extractedMeta.outline.length)
+                )
+              );
             }
           })
           .catch(() => {});
       }
     } catch (err) {
-      toast.error("فشل الرفع: " + (err?.message || "خطأ غير معروف"));
+      toast.error(dt.adminUploadFailed + (err?.message || dt.adminUnknownErr));
       if (type === "cover") setUploadingCover(false);
       else setUploadingPdf(false);
     } finally {
@@ -214,21 +224,21 @@ export default function Admin() {
   };
 
   if (loading) {
-    return (
-      <PageLogoLoader />
-    );
+    return <PageLogoLoader />;
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8" dir="rtl">
       <div className="flex items-center justify-between mb-8">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">إدارة الكتب</h1>
-          <p className="text-sm text-muted-foreground mt-1">{books.length} كتاب في المكتبة</p>
+          <h1 className="text-2xl font-bold text-foreground">{dt.adminBooksTitle}</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            {(dt.adminBooksCount || "").replace("{count}", String(books.length))}
+          </p>
         </div>
         <Button onClick={openCreate} className="gap-2 rounded-xl">
           <Plus className="w-4 h-4" />
-          إضافة كتاب
+          {dt.adminAddBook}
         </Button>
       </div>
 
@@ -237,7 +247,7 @@ export default function Admin() {
         {books.length === 0 ? (
           <div className="text-center py-16">
             <BookOpen className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" />
-            <p className="text-muted-foreground">لا توجد كتب بعد</p>
+            <p className="text-muted-foreground">{dt.adminNoBooksYet}</p>
           </div>
         ) : (
           <div className="divide-y divide-border">
@@ -252,11 +262,13 @@ export default function Admin() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <h3 className="font-bold text-sm text-foreground truncate">{book.title}</h3>
-                  <p className="text-xs text-muted-foreground">{book.author} · {book.category}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {book.author} · {catLabel(book.category, dt.langCode)}
+                  </p>
                 </div>
                 {book.is_featured && (
                   <span className="text-xs px-2 py-0.5 rounded-full bg-accent/20 text-accent-foreground font-medium shrink-0">
-                    مميز
+                    {dt.adminFeaturedBadge}
                   </span>
                 )}
                 <div className="flex gap-1 shrink-0">
@@ -272,13 +284,13 @@ export default function Admin() {
                         onClick={() => handleDelete(book)}
                         className="px-2 py-1 rounded-lg bg-destructive text-white text-xs font-bold"
                       >
-                        تأكيد
+                        {dt.adminConfirm}
                       </button>
                       <button
                         onClick={() => setConfirmDeleteId(null)}
                         className="px-2 py-1 rounded-lg border border-border text-xs"
                       >
-                        إلغاء
+                        {dt.adminCancel}
                       </button>
                     </div>
                   ) : (
@@ -300,57 +312,61 @@ export default function Admin() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" dir="rtl">
           <DialogHeader>
-            <DialogTitle>{editingBook ? "تعديل الكتاب" : "إضافة كتاب جديد"}</DialogTitle>
+            <DialogTitle>
+              {editingBook ? dt.adminEditBookTitle : dt.adminAddBookTitle}
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 mt-4">
             <div>
-              <Label>عنوان الكتاب *</Label>
+              <Label>{dt.adminBookTitleLabel}</Label>
               <Input
                 value={form.title}
                 onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
-                placeholder="أدخل عنوان الكتاب"
+                placeholder={dt.adminBookTitlePh}
                 className="mt-1.5"
               />
             </div>
             <div>
-              <Label>المؤلف *</Label>
+              <Label>{dt.adminAuthorLabel}</Label>
               <Input
                 value={form.author}
                 onChange={(e) => setForm((p) => ({ ...p, author: e.target.value }))}
-                placeholder="أدخل اسم المؤلف"
+                placeholder={dt.adminAuthorPh}
                 className="mt-1.5"
               />
             </div>
             <div>
-              <Label>التصنيف *</Label>
+              <Label>{dt.adminCategoryLabel}</Label>
               <Select value={form.category} onValueChange={(v) => setForm((p) => ({ ...p, category: v }))}>
                 <SelectTrigger className="mt-1.5">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {categoryOptions.map((cat) => (
-                    <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                    <SelectItem key={cat} value={cat}>
+                      {catLabel(cat, dt.langCode)}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <div>
-              <Label>الوصف</Label>
+              <Label>{dt.adminDescLabel}</Label>
               <Textarea
                 value={form.description}
                 onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-                placeholder="أدخل وصف الكتاب"
+                placeholder={dt.adminDescPh}
                 rows={4}
                 className="mt-1.5"
               />
             </div>
             <div>
-              <Label>صورة الغلاف</Label>
+              <Label>{dt.adminCoverLabel}</Label>
               <div className="mt-1.5 flex gap-2">
                 <Input
                   value={form.cover_image}
                   onChange={(e) => setForm((p) => ({ ...p, cover_image: e.target.value }))}
-                  placeholder="رابط الصورة أو ارفع ملف"
+                  placeholder={dt.adminCoverPh}
                   className="flex-1"
                 />
                 <label className="shrink-0">
@@ -363,7 +379,7 @@ export default function Admin() {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label>عدد الصفحات</Label>
+                <Label>{dt.adminPagesLabel}</Label>
                 <Input
                   type="number"
                   value={form.pages_count}
@@ -373,7 +389,7 @@ export default function Admin() {
                 />
               </div>
               <div>
-                <Label>التقييم (0-5)</Label>
+                <Label>{dt.adminRatingLabel}</Label>
                 <Input
                   type="number"
                   min={0}
@@ -386,25 +402,27 @@ export default function Admin() {
               </div>
             </div>
             <div>
-              <Label>اللغة</Label>
+              <Label>{dt.adminLangLabel}</Label>
               <Select value={form.language} onValueChange={(v) => setForm((p) => ({ ...p, language: v }))}>
                 <SelectTrigger className="mt-1.5">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {["العربية", "الإنجليزية", "الفرنسية", "الأوردو", "أخرى"].map((lang) => (
-                    <SelectItem key={lang} value={lang}>{lang}</SelectItem>
+                  {languageOptions.map((lang) => (
+                    <SelectItem key={lang} value={lang}>
+                      {bookLangLabel(lang, dt.langCode)}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <div>
-              <Label>رابط PDF</Label>
+              <Label>{dt.adminPdfLabel}</Label>
               <div className="mt-1.5 flex gap-2">
                 <Input
                   value={form.pdf_url}
                   onChange={(e) => setForm((p) => ({ ...p, pdf_url: e.target.value }))}
-                  placeholder="رابط ملف PDF أو ارفع ملف"
+                  placeholder={dt.adminPdfPh}
                   className="flex-1"
                 />
                 <label className="shrink-0">
@@ -416,14 +434,18 @@ export default function Admin() {
               </div>
             </div>
             <div className="flex items-center justify-between">
-              <Label>كتاب مميز</Label>
+              <Label>{dt.adminFeaturedLabel}</Label>
               <Switch
                 checked={form.is_featured}
                 onCheckedChange={(v) => setForm((p) => ({ ...p, is_featured: v }))}
               />
             </div>
             <Button onClick={handleSave} disabled={saving} className="w-full h-12 rounded-xl font-bold">
-              {saving ? "جاري الحفظ..." : editingBook ? "تحديث الكتاب" : "إضافة الكتاب"}
+              {saving
+                ? dt.adminSaving
+                : editingBook
+                ? dt.adminUpdateBookBtn
+                : dt.adminCreateBookBtn}
             </Button>
           </div>
         </DialogContent>

@@ -289,9 +289,9 @@ const NOTE_COLORS = [
 ];
 
 const NOTE_FONT_SIZES = [
-  { id: "sm", label: "صغير", className: "text-xs" },
-  { id: "md", label: "متوسط", className: "text-sm" },
-  { id: "lg", label: "كبير", className: "text-base" },
+  { id: "sm", key: "noteSizeSm", className: "text-xs" },
+  { id: "md", key: "noteSizeMd", className: "text-sm" },
+  { id: "lg", key: "noteSizeLg", className: "text-base" },
 ];
 
 function PageAnnotationLayer({
@@ -1033,7 +1033,7 @@ function PageAnnotationLayer({
               }}
               className="pointer-events-auto w-full max-w-md rounded-2xl bg-[#101624] text-white border-2 shadow-[0_20px_60px_rgba(0,0,0,0.9)] p-3.5 space-y-3"
             >
-              {/* Clean Top Row: Title + Font Size (صغير / متوسط / كبير) + Style (بطاقة / نص) */}
+              {/* Clean Top Row: Title + Font Size + Style */}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-stone-200 flex items-center gap-1.5">
                   <span
@@ -1043,8 +1043,8 @@ function PageAnnotationLayer({
                     }}
                   />
                   {draftNote.isExisting
-                    ? t.penEditNoteBtn || "تعديل النص"
-                    : `كتابة نص (ص ${pageNumber})`}
+                    ? t.penEditNoteBtn
+                    : (t.noteWriteOnPage || "").replace("{page}", String(pageNumber))}
                 </span>
 
                 <div className="flex items-center gap-1.5">
@@ -1061,7 +1061,7 @@ function PageAnnotationLayer({
                           : "text-slate-300"
                       }`}
                     >
-                      بطاقة
+                      {t.noteStyleCard}
                     </button>
                     <button
                       type="button"
@@ -1074,7 +1074,7 @@ function PageAnnotationLayer({
                           : "text-slate-300"
                       }`}
                     >
-                      نص مباشر
+                      {t.noteStyleInline}
                     </button>
                   </div>
 
@@ -1093,7 +1093,7 @@ function PageAnnotationLayer({
                             : "text-slate-400"
                         }`}
                       >
-                        {fs.label}
+                        {t[fs.key]}
                       </button>
                     ))}
                   </div>

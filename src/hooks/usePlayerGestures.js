@@ -1,4 +1,5 @@
 import { useRef, useState, useCallback, useEffect } from "react";
+import { getCurrentT } from "@/lib/i18n";
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
@@ -173,7 +174,7 @@ export function usePlayerGestures({
       if (side === "right") {
         if (typeof onSkipForward === "function") {
           onSkipForward();
-          triggerSkipFeedback("right", "forward", "+10 ث");
+          triggerSkipFeedback("right", "forward", getCurrentT().skipForward10Label);
         } else if (typeof getCurrentTime === "function") {
           const maxDur = duration > 0 ? duration : 1e9;
           const target = clamp(getCurrentTime() + 10, 0, maxDur);
@@ -183,7 +184,7 @@ export function usePlayerGestures({
       } else {
         if (typeof onSkipBackward === "function") {
           onSkipBackward();
-          triggerSkipFeedback("left", "backward", "-10 ث");
+          triggerSkipFeedback("left", "backward", getCurrentT().skipBackward10Label);
         } else if (typeof getCurrentTime === "function") {
           const maxDur = duration > 0 ? duration : 1e9;
           const target = clamp(getCurrentTime() - 10, 0, maxDur);

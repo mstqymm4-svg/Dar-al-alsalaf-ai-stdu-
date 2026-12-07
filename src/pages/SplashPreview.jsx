@@ -1,9 +1,11 @@
 import { useState } from "react";
 import DarAlUloomSplash from "@/components/splash/DarAlUloomSplash";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
 
 // Preview page so you can test the 5-phase Splash animation repeatedly.
 export default function SplashPreview() {
+  const t = useT();
   const [key, setKey] = useState(0);
   const [stopped, setStopped] = useState(false);
 
@@ -26,7 +28,7 @@ export default function SplashPreview() {
             setKey((k) => k + 1);
           }}
         >
-          ▶ إعادة التشغيل
+          ▶ {t.splashRestartBtn}
         </Button>
         <Button
           size="sm"
@@ -34,7 +36,7 @@ export default function SplashPreview() {
           className="text-white hover:text-white"
           onClick={() => setStopped(true)}
         >
-          ⏸ إيقاف
+          ⏸ {t.splashStopBtn}
         </Button>
       </div>
     </div>

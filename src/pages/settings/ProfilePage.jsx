@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { useT } from "@/lib/i18n";
 import {
   getAccountEmail,
@@ -36,6 +37,7 @@ import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
 export default function ProfilePage() {
   const t = useT();
   const navigate = useNavigate();
+  const { user: authUser } = useAuth();
 
   const coverInputRef = useRef(null);
   const avatarInputRef = useRef(null);
@@ -67,7 +69,7 @@ export default function ProfilePage() {
 
   const loadProfileAndActivity = async () => {
     try {
-      const u = await base44.auth.me().catch(() => null);
+      const u = authUser || (await base44.auth.me().catch(() => null));
       const em = getAccountEmail(u);
       setAccountEmailState(em);
 
@@ -108,7 +110,18 @@ export default function ProfilePage() {
 
   useEffect(() => {
     loadProfileAndActivity();
-  }, []);
+    const onAuthChange = () => loadProfileAndActivity();
+    window.addEventListener("dau-email-verified", onAuthChange);
+    window.addEventListener("dau-email-change", onAuthChange);
+    window.addEventListener("dau-avatar-change", onAuthChange);
+    window.addEventListener("dau-profile-change", onAuthChange);
+    return () => {
+      window.removeEventListener("dau-email-verified", onAuthChange);
+      window.removeEventListener("dau-email-change", onAuthChange);
+      window.removeEventListener("dau-avatar-change", onAuthChange);
+      window.removeEventListener("dau-profile-change", onAuthChange);
+    };
+  }, [authUser?.email, authUser?.uid, authUser?.full_name]);
 
   const readFileAsDataUrl = (file) =>
     new Promise((resolve, reject) => {
