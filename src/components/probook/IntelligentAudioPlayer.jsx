@@ -25,31 +25,38 @@ import { useT } from "@/lib/i18n";
 
 const SEGMENT_BADGE_MAP = {
   quran: {
-    label: "تلاوة قرآنية • الشيخ سعود الشريم",
+    key: "readerSegQuran",
+    fallback: "تلاوة قرآنية • الشيخ سعود الشريم",
     cls: "bg-emerald-500/20 text-emerald-300 border-emerald-500/35",
   },
   hadith: {
-    label: "حديث نبوي شريف",
+    key: "readerSegHadith",
+    fallback: "حديث نبوي شريف",
     cls: "bg-sky-500/20 text-sky-300 border-sky-500/35",
   },
   dua: {
-    label: "دعاء مأثور",
+    key: "readerSegDua",
+    fallback: "دعاء مأثور",
     cls: "bg-indigo-500/20 text-indigo-300 border-indigo-500/35",
   },
   arabic_quote: {
-    label: "نص عربي",
+    key: "readerSegArabic",
+    fallback: "نص عربي",
     cls: "bg-teal-500/20 text-teal-300 border-teal-500/35",
   },
   heading: {
-    label: "عنوان",
+    key: "readerSegHeading",
+    fallback: "عنوان",
     cls: "bg-amber-500/20 text-amber-300 border-amber-500/35",
   },
   urdu_body: {
-    label: "نص أردي",
+    key: "readerSegUrdu",
+    fallback: "نص أردي",
     cls: "bg-amber-500/20 text-amber-300 border-amber-500/35",
   },
   english_body: {
-    label: "نص إنجليزي • English",
+    key: "readerSegEnglish",
+    fallback: "نص إنجليزي • English",
     cls: "bg-blue-500/20 text-blue-300 border-blue-500/35",
   },
 };
@@ -251,7 +258,7 @@ function IntelligentAudioPlayer({
 
   return (
     <div
-      dir={t.dir || "rtl"}
+      dir="rtl"
       className="w-full shrink-0 z-30 border-t border-slate-700/80 bg-[#111827] text-white select-none"
     >
       <div className="max-w-5xl mx-auto px-2.5 sm:px-4 py-2 space-y-1.5">
@@ -308,7 +315,7 @@ function IntelligentAudioPlayer({
                   <span
                     className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${segmentBadge.cls}`}
                   >
-                    {segmentBadge.label}
+                    {t[segmentBadge.key] || segmentBadge.fallback}
                   </span>
 
                   <button
@@ -319,36 +326,48 @@ function IntelligentAudioPlayer({
                         ? "bg-violet-500/25 border-violet-400/50 text-violet-200"
                         : "bg-white/5 hover:bg-white/10 border-white/15 text-slate-300"
                     }`}
-                    title="التبديل بين النص الأصلي للكتاب وطبقة التشكيل والمعالجة اللغوية المستقلة"
+                    title={
+                      t.readerToggleLayerTip ||
+                      "التبديل بين النص الأصلي للكتاب وطبقة التشكيل والمعالجة اللغوية المستقلة"
+                    }
                   >
                     <span>
                       {showDiacritizedLayer
-                        ? "طبقة التشكيل والنطق المستقلة"
-                        : "النص الأصلي"}
+                        ? t.readerDiacritizedLayer || "طبقة التشكيل والنطق المستقلة"
+                        : t.readerOriginalTextLayer || "النص الأصلي"}
                     </span>
                   </button>
 
                   {currentSentence.quranUnverifiedNotice && (
                     <span
                       className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold"
-                      title="لم يتحقق تطابق الآية بنسبة مؤكدة مع المصحف — يُعرض نص الكتاب كما هو دون تشغيل تلاوة قرآنية بديلة"
+                      title={
+                        t.readerUnverifiedQuranBadge ||
+                        "نص غير متحقق كمصحف (يُقرأ كنص عادي)"
+                      }
                     >
-                      نص غير متحقق كمصحف (يُقرأ كنص عادي)
+                      {t.readerUnverifiedQuranBadge ||
+                        "نص غير متحقق كمصحف (يُقرأ كنص عادي)"}
                     </span>
                   )}
 
                   {Number(currentSentence.uncertainWordCount || 0) > 0 && (
                     <span
                       className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold"
-                      title="كلمات منخفضة الثقة في الاستخراج وُضعت عليها علامة بدلاً من تخمينها"
+                      title={
+                        t.readerUncertainWordTip ||
+                        "كلمة غير مؤكدة في الاستخراج — لم يتم تخمينها"
+                      }
                     >
-                      كلمات غير مؤكدة: {currentSentence.uncertainWordCount}
+                      {(
+                        t.readerUncertainWordsBadge || "كلمات غير مؤكدة: {count}"
+                      ).replace("{count}", String(currentSentence.uncertainWordCount))}
                     </span>
                   )}
 
                   {currentSentence.continuesToNextPage && (
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold">
-                      متصل بالصفحة التالية
+                      {t.readerContinuesNextPage || "متصل بالصفحة التالية"}
                     </span>
                   )}
 
@@ -357,10 +376,10 @@ function IntelligentAudioPlayer({
                       <Clock className="w-3 h-3" />
                       <span>
                         {snap.completionStopMode === "sentence"
-                          ? "توقف بعد الجملة"
+                          ? t.readerStoppingSentence || "توقف بعد الجملة"
                           : snap.completionStopMode === "paragraph"
-                          ? "توقف بعد الفقرة"
-                          : "توقف بعد الموضوع"}
+                          ? t.readerStoppingParagraph || "توقف بعد الفقرة"
+                          : t.readerStoppingTopic || "توقف بعد الموضوع"}
                       </span>
                     </span>
                   )}
@@ -417,7 +436,8 @@ function IntelligentAudioPlayer({
                             }
                             title={
                               isUncertainWord
-                                ? "كلمة غير مؤكدة في الاستخراج — لم يتم تخمينها"
+                                ? t.readerUncertainWordTip ||
+                                  "كلمة غير مؤكدة في الاستخراج — لم يتم تخمينها"
                                 : undefined
                             }
                             className={`inline-block mx-0.5 px-1 py-0.2 rounded cursor-pointer transition-colors ${
@@ -451,7 +471,7 @@ function IntelligentAudioPlayer({
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-bold text-[11px] shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
-                    <span>استخراج</span>
+                    <span>{t.readerExtractBtn || "استخراج"}</span>
                   </button>
                 )}
               </div>
@@ -517,7 +537,7 @@ function IntelligentAudioPlayer({
                 {isPlaying
                   ? t.smartReaderPause || "إيقاف"
                   : isPaused
-                  ? "متابعة"
+                  ? t.readerResume || "متابعة"
                   : t.smartReaderPlay || "تشغيل"}
               </span>
             </button>
@@ -527,7 +547,7 @@ function IntelligentAudioPlayer({
               onClick={handleStop}
               disabled={!isPlaying && !isPaused && !isBuffering}
               className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-30 transition-colors cursor-pointer"
-              title="إيقاف كامل"
+              title={t.readerStopFull || "إيقاف كامل"}
             >
               <Square className="w-3.5 h-3.5 fill-current" />
             </button>
@@ -548,7 +568,7 @@ function IntelligentAudioPlayer({
             <button
               type="button"
               onClick={cycleSpeed}
-              title="سرعة القراءة"
+              title={t.readerSpeedTip || "سرعة القراءة"}
               className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/10 text-amber-300 font-bold text-[11px] transition-colors cursor-pointer tabular-nums"
             >
               {activeSpeed}x
@@ -576,10 +596,12 @@ function IntelligentAudioPlayer({
                   ? "bg-emerald-600/25 border-emerald-500/50 text-emerald-200"
                   : "bg-white/10 hover:bg-white/20 border-white/10 text-slate-200"
               }`}
-              title="خيارات الإكمال والانتقال السريع"
+              title={t.readerOptionsTip || "خيارات الإكمال والانتقال السريع"}
             >
               <SlidersHorizontal className="w-3 h-3" />
-              <span className="hidden xs:inline sm:inline">خيارات</span>
+              <span className="hidden xs:inline sm:inline">
+                {t.readerOptionsBtn || "خيارات"}
+              </span>
               {showOptions ? (
                 <ChevronDown className="w-3 h-3" />
               ) : (
@@ -595,12 +617,12 @@ function IntelligentAudioPlayer({
             {/* Linguistic Completion Stop Modes */}
             <div className="flex items-center gap-1 flex-wrap">
               <span className="text-[10px] text-slate-400 font-bold ml-1">
-                التوقف عند:
+                {t.readerStopAfterLabel || "التوقف عند:"}
               </span>
               {[
-                { id: "sentence", label: "إكمال الجملة" },
-                { id: "paragraph", label: "إكمال الفقرة" },
-                { id: "topic", label: "إكمال الموضوع" },
+                { id: "sentence", label: t.readerStopSentence || "إكمال الجملة" },
+                { id: "paragraph", label: t.readerStopParagraph || "إكمال الفقرة" },
+                { id: "topic", label: t.readerStopTopic || "إكمال الموضوع" },
               ].map((m) => (
                 <button
                   key={m.id}
@@ -623,7 +645,7 @@ function IntelligentAudioPlayer({
             {/* Quick Category Jump */}
             <div className="flex items-center gap-1 flex-wrap">
               <span className="text-[10px] text-slate-400 font-bold ml-1">
-                انتقال سريع:
+                {t.readerQuickJumpLabel || "انتقال سريع:"}
               </span>
               <button
                 type="button"
@@ -638,7 +660,10 @@ function IntelligentAudioPlayer({
                 }`}
               >
                 <Volume2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                <span>الآيات{quranCount > 0 ? ` (${quranCount})` : ""}</span>
+                <span>
+                  {t.readerJumpVerses || "الآيات"}
+                  {quranCount > 0 ? ` (${quranCount})` : ""}
+                </span>
               </button>
 
               <button
@@ -655,7 +680,7 @@ function IntelligentAudioPlayer({
                     : "bg-white/10 hover:bg-sky-500/20 border-white/10 text-sky-300"
                 }`}
               >
-                الأحاديث
+                {t.readerJumpHadith || "الأحاديث"}
               </button>
 
               <button
@@ -671,7 +696,7 @@ function IntelligentAudioPlayer({
                     : "bg-white/10 hover:bg-amber-500/20 border-white/10 text-amber-200"
                 }`}
               >
-                النص
+                {t.readerJumpBody || "النص"}
               </button>
             </div>
           </div>

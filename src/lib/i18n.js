@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import tr from "@/lib/i18n-tr";
+import { EXTRA_TRANSLATIONS } from "@/lib/i18n-extra";
 
 // ─── Centralised translation strings ───────────────────────────────────────
 export const TRANSLATIONS = {
@@ -827,7 +828,7 @@ export const TRANSLATIONS = {
     securityAccountDeletedToast: "تم حذف الحساب وجميع بياناته بنجاح",
   },
   en: {
-    dir: "ltr",
+    dir: "rtl",
     appName: "DAR AL TAWHID",
     appSubtitle: "Light of Knowledge",
     navHome: "Home",
@@ -1650,7 +1651,7 @@ export const TRANSLATIONS = {
     securityAccountDeletedToast: "Your account and data have been deleted",
   },
   fr: {
-    dir: "ltr",
+    dir: "rtl",
     appName: "DAR AL TAWHID",
     appSubtitle: "Lumière du Savoir",
     navHome: "Accueil",
@@ -2996,7 +2997,7 @@ export const TRANSLATIONS = {
     noVideoNotesYet: "اس ویڈیو کے لیے ابھی کوئی نوٹ درج نہیں ہے",
   },
   hi: {
-    dir: "ltr",
+    dir: "rtl",
     appName: "DAR AL TAWHID",
     appSubtitle: "ज्ञान का प्रकाश",
     navHome: "मुख्य पृष्ठ",
@@ -3671,18 +3672,27 @@ export const TRANSLATIONS = {
   tr,
 };
 
+// Merge complete 6-language extensions & enforce fixed RTL direction so the app layout never shifts
+for (const langKey of Object.keys(TRANSLATIONS)) {
+  TRANSLATIONS[langKey] = {
+    ...TRANSLATIONS[langKey],
+    ...(EXTRA_TRANSLATIONS[langKey] || {}),
+    dir: "rtl",
+  };
+}
+
 const ls = {
   get: (k, fb = "") => { try { return localStorage.getItem(k) || fb; } catch(e) { return fb; } },
 };
 
-// Language metadata: dir, BCP-47 locale, font family
+// Language metadata: fixed RTL direction (never moves app layout), BCP-47 locale, font family
 export const LANG_META = {
-  ar: { dir: "rtl", langCode: "ar", fontFamily: "'Tajawal', sans-serif" },
-  ur: { dir: "rtl", langCode: "ur", fontFamily: "'Noto Nastaliq Urdu', serif" },
-  en: { dir: "ltr", langCode: "en", fontFamily: "'Inter', sans-serif" },
-  fr: { dir: "ltr", langCode: "fr", fontFamily: "'Inter', sans-serif" },
-  tr: { dir: "ltr", langCode: "tr", fontFamily: "'Inter', sans-serif" },
-  hi: { dir: "ltr", langCode: "hi", fontFamily: "'Noto Sans Devanagari', sans-serif" },
+  ar: { dir: "rtl", langCode: "ar", locale: "ar-SA", fontFamily: "'Tajawal', sans-serif" },
+  ur: { dir: "rtl", langCode: "ur", locale: "ur-PK", fontFamily: "'Noto Nastaliq Urdu', serif" },
+  en: { dir: "rtl", langCode: "en", locale: "en-US", fontFamily: "'Inter', sans-serif" },
+  fr: { dir: "rtl", langCode: "fr", locale: "fr-FR", fontFamily: "'Inter', sans-serif" },
+  tr: { dir: "rtl", langCode: "tr", locale: "tr-TR", fontFamily: "'Inter', sans-serif" },
+  hi: { dir: "rtl", langCode: "hi", locale: "hi-IN", fontFamily: "'Noto Sans Devanagari', sans-serif" },
 };
 
 export function useT() {
@@ -3755,7 +3765,7 @@ export function useT() {
   return {
     ...t,
     ...meta,
-    dir: meta.dir || "rtl",
+    dir: "rtl",
     appName: resolvedAppName,
     brandName: resolvedAppName,
     appSubtitle: resolvedAppSubtitle,

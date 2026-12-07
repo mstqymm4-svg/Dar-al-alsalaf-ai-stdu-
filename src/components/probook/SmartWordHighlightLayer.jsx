@@ -10,6 +10,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
 import { getHighlightColorConfig } from "@/lib/intelligentReader/readerSettings";
+import { useT } from "@/lib/i18n";
 
 function readHighlightState(snap, pageNumber, isAudioOpen) {
   const isAudioRunning =
@@ -38,6 +39,7 @@ function SmartWordHighlightLayer({
   isAnnotationActive = false,
   onSelectSentenceOrWord,
 }) {
+  const t = useT();
   const resolvedPageNum = Number(pageNumber || pageData?.pageNumber || 0);
 
   const [hlState, setHlState] = useState(() =>
@@ -132,7 +134,10 @@ function SmartWordHighlightLayer({
                   e.stopPropagation();
                   onSelectSentenceOrWord?.(sIdx, 0, resolvedPageNum, pageData);
                 }}
-                title="اضغط لبدء القراءة الصوتية من هذه الجملة"
+                title={
+                  t.readerTapToReadSentence ||
+                  "اضغط لبدء القراءة الصوتية من هذه الجملة"
+                }
                 className="absolute transition-colors duration-100 rounded-md cursor-pointer group"
                 style={{
                   top: `${rect.topPct}%`,
@@ -190,10 +195,13 @@ function SmartWordHighlightLayer({
                     }}
                     title={
                       isUncertainWord
-                        ? `كلمة غير مؤكدة الاستخراج (${wObj.word || ""}) — لم يتم تخمينها`
+                        ? `${t.readerUncertainWordTip || "كلمة غير مؤكدة في الاستخراج — لم يتم تخمينها"}${wObj.word ? ` (${wObj.word})` : ""}`
                         : wObj.word
-                        ? `اقرأ من: ${wObj.word}`
-                        : "اضغط للقراءة من هذه الكلمة"
+                        ? (t.readerReadFromWord || "اقرأ من: {word}").replace(
+                            "{word}",
+                            wObj.word
+                          )
+                        : t.readerTapToReadWord || "اضغط للقراءة من هذه الكلمة"
                     }
                     className={`absolute rounded-[4px] cursor-pointer ${
                       !isCurrentWord && !isAnnotationActive

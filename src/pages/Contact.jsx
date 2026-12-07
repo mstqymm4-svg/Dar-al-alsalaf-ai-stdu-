@@ -20,36 +20,15 @@ import { apiUrl } from "@/lib/apiBase";
 import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
 
 const SUBJECT_CATEGORIES = [
-  {
-    id: "General Inquiry",
-    labelEn: "General Inquiry",
-    labelAr: "استفسار عام",
-  },
-  {
-    id: "Technical Support",
-    labelEn: "Technical Support",
-    labelAr: "دعم فني",
-  },
-  {
-    id: "Report a Problem",
-    labelEn: "Report a Problem",
-    labelAr: "الإبلاغ عن مشكلة",
-  },
-  {
-    id: "Suggest a Feature",
-    labelEn: "Suggest a Feature",
-    labelAr: "اقتراح ميزة",
-  },
-  {
-    id: "Other",
-    labelEn: "Other",
-    labelAr: "أخرى",
-  },
+  { id: "General Inquiry", labelKey: "contactCatGeneral" },
+  { id: "Technical Support", labelKey: "contactCatSupport" },
+  { id: "Report a Problem", labelKey: "contactCatBug" },
+  { id: "Suggest a Feature", labelKey: "contactCatFeature" },
+  { id: "Other", labelKey: "contactCatOther" },
 ];
 
 export default function Contact() {
   const t = useT();
-  const isRtl = (t.dir || "rtl") === "rtl";
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -92,7 +71,6 @@ export default function Contact() {
   const contactPhone = (getSetting("contact_phone") || "").trim();
   const contactAddress = (getSetting("contact_address") || "").trim();
 
-  // Only display contact methods that are actually configured
   const configuredChannels = [
     {
       show: Boolean(contactEmail),
@@ -100,9 +78,10 @@ export default function Contact() {
       icon: Mail,
       color: "text-primary",
       bg: "bg-primary/10 border-primary/20",
-      label: isRtl ? "الدعم عبر البريد الإلكتروني" : "Email Support",
+      label: t.contactEmailSupport,
       value: contactEmail,
       external: false,
+      ltrValue: true,
     },
     {
       show: Boolean(whatsappUrl),
@@ -110,8 +89,8 @@ export default function Contact() {
       icon: WhatsAppIcon,
       color: "text-emerald-600 dark:text-emerald-400",
       bg: "bg-emerald-500/10 border-emerald-500/20",
-      label: isRtl ? "واتساب" : "WhatsApp",
-      value: isRtl ? "مراسلة مباشرة" : "Direct Message",
+      label: t.whatsappLabel,
+      value: t.contactDirectMessageVal,
       external: true,
     },
     {
@@ -120,8 +99,8 @@ export default function Contact() {
       icon: Send,
       color: "text-sky-600 dark:text-sky-400",
       bg: "bg-sky-500/10 border-sky-500/20",
-      label: isRtl ? "تيليجرام" : "Telegram",
-      value: isRtl ? "قناة التواصل" : "Official Channel",
+      label: t.contactTelegram,
+      value: t.contactOfficialChannelVal,
       external: true,
     },
     {
@@ -130,8 +109,8 @@ export default function Contact() {
       icon: Instagram,
       color: "text-pink-600 dark:text-pink-400",
       bg: "bg-pink-500/10 border-pink-500/20",
-      label: isRtl ? "إنستغرام" : "Instagram",
-      value: isRtl ? "تابعنا" : "Follow Us",
+      label: t.contactInstagram,
+      value: t.contactFollowUs,
       external: true,
     },
     {
@@ -140,9 +119,10 @@ export default function Contact() {
       icon: Phone,
       color: "text-primary",
       bg: "bg-primary/10 border-primary/20",
-      label: isRtl ? "الهاتف" : "Phone",
+      label: t.contactPhone,
       value: contactPhone,
       external: false,
+      ltrValue: true,
     },
     {
       show: Boolean(contactAddress),
@@ -150,7 +130,7 @@ export default function Contact() {
       icon: MapPin,
       color: "text-primary",
       bg: "bg-primary/10 border-primary/20",
-      label: isRtl ? "العنوان" : "Location",
+      label: t.contactAddress,
       value: contactAddress,
       external: false,
     },
@@ -162,31 +142,23 @@ export default function Contact() {
     const cleanMsg = message.trim();
 
     if (cleanName.length < 2) {
-      return isRtl
-        ? "يرجى إدخال الاسم الكامل (حرفان على الأقل)."
-        : "Please enter your full name (at least 2 characters).";
+      return t.contactErrNameMin;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return isRtl
-        ? "يرجى إدخال عنوان بريد إلكتروني صحيح."
-        : "Please enter a valid email address.";
+      return t.contactErrEmailInvalid;
     }
     if (cleanMsg.length < 10) {
-      return isRtl
-        ? "يجب أن تحتوي الرسالة على 10 أحرف على الأقل."
-        : "Your message must be at least 10 characters long.";
+      return t.contactErrMsgMin;
     }
     if (cleanMsg.length > 2000) {
-      return isRtl
-        ? "يجب ألا تتجاوز الرسالة 2000 حرف."
-        : "Your message must not exceed 2000 characters.";
+      return t.contactErrMsgMax;
     }
     return "";
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (sending) return; // Prevent duplicate submissions
+    if (sending) return;
 
     setFormError("");
     setSubmittedSuccess(false);
@@ -223,29 +195,15 @@ export default function Contact() {
 
       if (response.ok && data.success) {
         setSubmittedSuccess(true);
-        setMessage(""); // Clear message on success while keeping user's name/email convenient
-        toast.success(
-          t.contactSent ||
-            (isRtl
-              ? "تم استلام رسالتك وحفظها بنجاح ✓"
-              : "Your message has been sent and saved successfully ✓")
-        );
+        setMessage("");
+        toast.success(t.contactSent);
       } else {
-        const errorMsg =
-          data.error ||
-          t.contactSendError ||
-          (isRtl
-            ? "تعذر إرسال الرسالة، يرجى المحاولة لاحقاً"
-            : "Unable to send your message. Please try again.");
+        const errorMsg = data.error || t.contactSendError;
         setFormError(errorMsg);
         toast.error(errorMsg);
       }
     } catch {
-      const errorMsg =
-        t.contactSendError ||
-        (isRtl
-          ? "حدث خطأ في الشبكة، تم الاحتفاظ بنص رسالتك للمحاولة مرة أخرى"
-          : "Network error occurred. Your message has been preserved so you can retry.");
+      const errorMsg = t.contactNetworkRetryErr || t.contactSendError;
       setFormError(errorMsg);
       toast.error(errorMsg);
     } finally {
@@ -255,15 +213,13 @@ export default function Contact() {
 
   return (
     <div
-      dir={t.dir || "rtl"}
+      dir="rtl"
       className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6"
     >
       {/* Page Header */}
       <SettingsPageHeader
-        title={t.settingsCardContactTitle || (isRtl ? "تواصل معنا" : "Contact Us")}
-        subtitle={
-          isRtl ? "نحن هنا لمساعدتك والإجابة عن استفساراتك" : "We're here to help you"
-        }
+        title={t.settingsCardContactTitle}
+        subtitle={t.contactPageSub}
       />
 
       {/* Section 1: Configured Contact Methods */}
@@ -285,7 +241,7 @@ export default function Contact() {
                     </p>
                     <p
                       className="text-sm font-bold text-foreground truncate mt-0.5"
-                      dir="ltr"
+                      dir={ch.ltrValue ? "ltr" : undefined}
                     >
                       {ch.value}
                     </p>
@@ -322,12 +278,10 @@ export default function Contact() {
       >
         <div>
           <h2 className="text-base sm:text-lg font-bold text-foreground">
-            {isRtl ? "أرسل لنا رسالة" : "Send Us a Message"}
+            {t.contactSendMessageTitle}
           </h2>
           <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            {isRtl
-              ? "اختر موضوع الرسالة واكتب تفاصيل استفسارك أو ملاحظتك."
-              : "Select a subject category and share the details of your inquiry or feedback."}
+            {t.contactSendMessageSub}
           </p>
         </div>
 
@@ -335,26 +289,21 @@ export default function Contact() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-bold text-foreground mb-1.5">
-              {t.profileFullNameLabel || (isRtl ? "الاسم الكامل" : "Full Name")} *
+              {t.profileFullNameLabel} *
             </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={
-                t.contactNamePlaceholder ||
-                (isRtl ? "أدخل اسمك الكامل" : "Enter your full name")
-              }
+              placeholder={t.contactNamePlaceholder}
               className="w-full h-11 px-3.5 rounded-xl bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
             />
           </div>
 
           <div>
             <label className="block text-xs font-bold text-foreground mb-1.5">
-              {t.profileEmailLabel ||
-                (isRtl ? "البريد الإلكتروني" : "Email Address")}{" "}
-              *
+              {t.profileEmailLabel} *
             </label>
             <input
               type="email"
@@ -371,7 +320,7 @@ export default function Contact() {
         {/* Subject Category Selector */}
         <div>
           <label className="block text-xs font-bold text-foreground mb-2">
-            {isRtl ? "موضوع الرسالة" : "Subject"} *
+            {t.contactSubjectLabel} *
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {SUBJECT_CATEGORIES.map((cat) => {
@@ -387,7 +336,7 @@ export default function Contact() {
                       : "bg-muted/40 text-foreground border-border hover:border-primary/40"
                   }`}
                 >
-                  {isRtl ? cat.labelAr : cat.labelEn}
+                  {t[cat.labelKey]}
                 </button>
               );
             })}
@@ -398,7 +347,7 @@ export default function Contact() {
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label className="block text-xs font-bold text-foreground">
-              {t.contactMessage || (isRtl ? "نص الرسالة" : "Message")} *
+              {t.contactMessage} *
             </label>
             <span
               className={`text-[11px] font-mono ${
@@ -406,6 +355,7 @@ export default function Contact() {
                   ? "text-destructive font-bold"
                   : "text-muted-foreground"
               }`}
+              dir="ltr"
             >
               {message.length} / 2000
             </span>
@@ -415,12 +365,7 @@ export default function Contact() {
             required
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            placeholder={
-              t.contactMessagePlaceholder ||
-              (isRtl
-                ? "اكتب رسالتك هنا (10 أحرف على الأقل)..."
-                : "Write your message here (minimum 10 characters)...")
-            }
+            placeholder={t.contactMessagePlaceholder}
             className="w-full p-3.5 rounded-xl bg-background border border-border text-sm text-foreground resize-none focus:outline-none focus:ring-2 focus:ring-primary/30"
           />
         </div>
@@ -437,11 +382,7 @@ export default function Contact() {
         {submittedSuccess && (
           <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm font-semibold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>
-              {isRtl
-                ? "تم إرسال رسالتك وحفظها بنجاح. سيتواصل معك فريق دار التوحيد قريباً."
-                : "Your message has been received and saved. Our team will get back to you soon."}
-            </span>
+            <span>{t.contactSuccessBanner}</span>
           </div>
         )}
 
@@ -454,14 +395,12 @@ export default function Contact() {
             {sending ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{t.sending || (isRtl ? "جاري الإرسال..." : "Sending...")}</span>
+                <span>{t.sending}</span>
               </>
             ) : (
               <>
                 <Send className="w-4 h-4" />
-                <span>
-                  {t.sendMessage || (isRtl ? "إرسال الرسالة" : "Send Message")}
-                </span>
+                <span>{t.sendMessage}</span>
               </>
             )}
           </button>

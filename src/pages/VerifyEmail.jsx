@@ -24,7 +24,6 @@ export default function VerifyEmail() {
   const navigate = useNavigate();
   const t = useT();
   const { user, checkUserAuth, logout } = useAuth();
-  const isRtl = t.dir === "rtl";
 
   const [email, setEmail] = useState(() => getAccountEmail() || "");
   const [step, setStep] = useState("input"); // 'input' | 'otp' | 'success'
@@ -125,6 +124,7 @@ export default function VerifyEmail() {
 
       toast.success(
         t.evSentToast ||
+          t.otpSentBannerSuccess ||
           data.message ||
           "تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح!"
       );
@@ -136,6 +136,7 @@ export default function VerifyEmail() {
     } catch (err) {
       const errText =
         err?.message ||
+        t.otpSendErrorTryAgain ||
         t.serverConnError ||
         "تعذر إرسال رمز التحقق حالياً، يرجى المحاولة مرة أخرى.";
       setErrorMsg(errText);
@@ -181,6 +182,7 @@ export default function VerifyEmail() {
     } catch (err) {
       const errText =
         err?.message ||
+        t.otpResendErrorNow ||
         t.serverConnError ||
         "تعذر إعادة إرسال رمز التحقق حالياً.";
       setErrorMsg(errText);
@@ -305,7 +307,7 @@ export default function VerifyEmail() {
   return (
     <div
       className="min-h-[78vh] flex flex-col items-center justify-center px-4 sm:px-6 py-8 sm:py-12"
-      dir={t.dir}
+      dir="rtl"
     >
       <div className="w-full max-w-md">
         <div className="relative rounded-3xl overflow-hidden shadow-xl border border-border/80 p-3.5 sm:p-4 transition-all">
@@ -373,11 +375,7 @@ export default function VerifyEmail() {
                         t.goToHomeBtn ||
                         "المتابعة إلى التطبيق"}
                     </span>
-                    {isRtl ? (
-                      <ArrowLeft className="w-4 h-4" />
-                    ) : (
-                      <ArrowRight className="w-4 h-4" />
-                    )}
+                    <ArrowLeft className="w-4 h-4" />
                   </button>
 
                   <div className="grid grid-cols-2 gap-2.5">
@@ -472,11 +470,7 @@ export default function VerifyEmail() {
                     onClick={() => navigate("/settings")}
                     className="text-xs font-bold text-foreground/80 hover:text-primary inline-flex items-center gap-1 transition-colors cursor-pointer py-1.5 px-3 rounded-lg hover:bg-muted/60"
                   >
-                    {isRtl ? (
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    ) : (
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                    )}
+                    <ArrowRight className="w-3.5 h-3.5" />
                     <span>{t.backToSettings || "العودة للإعدادات"}</span>
                   </button>
                 </div>

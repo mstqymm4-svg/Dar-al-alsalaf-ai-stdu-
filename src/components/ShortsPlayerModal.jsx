@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { getAccountEmail, markVideoWatched } from "@/lib/activeUser";
 import { saveLastActiveShortId } from "@/lib/videoDiscovery";
 import { useT } from "@/lib/i18n";
+import { catLabel } from "@/lib/i18n-terms";
 import {
   PLAYBACK_STATES,
   isErrorState,
@@ -23,7 +24,6 @@ import {
 } from "@/lib/videoPlaybackCore";
 import {
   ArrowRight,
-  ArrowLeft,
   Play,
   Pause,
   Volume2,
@@ -645,7 +645,7 @@ export default function ShortsPlayerModal({
     !isErrorState(playbackState);
 
   const errorDetails = isErrorState(playbackState)
-    ? getErrorDescription(playbackState, isRtl)
+    ? getErrorDescription(playbackState, t)
     : null;
 
   const progressPct = isDraggingProgress
@@ -686,7 +686,7 @@ export default function ShortsPlayerModal({
     <div
       data-testid="shorts-player-modal-root"
       className="fixed inset-0 z-[9999] bg-[#080D11] flex items-center justify-center select-none overflow-hidden"
-      dir={isRtl ? "rtl" : "ltr"}
+      dir="rtl"
       style={{
         paddingTop: "env(safe-area-inset-top, 0px)",
         paddingBottom: "env(safe-area-inset-bottom, 0px)",
@@ -700,7 +700,7 @@ export default function ShortsPlayerModal({
             onClick={() => navigateShort(-1)}
             disabled={currentIndex === 0}
             className="w-11 h-11 rounded-2xl bg-[#11191F] hover:bg-[#155E75] disabled:opacity-30 text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-lg"
-            title={isRtl ? "المقطع السابق" : "Previous Short"}
+            title={t.prevShortTip || "المقطع السابق"}
           >
             <ChevronUp className="w-5 h-5 text-[#A5F3FC]" />
           </button>
@@ -709,7 +709,7 @@ export default function ShortsPlayerModal({
             onClick={() => navigateShort(1)}
             disabled={currentIndex >= orderedList.length - 1}
             className="w-11 h-11 rounded-2xl bg-[#11191F] hover:bg-[#155E75] disabled:opacity-30 text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-lg"
-            title={isRtl ? "المقطع التالي" : "Next Short"}
+            title={t.nextShortTip || "المقطع التالي"}
           >
             <ChevronDown className="w-5 h-5 text-[#A5F3FC]" />
           </button>
@@ -860,7 +860,7 @@ export default function ShortsPlayerModal({
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#155E75] hover:bg-[#0891B2] text-[#FFFFFF] font-semibold text-xs transition-colors cursor-pointer shadow-lg"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>{isRtl ? "إعادة المحاولة" : "Retry"}</span>
+              <span>{t.retryBtn || "إعادة المحاولة"}</span>
             </button>
           </div>
         )}
@@ -875,14 +875,10 @@ export default function ShortsPlayerModal({
             type="button"
             onClick={handleCloseShorts}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] text-xs font-semibold transition-colors cursor-pointer shadow-md"
-            aria-label={isRtl ? "رجوع وإغلاق" : "Back and Close"}
+            aria-label={t.playerBackAndClose || "رجوع وإغلاق"}
           >
-            {isRtl ? (
-              <ArrowRight className="w-4 h-4 text-[#A5F3FC]" />
-            ) : (
-              <ArrowLeft className="w-4 h-4 text-[#A5F3FC]" />
-            )}
-            <span>{isRtl ? "رجوع" : "Back"}</span>
+            <ArrowRight className="w-4 h-4 text-[#A5F3FC]" />
+            <span>{t.backBtn || "رجوع"}</span>
           </button>
 
           {/* Essential Playback Controls: Play/Pause + Mute/Unmute */}
@@ -895,7 +891,7 @@ export default function ShortsPlayerModal({
                 togglePlay();
               }}
               className="w-9 h-9 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-md"
-              title={isPlaying ? (isRtl ? "إيقاف مؤقت" : "Pause") : (isRtl ? "تشغيل" : "Play")}
+              title={isPlaying ? (t.pauseBtn || "إيقاف مؤقت") : (t.play || "تشغيل")}
             >
               {isPlaying ? (
                 <Pause className="w-4 h-4 text-[#A5F3FC] fill-current" />
@@ -909,7 +905,7 @@ export default function ShortsPlayerModal({
               type="button"
               onClick={toggleMute}
               className="w-9 h-9 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-md"
-              title={muted ? (isRtl ? "تشغيل الصوت" : "Unmute") : (isRtl ? "كتم الصوت" : "Mute")}
+              title={muted ? (t.unmute || "تشغيل الصوت") : (t.mute || "كتم الصوت")}
             >
               {muted ? (
                 <VolumeX className="w-4 h-4 text-[#A5F3FC]" />
@@ -939,7 +935,7 @@ export default function ShortsPlayerModal({
               {currentVideo?.category && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#11191F]/90 border border-[#26343B]">
                   <Layers className="w-3 h-3 text-[#0891B2]" />
-                  <span>{currentVideo.category}</span>
+                  <span>{catLabel(currentVideo.category, t)}</span>
                 </span>
               )}
 
@@ -969,7 +965,7 @@ export default function ShortsPlayerModal({
           {/* Concise Video Title & Optional Description */}
           <div>
             <h2 className="text-sm sm:text-base font-bold text-[#FFFFFF] leading-snug line-clamp-2">
-              {currentVideo?.title || (isRtl ? "مقطع قصير" : "Short Video")}
+              {currentVideo?.title || t.playerShortVideoFallback || "مقطع قصير"}
             </h2>
 
             {currentVideo?.description && (
@@ -991,12 +987,8 @@ export default function ShortsPlayerModal({
                     className="mt-0.5 text-[11px] font-semibold text-[#A5F3FC] hover:underline cursor-pointer"
                   >
                     {descriptionExpanded
-                      ? isRtl
-                        ? "عرض أقل"
-                        : "Show less"
-                      : isRtl
-                      ? "المزيد"
-                      : "More"}
+                      ? t.profileShowLessActivities || "عرض أقل"
+                      : t.moreOptionsBtn || "المزيد"}
                   </button>
                 )}
               </div>

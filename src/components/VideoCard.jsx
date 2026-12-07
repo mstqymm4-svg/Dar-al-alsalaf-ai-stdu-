@@ -2,26 +2,17 @@ import { useState, useEffect } from "react";
 import {
   Play,
   Heart,
-  Share2,
   Star,
   Clock,
   Video,
   CheckCircle,
   Radio,
   Flame,
-  Download,
-  Check,
-  Loader2,
   WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
-import {
-  isVideoSavedOffline,
-  downloadVideoForOffline,
-  removeVideoFromOffline,
-} from "@/lib/offlineDB";
-import { toast } from "sonner";
+import { isVideoSavedOffline } from "@/lib/offlineDB";
 import SmartImage from "./SmartImage";
 
 export default function VideoCard({
@@ -31,14 +22,11 @@ export default function VideoCard({
   channel = null,
   onToggleFavorite,
   onPlay,
-  onShare,
 }) {
   const t = useT();
   const [isOfflineSaved, setIsOfflineSaved] = useState(() =>
     isVideoSavedOffline(video?.id)
   );
-  const [downloading, setDownloading] = useState(false);
-  const [downloadPct, setDownloadPct] = useState(0);
 
   useEffect(() => {
     setIsOfflineSaved(isVideoSavedOffline(video?.id));
@@ -48,39 +36,6 @@ export default function VideoCard({
     window.addEventListener("dau:offline-videos-changed", onSync);
     return () => window.removeEventListener("dau:offline-videos-changed", onSync);
   }, [video?.id]);
-
-  const handleOfflineToggle = async (e) => {
-    e.stopPropagation();
-    if (!video?.id || downloading) return;
-
-    if (isOfflineSaved) {
-      await removeVideoFromOffline(video.id);
-      setIsOfflineSaved(false);
-      toast.info(
-        t.removedOfflineVideo || "تمت إزالة الفيديو من التنزيلات بلا نت"
-      );
-      return;
-    }
-
-    setDownloading(true);
-    setDownloadPct(5);
-    try {
-      await downloadVideoForOffline(video, (pct) => {
-        setDownloadPct(pct);
-      });
-      setIsOfflineSaved(true);
-      toast.success(
-        t.savedVideoOfflineSuccess || "تم تحميل الفيديو للمشاهدة بلا نت ✓"
-      );
-    } catch {
-      toast.error(
-        t.downloadVideoFailed || "تعذر تحميل الفيديو حالياً، حاول مرة أخرى"
-      );
-    } finally {
-      setDownloading(false);
-      setDownloadPct(0);
-    }
-  };
 
   const channelLogo = channel?.channel_logo;
   const channelDisplayName = channel?.name || video.channel_name;
@@ -159,16 +114,6 @@ export default function VideoCard({
             <Clock className="w-2.5 h-2.5 opacity-80" /> {video.duration}
           </span>
         )}
-
-        {/* Active Download Progress Bar on Thumbnail Bottom */}
-        {downloading && (
-          <div className="absolute bottom-0 inset-x-0 h-1.5 bg-black/70 overflow-hidden">
-            <div
-              className="h-full bg-emerald-500 transition-all duration-150"
-              style={{ width: `${downloadPct}%` }}
-            />
-          </div>
-        )}
       </div>
 
       {/* Info Area */}
@@ -209,7 +154,7 @@ export default function VideoCard({
           )}
         </div>
 
-        {/* Action Buttons: Play + Offline Download + Favorite + Share */}
+        {/* Action Buttons: Play + Favorite */}
         <div className="flex items-center gap-1.5 pt-2 border-t border-border/50">
           <Button
             size="sm"
@@ -217,44 +162,6 @@ export default function VideoCard({
             className="flex-1 h-8 text-xs font-bold gap-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm"
           >
             <Play className="w-3.5 h-3.5 fill-current" /> {t.play || "تشغيل"}
-          </Button>
-
-          {/* Offline Download Button for watching without internet */}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={downloading}
-            onClick={handleOfflineToggle}
-            title={
-              isOfflineSaved
-                ? t.savedForOfflineTip || "محفوظ للمشاهدة بلا نت (اضغط للإزالة)"
-                : t.downloadForOfflineTip || "تحميل الفيديو للمشاهدة بلا نت"
-            }
-            className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold gap-1 transition-all shrink-0 ${
-              isOfflineSaved
-                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25"
-                : downloading
-                ? "border-primary/40 bg-primary/10 text-primary"
-                : "border-border/60 hover:border-primary/50 hover:bg-primary/10 text-muted-foreground hover:text-primary"
-            }`}
-          >
-            {downloading ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span className="font-mono text-[10px]">{downloadPct}%</span>
-              </>
-            ) : isOfflineSaved ? (
-              <>
-                <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-                <span>{t.offlineSavedShort || "بلا نت"}</span>
-              </>
-            ) : (
-              <>
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>{t.downloadOfflineBtn || "تحميل"}</span>
-              </>
-            )}
           </Button>
 
           {onToggleFavorite && (
@@ -274,18 +181,6 @@ export default function VideoCard({
                   isFavorite ? "fill-red-500 text-red-500" : ""
                 }`}
               />
-            </Button>
-          )}
-
-          {onShare && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-8 w-8 rounded-xl border border-border/60 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors shrink-0"
-              title={t.shareLink || "مشاركة الرابط"}
-              onClick={() => onShare(video)}
-            >
-              <Share2 className="w-3.5 h-3.5" />
             </Button>
           )}
         </div>

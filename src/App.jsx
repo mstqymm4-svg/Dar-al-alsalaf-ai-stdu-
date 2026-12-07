@@ -96,7 +96,7 @@ class AppErrorBoundary extends Component {
                 }}
                 className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold"
               >
-                {tr.backHome || "العودة للرئيسية"}
+                {tr.backToHome || "العودة للرئيسية"}
               </button>
               <button
                 type="button"

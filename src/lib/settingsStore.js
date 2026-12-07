@@ -26,15 +26,15 @@ export const DEFAULT_SETTINGS = {
   color_card:        "0 0% 100%",
   color_border:      "214 32% 91%",
   color_button:      "194 70% 27%",
-  // Dark mode colors (HSL strings)
-  color_dark_bg:      "160 20% 7%",
-  color_dark_fg:      "40 20% 95%",
-  color_dark_primary: "158 94% 33%",
-  color_dark_secondary: "160 15% 15%",
-  color_dark_accent:  "43 80% 55%",
-  color_dark_card:    "160 20% 10%",
-  color_dark_border:  "160 15% 18%",
-  color_dark_button:  "158 45% 40%",
+  // Dark mode colors (HSL strings — DAR AL TAWHID signature dark slate & teal)
+  color_dark_bg:        "207 36% 5%",
+  color_dark_fg:        "210 40% 98%",
+  color_dark_primary:   "194 70% 27%",
+  color_dark_secondary: "203 28% 15%",
+  color_dark_accent:    "186 94% 82%",
+  color_dark_card:      "203 35% 10%",
+  color_dark_border:    "203 25% 20%",
+  color_dark_button:    "192 91% 36%",
   // Fonts per role
   font_body:         "IBM Plex Sans Arabic",
   font_heading:      "IBM Plex Sans Arabic",
@@ -195,6 +195,23 @@ try {
       }
     } catch {}
     localStorage.setItem("devs__show_dev_nav_v1", "1");
+  }
+  // One-time repair if the old buggy default preset saved emerald green/gold dark colors
+  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__dark_default_fix_v3") !== "1") {
+    const curDarkPrimary = localStorage.getItem("devs_color_dark_primary");
+    const curLightPrimary = localStorage.getItem("devs_color_primary");
+    if (
+      curDarkPrimary === "158 94% 33%" &&
+      (!curLightPrimary || curLightPrimary === DEFAULT_SETTINGS.color_primary)
+    ) {
+      localStorage.setItem("devs_color_dark_primary", DEFAULT_SETTINGS.color_dark_primary);
+      localStorage.setItem("devs_color_dark_button", DEFAULT_SETTINGS.color_dark_button);
+      localStorage.setItem("devs_color_dark_accent", DEFAULT_SETTINGS.color_dark_accent);
+      localStorage.setItem("devs_color_dark_bg", DEFAULT_SETTINGS.color_dark_bg);
+      localStorage.setItem("devs_color_dark_card", DEFAULT_SETTINGS.color_dark_card);
+      localStorage.setItem("devs_color_dark_border", DEFAULT_SETTINGS.color_dark_border);
+    }
+    localStorage.setItem("devs__dark_default_fix_v3", "1");
   }
 } catch {}
 

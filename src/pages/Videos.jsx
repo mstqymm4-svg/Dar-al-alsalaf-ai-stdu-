@@ -3,7 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   Search, Video, Tv, Clock, Play, Heart, Share2,
-  Filter, X, ExternalLink, ArrowUpDown, Film, Flame, Shuffle
+  Filter, X, ExternalLink, Film, Flame, Shuffle
 } from "lucide-react";
 import { toast } from "sonner";
 import VideoPlayer from "@/components/VideoPlayer";
@@ -46,7 +46,7 @@ export default function Videos() {
   const [category, setCategory] = useState("all");
   const [selectedChannelId, setSelectedChannelId] = useState("all");
   const [videoTypeFilter, setVideoTypeFilter] = useState("all"); // 'all' | 'normal' | 'short' | 'live'
-  const [sortBy, setSortBy] = useState("discovery"); // 'discovery' | 'newest' | 'oldest' | 'duration' | 'title'
+  const [sortBy] = useState("discovery"); // 'discovery' | 'newest' | 'oldest' | 'duration' | 'title'
   const [discoverySeed, setDiscoverySeed] = useState(() => getSessionDiscoverySeed());
   const [visibleRegularCount, setVisibleRegularCount] = useState(18);
   const [visibleShortsCount, setVisibleShortsCount] = useState(20);
@@ -681,33 +681,6 @@ export default function Videos() {
                   <span>{tab.label}</span>
                 </button>
               ))}
-            </div>
-
-            {/* Sort Dropdown & Randomize Discovery Button */}
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 text-xs text-muted-foreground w-full sm:w-auto">
-              <button
-                onClick={handleRefreshDiscovery}
-                title={t.refreshSuggestionsTip || "تحديث الاقتراحات"}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 font-bold text-xs transition-all active:scale-95 shrink-0"
-              >
-                <Shuffle className="w-3.5 h-3.5" />
-                <span>{t.refreshSuggestionsTip || "تحديث الاقتراحات"}</span>
-              </button>
-              <div className="flex items-center gap-1.5 min-w-0">
-                <ArrowUpDown className="w-3.5 h-3.5 text-primary shrink-0" />
-                <span className="hidden sm:inline shrink-0">{t.sortBy || "الترتيب"}:</span>
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                  className="bg-muted/70 border border-border rounded-lg px-2 py-1 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary max-w-[175px] sm:max-w-none"
-                >
-                  <option value="discovery">{t.smartRandomSort || "اقتراحات متنوعة (ذكي)"}</option>
-                  <option value="newest">{t.sortNewest || "الأحدث أولاً"}</option>
-                  <option value="oldest">{t.sortOldest || "الأقدم أولاً"}</option>
-                  <option value="duration">{t.sortDuration || "الأطول مدة"}</option>
-                  <option value="title">{t.sortTitle || "العنوان (أبجدياً)"}</option>
-                </select>
-              </div>
             </div>
           </div>
 

@@ -21,11 +21,10 @@ import pkg from "../../package.json";
 
 export default function About() {
   const t = useT();
-  const isRtl = (t.dir || "rtl") === "rtl";
 
   const rawName = (getSetting("app_name") || "").trim();
   const appName =
-    isRtl &&
+    t.langCode === "ar" &&
     rawName &&
     rawName !== "." &&
     rawName !== "المكتبة الدينية" &&
@@ -37,67 +36,23 @@ export default function About() {
   const appVersion = pkg?.version || "1.0.0";
 
   const capabilities = [
-    {
-      icon: BookOpen,
-      title: isRtl ? "مكتبة الكتب الإسلامية" : "Islamic Books Library",
-      desc: isRtl
-        ? "مجموعة واسعة من الكتب والمؤلفات الشرعية مع قارئ ذكي يدعم البحث، العلامات المرجعية، وتخصيص الخطوط."
-        : "A curated collection of authentic Islamic books with an intelligent reader supporting search, bookmarks, and typography controls.",
-    },
-    {
-      icon: Video,
-      title: isRtl ? "الدروس والمحاضرات المرئية" : "Educational Videos",
-      desc: isRtl
-        ? "مشغل مرئي متكامل للمحاضرات والدروس العلمية مع إمكانية تدوين الفوائد وحفظ المواضع الزمنية."
-        : "Integrated video player for scholarly lectures and lessons with timestamped notes and bookmarks.",
-    },
-    {
-      icon: Layers,
-      title: isRtl ? "موارد التعلم الرقمي" : "Digital Learning Resources",
-      desc: isRtl
-        ? "فهارس موضوعية وتصنيفات علمية دقيقة تسهّل الوصول إلى العقيدة والفقه والحديث والتفسير."
-        : "Structured categories and tables of contents across Aqeedah, Fiqh, Hadith, Tafsir, and Seerah.",
-    },
-    {
-      icon: Heart,
-      title: isRtl ? "قائمة المفضلة الموحدة" : "Favorites & Collections",
-      desc: isRtl
-        ? "احفظ كتبك ومقاطعك المرئية المفضلة في مكان واحد مع مزامنة سحابية عبر بريدك الموثق."
-        : "Save your favorite books and video lectures in one place with cloud backup across your devices.",
-    },
-    {
-      icon: Download,
-      title: isRtl ? "التحميل والقراءة دون إنترنت" : "Offline Downloads",
-      desc: isRtl
-        ? "حمّل الكتب والمواد العلمية لقراءتها وتصفحها في أي وقت دون الحاجة لاتصال بالإنترنت."
-        : "Download books and study materials for reliable offline reading anytime, anywhere.",
-    },
-    {
-      icon: Globe,
-      title: isRtl ? "دعم متعدد اللغات" : "Multilingual Experience",
-      desc: isRtl
-        ? "واجهة تدعم العربية والإنجليزية بشكل كامل مع تبديل فوري لاتجاه العرض (RTL / LTR)."
-        : "Full bilingual interface supporting Arabic and English with instant RTL and LTR layout switching.",
-    },
+    { icon: BookOpen, title: t.aboutCap1Title, desc: t.aboutCap1Desc },
+    { icon: Video, title: t.aboutCap2Title, desc: t.aboutCap2Desc },
+    { icon: Layers, title: t.aboutCap3Title, desc: t.aboutCap3Desc },
+    { icon: Heart, title: t.aboutCap4Title, desc: t.aboutCap4Desc },
+    { icon: Download, title: t.aboutCap5Title, desc: t.aboutCap5Desc },
+    { icon: Globe, title: t.aboutCap6Title, desc: t.aboutCap6Desc },
   ];
 
   return (
     <div
-      dir={t.dir || "rtl"}
+      dir="rtl"
       className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6"
     >
       {/* Page Header with Back Button */}
       <SettingsPageHeader
-        title={
-          t.settingsCardAboutTitle ||
-          (isRtl ? "عن دار التوحيد" : "About DAR AL TAWHID")
-        }
-        subtitle={
-          t.settingsCardAboutDesc ||
-          (isRtl
-            ? "تعرف على المزيد حول التطبيق"
-            : "Learn more about the application")
-        }
+        title={t.settingsCardAboutTitle}
+        subtitle={t.settingsCardAboutDesc}
       />
 
       {/* A. Application Branding with Selective Geometric Header */}
@@ -125,9 +80,7 @@ export default function About() {
               {appName}
             </h2>
             <p className="text-xs sm:text-sm text-white/90 mt-1 max-w-lg font-medium">
-              {isRtl
-                ? "منصة رقمية متكاملة لنشر العلم الشرعي الأصيل والكتب الإسلامية والدروس المرئية"
-                : "A dedicated digital platform for authentic Islamic books, scholarly lectures, and structured knowledge"}
+              {t.aboutHeroTagline}
             </p>
           </div>
         </div>
@@ -136,12 +89,10 @@ export default function About() {
         <div className="p-5 sm:p-6 space-y-3">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary/10 text-primary text-xs font-bold">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{isRtl ? "نبذة عن التطبيق" : "About the Application"}</span>
+            <span>{t.aboutAppBadge}</span>
           </div>
           <p className="text-sm sm:text-base text-foreground leading-relaxed">
-            {isRtl
-              ? `تطبيق ${appName} هو مكتبة إسلامية رقمية حديثة تجمع بين أصالة المحتوى الشرعي وأحدث تقنيات القراءة والمشاهدة الرقمية. يوفّر التطبيق لطلبة العلم والقراء بيئة هادئة وموثوقة خالية من الإعلانات للوصول إلى أمهات الكتب والدروس العلمية في مختلف الفنون الشرعية.`
-              : `${appName} is a modern digital Islamic library uniting authentic scholarly works with a refined reading and viewing experience. It provides students of knowledge and general readers with a distraction-free, ad-free environment to explore foundational Islamic texts and lectures.`}
+            {(t.aboutAppBody || "").replace("{appName}", appName)}
           </p>
         </div>
       </div>
@@ -153,12 +104,10 @@ export default function About() {
             <Target className="w-5 h-5" />
           </div>
           <h3 className="text-base sm:text-lg font-bold text-foreground">
-            {isRtl ? "رسالتنا" : "Our Mission"}
+            {t.aboutMissionTitle}
           </h3>
           <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-            {isRtl
-              ? "تيسير الوصول إلى العلم الشرعي الصحيح على منهج الكتاب والسنة، وتقديمه في قالب تقني احترافي يخدم القارئ والباحث في كل مكان مجاناً وبأعلى معايير الجودة."
-              : "To make authentic Islamic knowledge rooted in the Quran and Sunnah easily accessible worldwide through a free, high-craft digital platform tailored for readers and researchers."}
+            {t.aboutMissionBody}
           </p>
         </div>
 
@@ -167,12 +116,10 @@ export default function About() {
             <Compass className="w-5 h-5" />
           </div>
           <h3 className="text-base sm:text-lg font-bold text-foreground">
-            {isRtl ? "رؤيتنا" : "Our Vision"}
+            {t.aboutVisionTitle}
           </h3>
           <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-            {isRtl
-              ? "أن تكون منصة دار التوحيد المرجع الرقمي الأول والمتكامل للمكتبة الإسلامية الموثوقة، مع دعم القراءة الذكية والعمل دون اتصال بالإنترنت بلغات متعددة."
-              : "To become a premier, trusted digital reference for Islamic literature and audio-visual learning, empowering continuous study online and offline across languages."}
+            {t.aboutVisionBody}
           </p>
         </div>
       </div>
@@ -181,7 +128,7 @@ export default function About() {
       <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <h3 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-primary" />
-          <span>{isRtl ? "مزايا وإمكانات التطبيق" : "Application Features"}</span>
+          <span>{t.aboutCapabilitiesTitle}</span>
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -209,25 +156,23 @@ export default function About() {
         </div>
       </div>
 
-      {/* F. Application Information (Read from actual project configuration) */}
+      {/* F. Application Information */}
       <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <h3 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
           <Info className="w-5 h-5 text-primary" />
-          <span>
-            {isRtl ? "معلومات الإصدار والتطبيق" : "Application Information"}
-          </span>
+          <span>{t.aboutInfoTitle}</span>
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs sm:text-sm">
           <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
             <p className="text-xs text-muted-foreground">
-              {isRtl ? "اسم التطبيق" : "Application Name"}
+              {t.aboutAppNameLabel}
             </p>
             <p className="font-bold text-foreground mt-0.5">{appName}</p>
           </div>
           <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
             <p className="text-xs text-muted-foreground">
-              {isRtl ? "رقم الإصدار" : "Version Number"}
+              {t.aboutVersionLabel}
             </p>
             <p className="font-bold font-mono text-foreground mt-0.5" dir="ltr">
               v{appVersion}
@@ -235,28 +180,24 @@ export default function About() {
           </div>
           <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
             <p className="text-xs text-muted-foreground">
-              {isRtl ? "البيئة والمنصة" : "Platform Engine"}
+              {t.aboutPlatformLabel}
             </p>
             <p className="font-bold text-foreground mt-0.5">
-              {isRtl ? "ويب وتطبيق أندرويد (PWA)" : "Web & Android (PWA)"}
+              {t.aboutPlatformValue}
             </p>
           </div>
         </div>
 
         <div className="pt-2 border-t border-border/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">
-            © {new Date().getFullYear()} {appName}.{" "}
-            {isRtl ? "جميع الحقوق محفوظة." : "All rights reserved."}
+            © {new Date().getFullYear()} {appName}. {t.aboutAllRightsReserved}
           </p>
           <Link
             to="/settings/contact"
             className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
           >
             <MessageCircle className="w-4 h-4" />
-            <span>
-              {t.settingsCardContactTitle ||
-                (isRtl ? "تواصل مع فريقنا" : "Contact Our Team")}
-            </span>
+            <span>{t.settingsCardContactTitle}</span>
           </Link>
         </div>
       </div>

@@ -97,18 +97,17 @@ export default function Layout() {
 
   useEffect(() => {
     const html = document.documentElement;
-    const activeDir = t.dir || "rtl";
-    html.setAttribute("dir", activeDir);
+    html.setAttribute("dir", "rtl");
     html.setAttribute("lang", t.langCode || "ar");
     if (t.fontFamily) {
       html.style.setProperty("--font-app", t.fontFamily);
       document.body.style.fontFamily = t.fontFamily;
     }
-  }, [t.dir, t.langCode, t.fontFamily]);
+  }, [t.langCode, t.fontFamily]);
 
   return (
     <div
-      dir={t.dir || "rtl"}
+      dir="rtl"
       lang={t.langCode}
       className="min-h-screen min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip flex flex-col bg-background"
       style={{ fontFamily: t.fontFamily }}

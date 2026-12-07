@@ -35,7 +35,6 @@ const lsSet = (key, val) => {
 
 export default function PreferencesPage() {
   const t = useT();
-  const isRtl = (t.dir || "rtl") === "rtl";
 
   // A. Notifications
   const [notifEnabled, setNotifEnabled] = useState(
@@ -120,13 +119,7 @@ export default function PreferencesPage() {
     setNotifEnabled(next);
     lsSet("dau_notifications_enabled", next ? "1" : "0");
     await syncPreferencesToAccount({ notifications_enabled: next });
-    toast.success(
-      next
-        ? t.notificationsEnabled ||
-            (isRtl ? "تم تفعيل الإشعارات" : "Notifications enabled")
-        : t.notificationsDisabled ||
-            (isRtl ? "تم إيقاف الإشعارات" : "Notifications disabled")
-    );
+    toast.success(next ? t.notificationsEnabled : t.notificationsDisabled);
   };
 
   const toggleSubNotification = (key, setter, next) => {
@@ -214,12 +207,7 @@ export default function PreferencesPage() {
         );
       }
       await inspectStorage();
-      toast.success(
-        t.prefCacheClearedToast ||
-          (isRtl
-            ? "تم مسح ذاكرة التخزين المؤقت بنجاح"
-            : "Offline cache cleared successfully")
-      );
+      toast.success(t.prefCacheClearedToast);
     } finally {
       setClearingCache(false);
     }
@@ -234,29 +222,31 @@ export default function PreferencesPage() {
   const activePreviewStyle =
     readerThemeStyles[readerTheme] || readerThemeStyles.light;
 
+  const layoutLabelMap = {
+    vertical: t.prefLayoutVertical,
+    single: t.prefLayoutSingle,
+    spread: t.prefLayoutSpread,
+  };
+  const fitLabelMap = {
+    width: t.prefFitWidth,
+    page: t.prefFitPage,
+  };
+
   return (
     <div
-      dir={t.dir || "rtl"}
+      dir="rtl"
       className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6"
     >
       <SettingsPageHeader
-        title={t.preferencesPageTitle || (isRtl ? "التفضيلات" : "Preferences")}
-        subtitle={
-          t.preferencesPageSub ||
-          (isRtl
-            ? "تخصيص تجربتك داخل التطبيق"
-            : "Personalize your application experience")
-        }
+        title={t.preferencesPageTitle}
+        subtitle={t.preferencesPageSub}
       />
 
       {/* A. Notifications Section */}
       <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
           <Bell className="w-5 h-5 text-primary" />
-          <span>
-            {t.prefNotificationsSection ||
-              (isRtl ? "الإشعارات" : "Notifications")}
-          </span>
+          <span>{t.prefNotificationsSection}</span>
         </h2>
 
         <div className="divide-y divide-border/70">
@@ -264,14 +254,10 @@ export default function PreferencesPage() {
           <div className="py-3 first:pt-1 flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefEnableNotifications ||
-                  (isRtl ? "تفعيل الإشعارات" : "Enable Notifications")}
+                {t.prefEnableNotifications}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefEnableNotificationsDesc ||
-                  (isRtl
-                    ? "استلام التنبيهات والتحديثات داخل التطبيق"
-                    : "Receive in-app alerts and reminders")}
+                {t.prefEnableNotificationsDesc}
               </p>
             </div>
             <SwitchToggle
@@ -288,16 +274,10 @@ export default function PreferencesPage() {
           >
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefReadingReminders ||
-                  (isRtl
-                    ? "تذكيرات القراءة اليومية"
-                    : "Daily Reading Reminders")}
+                {t.prefReadingReminders}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefReadingRemindersDesc ||
-                  (isRtl
-                    ? "تذكيرك بمواصلة قراءة كتبك المفتوحة"
-                    : "Remind you to continue your active books")}
+                {t.prefReadingRemindersDesc}
               </p>
             </div>
             <SwitchToggle
@@ -320,16 +300,10 @@ export default function PreferencesPage() {
           >
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefNewContentNotif ||
-                  (isRtl
-                    ? "إشعارات المحتوى الجديد"
-                    : "New Content Notifications")}
+                {t.prefNewContentNotif}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefNewContentNotifDesc ||
-                  (isRtl
-                    ? "تنبيه عند إضافة كتب أو دروس مرئية جديدة"
-                    : "Get notified when new books or lectures are added")}
+                {t.prefNewContentNotifDesc}
               </p>
             </div>
             <SwitchToggle
@@ -352,16 +326,10 @@ export default function PreferencesPage() {
           >
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefAnnouncementsNotif ||
-                  (isRtl
-                    ? "إعلانات وتحديثات التطبيق"
-                    : "Application Announcements")}
+                {t.prefAnnouncementsNotif}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefAnnouncementsNotifDesc ||
-                  (isRtl
-                    ? "أخبار الميزات الجديدة والتحسينات"
-                    : "Updates about new features and improvements")}
+                {t.prefAnnouncementsNotifDesc}
               </p>
             </div>
             <SwitchToggle
@@ -382,37 +350,19 @@ export default function PreferencesPage() {
       <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
         <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
           <BookOpen className="w-5 h-5 text-primary" />
-          <span>
-            {t.prefReadingSection ||
-              (isRtl ? "تفضيلات القراءة" : "Reading Preferences")}
-          </span>
+          <span>{t.prefReadingSection}</span>
         </h2>
 
         {/* Default Reading Layout */}
         <div className="space-y-2">
           <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wide">
-            {t.prefDefaultLayout ||
-              (isRtl ? "تخطيط القراءة الافتراضي" : "Default Reading Layout")}
+            {t.prefDefaultLayout}
           </label>
           <div className="grid grid-cols-3 gap-2.5">
             {[
-              {
-                id: "vertical",
-                label:
-                  t.prefLayoutVertical ||
-                  (isRtl ? "تمرير عمودي" : "Vertical Scroll"),
-              },
-              {
-                id: "single",
-                label:
-                  t.prefLayoutSingle || (isRtl ? "صفحة مفردة" : "Single Page"),
-              },
-              {
-                id: "spread",
-                label:
-                  t.prefLayoutSpread ||
-                  (isRtl ? "صفحتان متقابلتان" : "Two-Page Spread"),
-              },
+              { id: "vertical", label: t.prefLayoutVertical },
+              { id: "single", label: t.prefLayoutSingle },
+              { id: "spread", label: t.prefLayoutSpread },
             ].map((opt) => {
               const active = readingLayout === opt.id;
               return (
@@ -436,20 +386,12 @@ export default function PreferencesPage() {
         {/* Page Fit Mode */}
         <div className="space-y-2">
           <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wide">
-            {t.prefPageFit || (isRtl ? "ملاءمة الصفحة" : "Page Fit Mode")}
+            {t.prefPageFit}
           </label>
           <div className="grid grid-cols-2 gap-2.5">
             {[
-              {
-                id: "width",
-                label: t.prefFitWidth || (isRtl ? "ملاءمة العرض" : "Fit Width"),
-              },
-              {
-                id: "page",
-                label:
-                  t.prefFitPage ||
-                  (isRtl ? "ملاءمة الصفحة كاملة" : "Fit Full Page"),
-              },
+              { id: "width", label: t.prefFitWidth },
+              { id: "page", label: t.prefFitPage },
             ].map((opt) => {
               const active = pageFit === opt.id;
               return (
@@ -473,38 +415,31 @@ export default function PreferencesPage() {
         {/* Reading Paper Theme */}
         <div className="space-y-2">
           <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wide">
-            {t.prefReaderTheme ||
-              (isRtl ? "سمة ورق القراءة" : "Reading Paper Theme")}
+            {t.prefReaderTheme}
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {[
               {
                 id: "light",
-                label:
-                  t.prefReaderThemeLight ||
-                  (isRtl ? "نهاري أبيض" : "Daylight White"),
+                label: t.prefReaderThemeLight,
                 swatch: "#FFFFFF",
                 fg: "#0F172A",
               },
               {
                 id: "sepia",
-                label:
-                  t.prefReaderThemeSepia ||
-                  (isRtl ? "ورقي دافئ" : "Warm Sepia"),
+                label: t.prefReaderThemeSepia,
                 swatch: "#FBF0D9",
                 fg: "#433422",
               },
               {
                 id: "dusk",
-                label:
-                  t.prefReaderThemeDusk || (isRtl ? "مسائي هادئ" : "Calm Dusk"),
+                label: t.prefReaderThemeDusk,
                 swatch: "#1E293B",
                 fg: "#E2E8F0",
               },
               {
                 id: "dark",
-                label:
-                  t.prefReaderThemeDark || (isRtl ? "ليلي داكن" : "Night Dark"),
+                label: t.prefReaderThemeDark,
                 swatch: "#0F172A",
                 fg: "#F8FAFC",
               },
@@ -525,7 +460,7 @@ export default function PreferencesPage() {
                     className="w-6 h-6 rounded-lg border border-black/15 shrink-0 flex items-center justify-center text-[11px] font-bold"
                     style={{ backgroundColor: opt.swatch, color: opt.fg }}
                   >
-                    أ
+                    Aa
                   </span>
                   <span className="text-xs font-semibold text-foreground truncate">
                     {opt.label}
@@ -540,20 +475,14 @@ export default function PreferencesPage() {
         <div className="space-y-2">
           <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wide flex items-center gap-1.5">
             <Type className="w-3.5 h-3.5 text-primary" />
-            <span>{t.fontSize || (isRtl ? "حجم الخط" : "Font Size")}</span>
+            <span>{t.fontSize}</span>
           </label>
           <div className="grid grid-cols-4 gap-2.5">
             {[
-              { size: "14", label: t.fontSmall || (isRtl ? "صغير" : "Small") },
-              {
-                size: "16",
-                label: t.fontMedium || (isRtl ? "متوسط" : "Medium"),
-              },
-              { size: "18", label: t.fontLarge || (isRtl ? "كبير" : "Large") },
-              {
-                size: "20",
-                label: t.fontXLarge || (isRtl ? "كبير جداً" : "Extra Large"),
-              },
+              { size: "14", label: t.fontSmall },
+              { size: "16", label: t.fontMedium },
+              { size: "18", label: t.fontLarge },
+              { size: "20", label: t.fontXLarge },
             ].map((opt) => {
               const active = fontSize === opt.size;
               return (
@@ -578,16 +507,10 @@ export default function PreferencesPage() {
         <div className="pt-2 border-t border-border/70 flex items-center justify-between gap-4">
           <div>
             <p className="text-sm font-semibold text-foreground">
-              {t.prefRememberPosition ||
-                (isRtl
-                  ? "تذكر آخر موضع قراءة"
-                  : "Remember Last Reading Position")}
+              {t.prefRememberPosition}
             </p>
             <p className="text-xs text-muted-foreground mt-0.5">
-              {t.prefRememberPositionDesc ||
-                (isRtl
-                  ? "فتح الكتب تلقائياً عند آخر صفحة توقفت عندها"
-                  : "Automatically resume books from the last page you read")}
+              {t.prefRememberPositionDesc}
             </p>
           </div>
           <SwitchToggle
@@ -601,13 +524,10 @@ export default function PreferencesPage() {
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-primary" />
-              <span>
-                {t.prefReadingLivePreview ||
-                  (isRtl ? "معاينة إعدادات القراءة" : "Live Reading Preview")}
-              </span>
+              <span>{t.prefReadingLivePreview}</span>
             </span>
             <span className="text-[11px] font-mono text-muted-foreground">
-              {readingLayout} • {pageFit} • {fontSize}px
+              {layoutLabelMap[readingLayout] || readingLayout} • {fitLabelMap[pageFit] || pageFit} • {fontSize}px
             </span>
           </div>
           <div
@@ -619,15 +539,9 @@ export default function PreferencesPage() {
               fontSize: `${fontSize}px`,
             }}
           >
-            <p className="font-bold mb-1">
-              {isRtl
-                ? "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ"
-                : "In the Name of Allah, the Most Gracious, the Most Merciful"}
-            </p>
+            <p className="font-bold mb-1">{t.prefPreviewHeading}</p>
             <p className="opacity-85 leading-relaxed text-[0.92em]">
-              {isRtl
-                ? "طلب العلم الشرعي نور يهدي القلوب، ويفتح أبواب الفهم والبصيرة في كتاب الله وسنة نبيه ﷺ."
-                : "Seeking sacred knowledge illuminates the heart and deepens understanding of the Quran and Sunnah."}
+              {t.prefPreviewBody}
             </p>
           </div>
         </div>
@@ -637,10 +551,7 @@ export default function PreferencesPage() {
       <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
           <Video className="w-5 h-5 text-primary" />
-          <span>
-            {t.prefVideoSection ||
-              (isRtl ? "تفضيلات الفيديو" : "Video Preferences")}
-          </span>
+          <span>{t.prefVideoSection}</span>
         </h2>
 
         <div className="divide-y divide-border/70">
@@ -648,14 +559,10 @@ export default function PreferencesPage() {
           <div className="py-3 first:pt-1 flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefVideoAutoplay ||
-                  (isRtl ? "التشغيل التلقائي للفيديو" : "Autoplay Videos")}
+                {t.prefVideoAutoplay}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefVideoAutoplayDesc ||
-                  (isRtl
-                    ? "بدء تشغيل المقطع تلقائياً عند فتحه"
-                    : "Start video playback automatically when opened")}
+                {t.prefVideoAutoplayDesc}
               </p>
             </div>
             <SwitchToggle
@@ -668,16 +575,10 @@ export default function PreferencesPage() {
           <div className="py-3 flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefVideoDefaultLoop ||
-                  (isRtl
-                    ? "تكرار المقطع افتراضياً"
-                    : "Loop Playback by Default")}
+                {t.prefVideoDefaultLoop}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefVideoDefaultLoopDesc ||
-                  (isRtl
-                    ? "إعادة تشغيل المقطع تلقائياً عند انتهائه"
-                    : "Automatically repeat videos when playback finishes")}
+                {t.prefVideoDefaultLoopDesc}
               </p>
             </div>
             <SwitchToggle
@@ -689,10 +590,7 @@ export default function PreferencesPage() {
           {/* Default Playback Speed */}
           <div className="py-3 last:pb-1 space-y-2.5">
             <p className="text-sm font-semibold text-foreground">
-              {t.prefVideoDefaultSpeed ||
-                (isRtl
-                  ? "سرعة التشغيل الافتراضية"
-                  : "Default Playback Speed")}
+              {t.prefVideoDefaultSpeed}
             </p>
             <div className="grid grid-cols-5 gap-2">
               {["0.75", "1", "1.25", "1.5", "2"].map((spd) => {
@@ -708,7 +606,7 @@ export default function PreferencesPage() {
                         : "bg-muted/40 text-foreground border-border hover:border-primary/40"
                     }`}
                   >
-                    {spd}x
+                    <span dir="ltr">{spd}x</span>
                   </button>
                 );
               })}
@@ -721,12 +619,7 @@ export default function PreferencesPage() {
       <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
           <Download className="w-5 h-5 text-primary" />
-          <span>
-            {t.prefDownloadSection ||
-              (isRtl
-                ? "تفضيلات التحميل والتخزين"
-                : "Download & Storage Preferences")}
-          </span>
+          <span>{t.prefDownloadSection}</span>
         </h2>
 
         <div className="divide-y divide-border/70">
@@ -734,16 +627,10 @@ export default function PreferencesPage() {
           <div className="py-3 first:pt-1 flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-semibold text-foreground">
-                {t.prefOfflineCaching ||
-                  (isRtl
-                    ? "الحفظ التلقائي للقراءة دون إنترنت"
-                    : "Automatic Offline Caching")}
+                {t.prefOfflineCaching}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t.prefOfflineCachingDesc ||
-                  (isRtl
-                    ? "تخزين الكتب المفتوحة محلياً للوصول إليها بدون اتصال"
-                    : "Keep opened books available for offline reading")}
+                {t.prefOfflineCachingDesc}
               </p>
             </div>
             <SwitchToggle
@@ -755,23 +642,12 @@ export default function PreferencesPage() {
           {/* Download Quality */}
           <div className="py-3 space-y-2.5">
             <p className="text-sm font-semibold text-foreground">
-              {t.prefDownloadQuality ||
-                (isRtl ? "جودة الملفات المحملة" : "Download Quality")}
+              {t.prefDownloadQuality}
             </p>
             <div className="grid grid-cols-2 gap-2.5">
               {[
-                {
-                  id: "high",
-                  label:
-                    t.prefQualityHigh ||
-                    (isRtl ? "عالية (الأصلية)" : "High (Original PDF)"),
-                },
-                {
-                  id: "standard",
-                  label:
-                    t.prefQualityStandard ||
-                    (isRtl ? "قياسية (توفير المساحة)" : "Standard (Data Saver)"),
-                },
+                { id: "high", label: t.prefQualityHigh },
+                { id: "standard", label: t.prefQualityStandard },
               ].map((q) => {
                 const active = downloadQuality === q.id;
                 return (
@@ -801,15 +677,13 @@ export default function PreferencesPage() {
               </div>
               <div>
                 <p className="text-sm font-semibold text-foreground">
-                  {t.prefStorageSummary ||
-                    (isRtl
-                      ? "مساحة التخزين دون إنترنت"
-                      : "Offline Storage Usage")}
+                  {t.prefStorageSummary}
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {isRtl
-                    ? `${downloadedCount} كتب محفوظة للعمل دون إنترنت`
-                    : `${downloadedCount} books saved for offline access`}
+                  {(t.prefBooksSavedOfflineCount || "{count}").replace(
+                    "{count}",
+                    String(downloadedCount)
+                  )}
                   {storageEstimateText ? ` • ${storageEstimateText}` : ""}
                 </p>
               </div>
@@ -822,10 +696,7 @@ export default function PreferencesPage() {
               className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-border hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive text-xs font-semibold text-foreground transition-colors shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>
-                {t.prefClearCacheBtn ||
-                  (isRtl ? "مسح الملفات المؤقتة" : "Clear Offline Cache")}
-              </span>
+              <span>{t.prefClearCacheBtn}</span>
             </button>
           </div>
         </div>
@@ -847,9 +718,7 @@ function SwitchToggle({ checked, onChange }) {
     >
       <span
         className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-          checked
-            ? "ltr:translate-x-5 rtl:-translate-x-5"
-            : "translate-x-0"
+          checked ? "-translate-x-5" : "translate-x-0"
         }`}
       />
     </button>

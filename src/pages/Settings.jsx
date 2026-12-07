@@ -8,107 +8,69 @@ import {
   Info,
   MessageCircle,
   ChevronLeft,
-  ChevronRight,
   Settings as SettingsIcon,
 } from "lucide-react";
 import { useT } from "@/lib/i18n";
 
 export default function Settings() {
   const t = useT();
-  const isRtl = (t.dir || "rtl") === "rtl";
-  const NavArrow = isRtl ? ChevronLeft : ChevronRight;
+  const NavArrow = ChevronLeft;
 
   const navigationCards = [
     {
       id: "profile",
       to: "/settings/profile",
       icon: User,
-      title: t.settingsCardProfileTitle || (isRtl ? "الملف الشخصي" : "Profile"),
-      description:
-        t.settingsCardProfileDesc ||
-        (isRtl
-          ? "إدارة معلوماتك الشخصية ونشاطك."
-          : "Manage your personal information and activity."),
+      title: t.settingsCardProfileTitle,
+      description: t.settingsCardProfileDesc,
     },
     {
       id: "language",
       to: "/settings/language",
       icon: Languages,
-      title:
-        t.settingsCardLangTitle ||
-        (isRtl ? "لغة واجهة التطبيق" : "App Interface Language"),
-      description:
-        t.settingsCardLangDesc ||
-        (isRtl
-          ? "اختر لغتك المفضلة للتطبيق."
-          : "Choose your preferred application language."),
+      title: t.settingsCardLangTitle,
+      description: t.settingsCardLangDesc,
     },
     {
       id: "appearance",
       to: "/settings/appearance",
       icon: Palette,
-      title: t.settingsCardAppearanceTitle || (isRtl ? "المظهر" : "Appearance"),
-      description:
-        t.settingsCardAppearanceDesc ||
-        (isRtl
-          ? "تخصيص المظهر البصري للتطبيق."
-          : "Customize the application's visual appearance."),
+      title: t.settingsCardAppearanceTitle,
+      description: t.settingsCardAppearanceDesc,
     },
     {
       id: "preferences",
       to: "/settings/preferences",
       icon: SlidersHorizontal,
-      title:
-        t.settingsCardPreferencesTitle || (isRtl ? "التفضيلات" : "Preferences"),
-      description:
-        t.settingsCardPreferencesDesc ||
-        (isRtl
-          ? "تخصيص تجربتك داخل التطبيق."
-          : "Personalize your application experience."),
+      title: t.settingsCardPreferencesTitle,
+      description: t.settingsCardPreferencesDesc,
     },
     {
       id: "security",
       to: "/settings/security",
       icon: ShieldCheck,
-      title:
-        t.settingsCardSecurityTitle ||
-        (isRtl ? "الأمان والخصوصية" : "Security & Privacy"),
-      description:
-        t.settingsCardSecurityDesc ||
-        (isRtl
-          ? "إدارة أمان الحساب والخصوصية."
-          : "Manage account security and privacy."),
+      title: t.settingsCardSecurityTitle,
+      description: t.settingsCardSecurityDesc,
     },
     {
       id: "about",
       to: "/settings/about",
       icon: Info,
-      title:
-        t.settingsCardAboutTitle ||
-        (isRtl ? "عن دار التوحيد" : "About DAR AL TAWHID"),
-      description:
-        t.settingsCardAboutDesc ||
-        (isRtl
-          ? "تعرف على المزيد حول التطبيق."
-          : "Learn more about the application."),
+      title: t.settingsCardAboutTitle,
+      description: t.settingsCardAboutDesc,
     },
     {
       id: "contact",
       to: "/settings/contact",
       icon: MessageCircle,
-      title:
-        t.settingsCardContactTitle || (isRtl ? "تواصل معنا" : "Contact Us"),
-      description:
-        t.settingsCardContactDesc ||
-        (isRtl
-          ? "احصل على المساعدة وتواصل مع فريقنا."
-          : "Get assistance and contact our team."),
+      title: t.settingsCardContactTitle,
+      description: t.settingsCardContactDesc,
     },
   ];
 
   return (
     <div
-      dir={t.dir || "rtl"}
+      dir="rtl"
       className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10"
     >
       {/* Main Settings Header */}
@@ -118,13 +80,10 @@ export default function Settings() {
         </div>
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-foreground tracking-tight">
-            {t.settingsPageTitle || (isRtl ? "الإعدادات" : "Settings")}
+            {t.settingsPageTitle}
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            {t.settingsPageSub ||
-              (isRtl
-                ? "إدارة إعدادات التطبيق وتفضيلاتك"
-                : "Manage your application settings")}
+            {t.settingsPageSub}
           </p>
         </div>
       </div>
@@ -155,13 +114,7 @@ export default function Settings() {
               </div>
 
               <div className="w-9 h-9 rounded-xl bg-muted/60 group-hover:bg-primary/10 flex items-center justify-center shrink-0 text-muted-foreground group-hover:text-primary transition-all duration-200">
-                <NavArrow
-                  className={`w-5 h-5 transition-transform duration-200 ${
-                    isRtl
-                      ? "group-hover:-translate-x-0.5"
-                      : "group-hover:translate-x-0.5"
-                  }`}
-                />
+                <NavArrow className="w-5 h-5 transition-transform duration-200 group-hover:-translate-x-0.5" />
               </div>
             </Link>
           );

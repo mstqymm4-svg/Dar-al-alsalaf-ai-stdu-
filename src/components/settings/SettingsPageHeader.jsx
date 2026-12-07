@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useT } from "@/lib/i18n";
 
 export default function SettingsPageHeader({
@@ -10,8 +10,7 @@ export default function SettingsPageHeader({
 }) {
   const navigate = useNavigate();
   const t = useT();
-  const isRtl = (t.dir || "rtl") === "rtl";
-  const BackIcon = isRtl ? ArrowRight : ArrowLeft;
+  const BackIcon = ArrowRight;
 
   const handleBack = () => {
     navigate(backTo);
@@ -23,7 +22,7 @@ export default function SettingsPageHeader({
         <button
           type="button"
           onClick={handleBack}
-          aria-label={t.settingsBackToSettings || (isRtl ? "رجوع" : "Back")}
+          aria-label={t.settingsBackToSettings || t.backBtn}
           className="w-10 h-10 rounded-xl bg-card border border-border flex items-center justify-center text-foreground hover:bg-primary/10 hover:text-primary hover:border-primary/30 active:scale-95 transition-all shrink-0 shadow-xs"
         >
           <BackIcon className="w-5 h-5" />

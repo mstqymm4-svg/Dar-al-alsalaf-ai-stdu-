@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { base44 } from "@/api/base44Client";
 import { getActiveUser, getAccountEmail, markVideoWatched } from "@/lib/activeUser";
 import { useT } from "@/lib/i18n";
+import { catLabel } from "@/lib/i18n-terms";
 import {
   PLAYBACK_STATES,
   isErrorState,
@@ -22,7 +23,6 @@ import {
 } from "@/lib/videoPlaybackCore";
 import {
   ArrowRight,
-  ArrowLeft,
   Play,
   Pause,
   Volume2,
@@ -1160,12 +1160,12 @@ export default function VideoPlayer({
     !isErrorState(playbackState);
 
   const errorDetails = isErrorState(playbackState)
-    ? getErrorDescription(playbackState, isRtl)
+    ? getErrorDescription(playbackState, t)
     : null;
 
   const formattedDate = currentVideo?.created_date
     ? new Date(currentVideo.created_date).toLocaleDateString(
-        isRtl ? "ar-SA" : "en-US",
+        t.locale || "ar-SA",
         { year: "numeric", month: "short", day: "numeric" }
       )
     : null;
@@ -1207,7 +1207,7 @@ export default function VideoPlayer({
       }
       data-layout-tick={stageLayoutTick}
       className="fixed inset-0 z-[9999] bg-[#080D11]/98 backdrop-blur-md flex flex-col overflow-y-auto"
-      dir={isRtl ? "rtl" : "ltr"}
+      dir="rtl"
       style={{
         paddingTop: isFullscreen ? "0px" : "env(safe-area-inset-top, 0px)",
         paddingBottom: isFullscreen ? "0px" : "env(safe-area-inset-bottom, 0px)",
@@ -1386,14 +1386,14 @@ export default function VideoPlayer({
                   className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#155E75] hover:bg-[#0891B2] text-[#FFFFFF] font-semibold text-sm transition-colors cursor-pointer shadow-lg"
                 >
                   <RefreshCw className="w-4 h-4" />
-                  <span>{isRtl ? "إعادة المحاولة" : "Retry"}</span>
+                  <span>{t.retryBtn || "إعادة المحاولة"}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleClosePlayer}
                   className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11191F] hover:bg-[#26343B] text-[#AAB7BE] hover:text-[#FFFFFF] border border-[#26343B] font-semibold text-sm transition-colors cursor-pointer"
                 >
-                  <span>{isRtl ? "رجوع" : "Back"}</span>
+                  <span>{t.backBtn || "رجوع"}</span>
                 </button>
               </div>
             </div>
@@ -1484,14 +1484,10 @@ export default function VideoPlayer({
                   data-testid="btn-player-back"
                   onClick={handleClosePlayer}
                   className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                  title={isRtl ? "رجوع" : "Back"}
-                  aria-label={isRtl ? "رجوع" : "Back"}
+                  title={t.backBtn || "رجوع"}
+                  aria-label={t.backBtn || "رجوع"}
                 >
-                  {isRtl ? (
-                    <ArrowRight className="w-5 h-5 text-[#A5F3FC]" />
-                  ) : (
-                    <ArrowLeft className="w-5 h-5 text-[#A5F3FC]" />
-                  )}
+                  <ArrowRight className="w-5 h-5 text-[#A5F3FC]" />
                 </button>
               </div>
 
@@ -1501,8 +1497,8 @@ export default function VideoPlayer({
                 data-testid="btn-player-forward-10"
                 onClick={() => skipSeconds(10)}
                 className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex flex-col items-center justify-center transition-colors cursor-pointer shrink-0"
-                title={isRtl ? "تقديم 10 ثوانٍ" : "Forward 10s"}
-                aria-label={isRtl ? "تقديم 10 ثوانٍ" : "Forward 10s"}
+                title={t.forward10s || "تقديم 10 ثوانٍ"}
+                aria-label={t.forward10s || "تقديم 10 ثوانٍ"}
               >
                 <RotateCw className="w-4 h-4 text-[#A5F3FC]" />
                 <span className="text-[9px] font-bold text-[#AAB7BE] leading-none mt-0.5" dir="ltr">
@@ -1517,8 +1513,8 @@ export default function VideoPlayer({
                   data-testid="btn-player-play-pause"
                   onClick={togglePlay}
                   className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#155E75] hover:bg-[#0891B2] text-[#FFFFFF] border border-[#A5F3FC]/40 flex items-center justify-center transition-all cursor-pointer shadow-lg shrink-0"
-                  title={isPlaying ? (isRtl ? "إيقاف مؤقت" : "Pause") : (isRtl ? "تشغيل" : "Play")}
-                  aria-label={isPlaying ? (isRtl ? "إيقاف مؤقت" : "Pause") : (isRtl ? "تشغيل" : "Play")}
+                  title={isPlaying ? (t.pauseBtn || "إيقاف مؤقت") : (t.play || "تشغيل")}
+                  aria-label={isPlaying ? (t.pauseBtn || "إيقاف مؤقت") : (t.play || "تشغيل")}
                 >
                   {isPlaying ? (
                     <Pause className="w-5 h-5 fill-current text-[#FFFFFF]" />
@@ -1534,8 +1530,8 @@ export default function VideoPlayer({
                 data-testid="btn-player-rewind-10"
                 onClick={() => skipSeconds(-10)}
                 className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex flex-col items-center justify-center transition-colors cursor-pointer shrink-0"
-                title={isRtl ? "تأخير 10 ثوانٍ" : "Rewind 10s"}
-                aria-label={isRtl ? "تأخير 10 ثوانٍ" : "Rewind 10s"}
+                title={t.rewind10s || "تأخير 10 ثوانٍ"}
+                aria-label={t.rewind10s || "تأخير 10 ثوانٍ"}
               >
                 <RotateCcw className="w-4 h-4 text-[#A5F3FC]" />
                 <span className="text-[9px] font-bold text-[#AAB7BE] leading-none mt-0.5" dir="ltr">
@@ -1549,8 +1545,8 @@ export default function VideoPlayer({
                 data-testid="btn-player-sound"
                 onClick={toggleMute}
                 className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                title={muted ? (isRtl ? "إلغاء كتم الصوت" : "Unmute") : (isRtl ? "كتم الصوت" : "Mute")}
-                aria-label={muted ? (isRtl ? "إلغاء كتم الصوت" : "Unmute") : (isRtl ? "كتم الصوت" : "Mute")}
+                title={muted ? (t.unmuteLabel || "إلغاء كتم الصوت") : (t.muteLabel || "كتم الصوت")}
+                aria-label={muted ? (t.unmuteLabel || "إلغاء كتم الصوت") : (t.muteLabel || "كتم الصوت")}
               >
                 {muted ? (
                   <VolumeX className="w-5 h-5 text-[#A5F3FC]" />
@@ -1570,8 +1566,8 @@ export default function VideoPlayer({
                       ? "bg-[#155E75] border-[#A5F3FC]/40 text-[#FFFFFF]"
                       : "bg-[#11191F]/90 hover:bg-[#155E75] border-[#26343B] text-[#FFFFFF]"
                   }`}
-                  title={isRtl ? "إعدادات السرعة والجودة" : "Speed & Quality Settings"}
-                  aria-label={isRtl ? "إعدادات السرعة والجودة" : "Speed & Quality Settings"}
+                  title={t.playerSpeedQualityTip || "إعدادات السرعة والجودة"}
+                  aria-label={t.playerSpeedQualityTip || "إعدادات السرعة والجودة"}
                 >
                   <Settings className="w-4 h-4 text-[#A5F3FC]" />
                   <span className="text-[9px] font-bold text-[#AAB7BE] leading-none mt-0.5" dir="ltr">
@@ -1587,7 +1583,7 @@ export default function VideoPlayer({
                     {/* Speed Section */}
                     <div className="mb-2.5">
                       <div className="text-[11px] font-bold text-[#AAB7BE] mb-1.5 flex items-center justify-between">
-                        <span>{isRtl ? "سرعة التشغيل" : "Playback Speed"}</span>
+                        <span>{t.playbackSpeed || "سرعة التشغيل"}</span>
                         <span className="text-[#A5F3FC] font-mono" dir="ltr">
                           {playbackSpeed}x
                         </span>
@@ -1613,7 +1609,7 @@ export default function VideoPlayer({
                     {/* Quality Section */}
                     <div className="pt-2 border-t border-[#26343B]">
                       <div className="text-[11px] font-bold text-[#AAB7BE] mb-1.5 flex items-center justify-between">
-                        <span>{isRtl ? "جودة الفيديو" : "Quality"}</span>
+                        <span>{t.playerVideoQuality || "جودة الفيديو"}</span>
                         <span className="text-[#A5F3FC] font-mono" dir="ltr">
                           {QUALITY_LABELS[selectedQuality] || selectedQuality}
                         </span>
@@ -1648,21 +1644,13 @@ export default function VideoPlayer({
                   className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   title={
                     isFullscreen
-                      ? isRtl
-                        ? "الخروج من ملء الشاشة"
-                        : "Exit Fullscreen"
-                      : isRtl
-                      ? "ملء الشاشة الأفقي"
-                      : "Landscape Fullscreen"
+                      ? t.exitFullscreenTip || "الخروج من ملء الشاشة"
+                      : t.playerLandscapeFullscreen || "ملء الشاشة الأفقي"
                   }
                   aria-label={
                     isFullscreen
-                      ? isRtl
-                        ? "الخروج من ملء الشاشة"
-                        : "Exit Fullscreen"
-                      : isRtl
-                      ? "ملء الشاشة الأفقي"
-                      : "Landscape Fullscreen"
+                      ? t.exitFullscreenTip || "الخروج من ملء الشاشة"
+                      : t.playerLandscapeFullscreen || "ملء الشاشة الأفقي"
                   }
                 >
                   {isFullscreen ? (
@@ -1682,7 +1670,7 @@ export default function VideoPlayer({
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0 flex-1">
                 <h2 className="text-base sm:text-lg font-bold text-[#FFFFFF] leading-snug">
-                  {currentVideo?.title || (isRtl ? "بدون عنوان" : "Untitled Video")}
+                  {currentVideo?.title || t.playerUntitledVideo || "بدون عنوان"}
                 </h2>
 
                 <div className="flex flex-wrap items-center gap-2 mt-2.5 text-xs text-[#AAB7BE]">
@@ -1700,7 +1688,7 @@ export default function VideoPlayer({
                   {currentVideo?.category && (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#080D11] border border-[#26343B]">
                       <Layers className="w-3.5 h-3.5 text-[#0891B2]" />
-                      <span>{currentVideo.category}</span>
+                      <span>{catLabel(currentVideo.category, t)}</span>
                     </span>
                   )}
 
@@ -1728,12 +1716,8 @@ export default function VideoPlayer({
                 >
                   <span>
                     {detailsExpanded
-                      ? isRtl
-                        ? "طي الوصف"
-                        : "Hide Details"
-                      : isRtl
-                      ? "عرض الوصف"
-                      : "Details"}
+                      ? t.playerHideDetails || "طي الوصف"
+                      : t.playerShowDetails || "عرض الوصف"}
                   </span>
                   {detailsExpanded ? (
                     <ChevronUp className="w-3.5 h-3.5" />

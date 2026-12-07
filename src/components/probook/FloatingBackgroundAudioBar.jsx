@@ -16,8 +16,10 @@ import {
   Volume2,
 } from "lucide-react";
 import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
+import { useT } from "@/lib/i18n";
 
 export default function FloatingBackgroundAudioBar() {
+  const t = useT();
   const location = useLocation();
   const navigate = useNavigate();
   const isInsideReader = location.pathname.startsWith("/read");
@@ -48,19 +50,20 @@ export default function FloatingBackgroundAudioBar() {
       <div
         onClick={() => navigate(`/read?id=${encodeURIComponent(snap.bookId)}`)}
         className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
-        title="العودة إلى شاشة القارئ الذكي"
+        title={t.readerBackToSmartReader || "العودة إلى شاشة القارئ الذكي"}
       >
         <div className="w-9 h-9 rounded-xl bg-[#155E75] flex items-center justify-center shrink-0 text-[#A5F3FC]">
           <Volume2 className="w-4 h-4" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-xs font-bold truncate text-[#A5F3FC]">
-            {snap.book?.title || "القارئ الصوتي — DAR AL TAWHID"}
+            {snap.book?.title || t.smartReaderTitle || "DAR AL TAWHID"}
           </div>
           <div className="text-[11px] text-slate-300 truncate">
-            صفحة {snap.pageNumber} •{" "}
+            {t.pageNo || "صفحة"} {snap.pageNumber} •{" "}
             {snap.currentWord ||
               snap.currentSentence?.originalText ||
+              t.readerBackgroundAudio ||
               "قراءة في الخلفية"}
           </div>
         </div>
@@ -71,7 +74,7 @@ export default function FloatingBackgroundAudioBar() {
           type="button"
           onClick={() => intelligentAudioEngine.prevSentence()}
           className="p-1.5 rounded-lg hover:bg-white/10"
-          title="الجملة السابقة"
+          title={t.smartReaderPrev || "الجملة السابقة"}
         >
           <SkipForward className="w-4 h-4" />
         </button>
@@ -84,7 +87,11 @@ export default function FloatingBackgroundAudioBar() {
               : intelligentAudioEngine.playFrom()
           }
           className="p-2 rounded-xl bg-[#155E75] hover:bg-[#0891B2] text-white"
-          title={isPlaying ? "إيقاف مؤقت" : "استئناف"}
+          title={
+            isPlaying
+              ? t.smartReaderPause || "إيقاف مؤقت"
+              : t.readerResume || "متابعة"
+          }
         >
           {isPlaying ? (
             <Pause className="w-4 h-4 fill-current" />
@@ -97,7 +104,7 @@ export default function FloatingBackgroundAudioBar() {
           type="button"
           onClick={() => intelligentAudioEngine.nextSentence()}
           className="p-1.5 rounded-lg hover:bg-white/10"
-          title="الجملة التالية"
+          title={t.smartReaderNext || "الجملة التالية"}
         >
           <SkipBack className="w-4 h-4" />
         </button>
@@ -106,7 +113,7 @@ export default function FloatingBackgroundAudioBar() {
           type="button"
           onClick={() => intelligentAudioEngine.stop()}
           className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/20"
-          title="إيقاف القراءة في الخلفية"
+          title={t.readerStopBackground || "إيقاف القراءة في الخلفية"}
         >
           <Square className="w-3.5 h-3.5 fill-current" />
         </button>
