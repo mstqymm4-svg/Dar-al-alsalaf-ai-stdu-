@@ -15,7 +15,6 @@ import { syncPendingFavorites } from '@/lib/offlineSync';
 import { getAccountEmail } from '@/lib/activeUser';
 import { startContentSyncEngine } from '@/lib/contentSyncEngine';
 import { startAccountSyncEngine } from '@/lib/accountSync';
-import LogoLoader from './components/LogoLoader';
 import SyncStatusBadge from './components/SyncStatusBadge';
 import InstallPrompt from './components/InstallPrompt';
 import { PageSpinner } from './components/Skeleton';
@@ -44,6 +43,11 @@ import Settings from './pages/Settings';
 import About from './pages/About';
 import Contact from './pages/Contact';
 import VerifyEmail from './pages/VerifyEmail';
+import ProfilePage from './pages/settings/ProfilePage';
+import LanguagePage from './pages/settings/LanguagePage';
+import AppearancePage from './pages/settings/AppearancePage';
+import PreferencesPage from './pages/settings/PreferencesPage';
+import SecurityPrivacyPage from './pages/settings/SecurityPrivacyPage';
 import DarAlUloomSplash from './components/splash/DarAlUloomSplash';
 import FloatingBackgroundAudioBar from './components/probook/FloatingBackgroundAudioBar';
 
@@ -162,28 +166,16 @@ const AuthenticatedApp = () => {
     }
   }
 
-  if (!splashDone) {
-    return (
+  return (
+    <>
+    {!splashDone && (
       <DarAlUloomSplash
-        isLoading={isLoadingPublicSettings || isLoadingAuth}
         onComplete={() => {
           try { sessionStorage.setItem('dar_splash_shown', '1'); } catch {}
           setSplashDone(true);
         }}
       />
-    );
-  }
-
-  if (isLoadingPublicSettings || isLoadingAuth) {
-    return (
-      <div className="fixed inset-0 flex items-center justify-center bg-background">
-        <LogoLoader size={100} />
-      </div>
-    );
-  }
-
-  return (
-    <>
+    )}
     <ScrollToTop />
     <SyncStatusBadge />
     <InstallPrompt />
@@ -196,6 +188,13 @@ const AuthenticatedApp = () => {
           <Route path="/favorites" element={<Favorites />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/settings/profile" element={<ProfilePage />} />
+          <Route path="/settings/language" element={<LanguagePage />} />
+          <Route path="/settings/appearance" element={<AppearancePage />} />
+          <Route path="/settings/preferences" element={<PreferencesPage />} />
+          <Route path="/settings/security" element={<SecurityPrivacyPage />} />
+          <Route path="/settings/about" element={<About />} />
+          <Route path="/settings/contact" element={<Contact />} />
           <Route path="/dev" element={<DevPanel />} />
           <Route path="/read" element={<ReadBook />} />
           <Route path="/read/:id" element={<ReadBook />} />

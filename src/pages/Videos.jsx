@@ -56,12 +56,16 @@ export default function Videos() {
   const [watchedIds, setWatchedIds] = useState([]);
   const [user, setUser] = useState(null);
 
+  const [activityFilter, setActivityFilter] = useState(null);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const ch = params.get("channel");
     if (ch) setSelectedChannelId(ch);
     const cat = params.get("category");
     if (cat) setCategory(cat);
+    const flt = params.get("filter");
+    setActivityFilter(flt || null);
   }, []);
 
   // Save and restore scroll position when navigating away and returning
@@ -173,9 +177,13 @@ export default function Videos() {
         if (!titleMatch && !channelMatch && !descMatch) return false;
       }
 
+      if (activityFilter === "watched" && !watchedIds.includes(v.id)) {
+        return false;
+      }
+
       return true;
     };
-  }, [category, selectedChannelId, search, channelsById]);
+  }, [category, selectedChannelId, search, channelsById, activityFilter, watchedIds]);
 
   const watchedIdSet = useMemo(() => new Set(watchedIds), [watchedIds]);
   const favSet = useMemo(() => new Set(favorites), [favorites]);

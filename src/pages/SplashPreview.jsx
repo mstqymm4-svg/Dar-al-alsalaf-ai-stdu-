@@ -1,31 +1,23 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import DarAlUloomSplash from "@/components/splash/DarAlUloomSplash";
 import { Button } from "@/components/ui/button";
 
-// Preview page so you can test the Splash animation repeatedly before approving.
+// Preview page so you can test the 5-phase Splash animation repeatedly.
 export default function SplashPreview() {
   const [key, setKey] = useState(0);
   const [stopped, setStopped] = useState(false);
-  const [loading, setLoading] = useState(true);
-
-  // Simulate app loading so the splash builds progress, completes and auto-replays.
-  useEffect(() => {
-    setLoading(true);
-    const timer = setTimeout(() => setLoading(false), 2600);
-    return () => clearTimeout(timer);
-  }, [key]);
 
   return (
-    <div className="relative min-h-screen bg-white">
+    <div className="relative min-h-screen bg-[#080D11]">
       {!stopped && (
         <DarAlUloomSplash
           key={key}
-          isLoading={loading}
-          onComplete={() => setKey((k) => k + 1)} // auto-replay for testing
+          previewMode={true}
+          onComplete={() => setKey((k) => k + 1)}
         />
       )}
 
-      <div className="absolute bottom-6 left-1/2 z-[10000] flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/80 px-4 py-2 text-white shadow-lg">
+      <div className="fixed bottom-6 left-1/2 z-[1000000000] flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/80 px-4 py-2 text-white shadow-lg border border-white/10">
         <Button
           size="sm"
           variant="secondary"

@@ -48,6 +48,10 @@ const SEGMENT_BADGE_MAP = {
     label: "نص أردي",
     cls: "bg-amber-500/20 text-amber-300 border-amber-500/35",
   },
+  english_body: {
+    label: "نص إنجليزي • English",
+    cls: "bg-blue-500/20 text-blue-300 border-blue-500/35",
+  },
 };
 
 /**
@@ -165,10 +169,14 @@ function IntelligentAudioPlayer({
   const isError = snap.playerState === "error";
   const hasSentences = totalSentenceCount > 0 || Boolean(currentSentence);
 
+  const isEnglishSentence =
+    currentSentence?.language === "en" ||
+    currentSentence?.segmentType === "english_body";
   const isUrduSentence =
-    currentSentence?.language === "ur" ||
-    (currentSentence?.segmentType === "urdu_body" &&
-      currentSentence?.language !== "ar");
+    !isEnglishSentence &&
+    (currentSentence?.language === "ur" ||
+      (currentSentence?.segmentType === "urdu_body" &&
+        currentSentence?.language !== "ar"));
 
   const activeSpeed =
     settings.defaultSpeed || settings.playbackSpeed || snap.playbackRate || 1;
@@ -184,7 +192,9 @@ function IntelligentAudioPlayer({
 
   const segmentBadge =
     SEGMENT_BADGE_MAP[currentSentence?.segmentType] ||
-    (isUrduSentence
+    (isEnglishSentence
+      ? SEGMENT_BADGE_MAP.english_body
+      : isUrduSentence
       ? SEGMENT_BADGE_MAP.urdu_body
       : SEGMENT_BADGE_MAP.arabic_quote);
 
@@ -318,6 +328,24 @@ function IntelligentAudioPlayer({
                     </span>
                   </button>
 
+                  {currentSentence.quranUnverifiedNotice && (
+                    <span
+                      className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold"
+                      title="لم يتحقق تطابق الآية بنسبة مؤكدة مع المصحف — يُعرض نص الكتاب كما هو دون تشغيل تلاوة قرآنية بديلة"
+                    >
+                      نص غير متحقق كمصحف (يُقرأ كنص عادي)
+                    </span>
+                  )}
+
+                  {Number(currentSentence.uncertainWordCount || 0) > 0 && (
+                    <span
+                      className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold"
+                      title="كلمات منخفضة الثقة في الاستخراج وُضعت عليها علامة بدلاً من تخمينها"
+                    >
+                      كلمات غير مؤكدة: {currentSentence.uncertainWordCount}
+                    </span>
+                  )}
+
                   {currentSentence.continuesToNextPage && (
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold">
                       متصل بالصفحة التالية
@@ -341,18 +369,24 @@ function IntelligentAudioPlayer({
                 {/* Local-scrolling active sentence preview (Original Layer vs Independent Diacritized Layer) */}
                 <div
                   ref={sentenceScrollRef}
-                  dir="rtl"
+                  dir={isEnglishSentence ? "ltr" : "rtl"}
                   className={`relative text-xs sm:text-sm text-slate-100 ${
                     isUrduSentence ? "leading-[2.05]" : "leading-relaxed"
                   } max-h-14 sm:max-h-16 overflow-y-auto pr-0.5`}
                   style={{
-                    fontFamily: isUrduSentence
+                    fontFamily: isEnglishSentence
+                      ? "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+                      : isUrduSentence
                       ? "'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', 'Amiri', serif"
                       : "'Amiri', 'Traditional Arabic', serif",
                   }}
                 >
                   {(currentSentence.words || []).length > 0
                     ? currentSentence.words.map((wObj, idx) => {
+                        const resolvedIdx =
+                          typeof wObj?.wordIndex === "number"
+                            ? wObj.wordIndex
+                            : idx;
                         const origWordText =
                           typeof wObj === "string"
                             ? wObj
@@ -361,22 +395,36 @@ function IntelligentAudioPlayer({
                           showDiacritizedLayer &&
                           diacritizedTokens.length === currentSentence.words.length
                             ? diacritizedTokens[idx]
+                            : showDiacritizedLayer && wObj?.spokenForm
+                            ? wObj.spokenForm
                             : origWordText;
                         const isActiveWord =
-                          idx === snap.wordIndex && (isPlaying || isPaused);
+                          resolvedIdx === snap.wordIndex &&
+                          (isPlaying || isPaused);
+                        const isUncertainWord = Boolean(wObj?.isUncertain);
                         return (
                           <span
-                            key={idx}
+                            key={wObj?.wordId || idx}
+                            data-word-id={wObj?.wordId}
+                            data-word-index={resolvedIdx}
+                            data-uncertain={isUncertainWord ? "true" : "false"}
                             ref={isActiveWord ? activeWordRef : null}
                             onClick={() =>
                               intelligentAudioEngine.playFrom({
                                 sentenceIndex: snap.sentenceIndex,
-                                wordIndex: idx,
+                                wordIndex: resolvedIdx,
                               })
+                            }
+                            title={
+                              isUncertainWord
+                                ? "كلمة غير مؤكدة في الاستخراج — لم يتم تخمينها"
+                                : undefined
                             }
                             className={`inline-block mx-0.5 px-1 py-0.2 rounded cursor-pointer transition-colors ${
                               isActiveWord
                                 ? "bg-amber-400 text-slate-950 font-bold"
+                                : isUncertainWord
+                                ? "border-b-2 border-dashed border-amber-400/80 text-amber-200 hover:bg-white/10"
                                 : showDiacritizedLayer
                                 ? "text-violet-200 hover:bg-white/10"
                                 : "hover:bg-white/10"

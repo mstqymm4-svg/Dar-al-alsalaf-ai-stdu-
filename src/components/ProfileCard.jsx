@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
 import { base44 } from "@/api/base44Client";
 import {
   Camera,
@@ -15,8 +14,6 @@ import {
   BookOpen,
   Download,
   PlayCircle,
-  Pencil,
-  X,
   CloudUpload,
   Check,
 } from "lucide-react";
@@ -30,10 +27,9 @@ import {
   getWatchedVideoIds,
 } from "@/lib/activeUser";
 import { getFavoriteIds } from "@/lib/offlineSync";
-import { pushAccountData, getLastSyncAt } from "@/lib/accountSync";
+import { pushAccountData } from "@/lib/accountSync";
 import { toast } from "sonner";
 import ProfileStatChip from "@/components/profile/ProfileStatChip";
-import ProfileQuickLinks from "@/components/profile/ProfileQuickLinks";
 import { useAuth } from "@/lib/AuthContext";
 
 function countBooksInProgress() {
@@ -51,35 +47,26 @@ function countBooksInProgress() {
   }
 }
 
-function formatSyncTime(ts, langCode) {
-  if (!ts) return "";
+function readStoredName(fallback = "") {
   try {
-    const locale =
-      langCode === "ar"
-        ? "ar"
-        : langCode === "ur"
-        ? "ur"
-        : langCode === "fr"
-        ? "fr"
-        : langCode === "tr"
-        ? "tr"
-        : langCode === "hi"
-        ? "hi"
-        : "en";
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: "short",
-      timeStyle: "short",
-    }).format(new Date(ts));
+    return (
+      localStorage.getItem("dau_user_full_name") ||
+      localStorage.getItem("dau_full_name") ||
+      fallback ||
+      ""
+    );
   } catch {
-    return new Date(ts).toLocaleString();
+    return fallback || "";
   }
 }
 
 /**
- * ProfileCard — Refined, collapsible-ready DAR AL TAWHID profile body.
- * Includes Islamic geometric cover header, overlapping avatar with camera upload,
- * inline name editor, live activity stats, quick links, and cloud sync bar.
- * Clean account actions (Sign In / Switch Account & Logout) with no redundant verify button.
+ * ProfileCard — Clean, focused DAR AL TAWHID profile card.
+ * - Custom geometric cover image with precise concentric rounded corners
+ * - Avatar with one-tap photo upload
+ * - Direct, always-accessible Full Name editor that saves reliably (guest & signed-in)
+ * - Live 4-metric reading/watching activity row
+ * - Single clean account action footer (no duplicate buttons or clutter)
  */
 export default function ProfileCard({
   user: propUser,
@@ -91,7 +78,6 @@ export default function ProfileCard({
   const t = useT();
   const { user: authUser, checkUserAuth, logout } = useAuth();
   const fileRef = useRef(null);
-  const nameInputRef = useRef(null);
 
   const user = propUser || authUser;
   const resolvedEmail =
@@ -108,18 +94,13 @@ export default function ProfileCard({
   const [uploading, setUploading] = useState(false);
   const [avatar, setAvatar] = useState(() => getAvatarUrl(resolvedEmail));
 
-  const [savedName, setSavedName] = useState(() => {
-    return (
-      localStorage.getItem("dau_user_full_name") ||
-      localStorage.getItem("dau_full_name") ||
-      user?.full_name ||
-      ""
-    );
-  });
-  const [nameInput, setNameInput] = useState(savedName);
-  const [editingName, setEditingName] = useState(false);
+  const initialName = readStoredName(user?.full_name || "");
+  const [savedName, setSavedName] = useState(initialName);
+  const [nameInput, setNameInput] = useState(initialName);
   const [savingName, setSavingName] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const [isEmailVerified, setIsEmailVerified] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   const [stats, setStats] = useState({
     favorites: 0,
@@ -127,9 +108,6 @@ export default function ProfileCard({
     offlineBooks: 0,
     watchedVideos: 0,
   });
-
-  const [syncing, setSyncing] = useState(false);
-  const [lastSyncAt, setLastSyncAt] = useState(() => getLastSyncAt());
 
   const loadActivityStats = useCallback(async (email) => {
     const activeEm = email || "guest@local";
@@ -161,24 +139,14 @@ export default function ProfileCard({
     loadActivityStats(localEmail);
   }, [localEmail, loadActivityStats]);
 
+  // Sync name only when external user changes and user isn't mid-edit
   useEffect(() => {
-    const storedName =
-      localStorage.getItem("dau_user_full_name") ||
-      localStorage.getItem("dau_full_name");
-    if (storedName) {
-      setSavedName(storedName);
-      setNameInput(storedName);
-    } else if (user?.full_name) {
-      setSavedName(user.full_name);
-      setNameInput(user.full_name);
+    const next = readStoredName(user?.full_name || "");
+    if (next && next !== savedName) {
+      setSavedName(next);
+      setNameInput(next);
     }
   }, [user?.full_name]);
-
-  useEffect(() => {
-    if (editingName) {
-      setTimeout(() => nameInputRef.current?.focus(), 60);
-    }
-  }, [editingName]);
 
   const handleSaveName = async (e) => {
     if (e) e.preventDefault();
@@ -189,22 +157,36 @@ export default function ProfileCard({
     }
     setSavingName(true);
     try {
-      localStorage.setItem("dau_user_full_name", trimmed);
-      localStorage.setItem("dau_full_name", trimmed);
-      setSavedName(trimmed);
-      setEditingName(false);
       try {
-        await base44.auth.updateMe({ full_name: trimmed });
+        localStorage.setItem("dau_user_full_name", trimmed);
+        localStorage.setItem("dau_full_name", trimmed);
       } catch {}
-      if (localEmail) {
-        pushAccountData({ email: localEmail }).catch(() => {});
-      }
+
+      setSavedName(trimmed);
+      setNameInput(trimmed);
+
       if (onUserNameChange) {
         onUserNameChange(trimmed);
       }
-      if (checkUserAuth) {
-        await checkUserAuth();
+
+      try {
+        await base44.auth.updateMe({ full_name: trimmed });
+      } catch {}
+
+      if (localEmail && localEmail !== "guest@local") {
+        pushAccountData({ email: localEmail }).catch(() => {});
       }
+
+      try {
+        window.dispatchEvent(new Event("dau-profile-change"));
+      } catch {}
+
+      if (checkUserAuth) {
+        await checkUserAuth({ silent: true }).catch(() => {});
+      }
+
+      setJustSaved(true);
+      setTimeout(() => setJustSaved(false), 2000);
       toast.success(t.nameSavedSuccess || "تم حفظ الاسم بنجاح ✓");
     } finally {
       setSavingName(false);
@@ -221,7 +203,7 @@ export default function ProfileCard({
         setAvatarUrl(localEmail, file_url);
         setAvatar(file_url);
         window.dispatchEvent(new Event("dau-avatar-change"));
-        if (localEmail) {
+        if (localEmail && localEmail !== "guest@local") {
           pushAccountData({ email: localEmail }).catch(() => {});
         }
         try {
@@ -243,7 +225,6 @@ export default function ProfileCard({
     try {
       const ok = await pushAccountData({ email: localEmail });
       if (ok) {
-        setLastSyncAt(getLastSyncAt() || Date.now());
         toast.success(t.syncOk || "تم حفظ بياناتك بنجاح");
       } else {
         toast.error(t.syncFail || "فشل حفظ البيانات — تحقق من اتصالك");
@@ -263,6 +244,7 @@ export default function ProfileCard({
       ? localEmail.split("@")[0]
       : t.userDefaultName || "مستخدم DAR AL TAWHID");
   const initial = (displayName || "U").trim().charAt(0).toUpperCase();
+  const isNameDirty = (nameInput || "").trim() !== (savedName || "").trim();
 
   return (
     <div
@@ -272,263 +254,151 @@ export default function ProfileCard({
           : "bg-card border border-border/80 rounded-3xl overflow-hidden shadow-sm transition-colors"
       }
     >
-      {/* 1. Islamic Heritage Cover Header */}
-      <div className="relative h-24 sm:h-28 w-full bg-gradient-to-br from-primary via-primary/90 to-primary/75 overflow-hidden">
-        <svg
-          aria-hidden="true"
-          className="absolute inset-0 w-full h-full opacity-[0.14] text-primary-foreground pointer-events-none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <defs>
-            <pattern
-              id="dau-profile-geo"
-              width="48"
-              height="48"
-              patternUnits="userSpaceOnUse"
-            >
-              <path
-                d="M24 4 L29 19 L44 24 L29 29 L24 44 L19 29 L4 24 L19 19 Z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1"
-              />
-              <circle
-                cx="24"
-                cy="24"
-                r="3"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="0.9"
-              />
-              <path
-                d="M0 0 L8 8 M48 0 L40 8 M0 48 L8 40 M48 48 L40 40"
-                stroke="currentColor"
-                strokeWidth="0.7"
-              />
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" fill="url(#dau-profile-geo)" />
-        </svg>
-
-        <div
-          aria-hidden="true"
-          className="absolute -top-12 -end-12 w-44 h-44 rounded-full bg-accent/25 blur-2xl pointer-events-none"
-        />
-
-        {/* Edit Name Action inside Cover */}
-        <div className="relative z-10 flex items-center justify-end px-4 sm:px-6 pt-3.5">
-          <button
-            type="button"
-            onClick={() => {
-              setNameInput(savedName || displayName);
-              setEditingName((v) => !v);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl bg-black/20 hover:bg-black/30 backdrop-blur-sm text-primary-foreground text-xs font-semibold border border-white/15 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {editingName ? (
-              <X className="w-3.5 h-3.5" />
-            ) : (
-              <Pencil className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {editingName ? t.cancel || "إلغاء" : t.editEmail || "تعديل"}
-            </span>
-          </button>
+      {/* 1. Custom Geometric Cover Banner — Clean Concentric Corners */}
+      <div className={embedded ? "px-3 pt-3 sm:px-4 sm:pt-4" : "p-2.5 sm:p-3 pb-0"}>
+        <div className="relative h-28 sm:h-36 w-full rounded-2xl overflow-hidden border border-border/70 bg-muted">
+          <img
+            src="/assets/aistudio/1796475533623_13db7e7c.jpg"
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-t from-black/25 via-transparent to-black/5 dark:from-black/40 dark:via-black/10 dark:to-black/15 pointer-events-none"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-black/10 dark:ring-white/15 pointer-events-none"
+          />
         </div>
       </div>
 
-      {/* 2. Avatar + User Identity + Clean Account Actions */}
-      <div className="px-4 sm:px-6 pb-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 -mt-11 sm:-mt-12 relative z-10">
-          {/* Avatar + Name/Email */}
-          <div className="flex items-end gap-3.5 sm:gap-4 min-w-0">
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                disabled={uploading}
-                aria-label={t.changePhoto || "تغيير الصورة"}
-                title={t.changePhoto || "تغيير الصورة"}
-                className="group relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden flex items-center justify-center bg-primary text-primary-foreground text-2xl sm:text-3xl font-extrabold ring-4 ring-card shadow-lg cursor-pointer transition-transform duration-200 hover:scale-[1.03] active:scale-[0.98]"
-              >
-                {avatar ? (
-                  <img
-                    src={avatar}
-                    alt={displayName}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span>{initial}</span>
-                )}
-                <span className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
-                  <Camera className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                disabled={uploading}
-                aria-label={t.changePhoto || "تغيير الصورة"}
-                title={t.changePhoto || "تغيير الصورة"}
-                className="absolute -bottom-1.5 -end-1.5 w-8 h-8 rounded-full bg-primary text-primary-foreground ring-2 ring-card flex items-center justify-center shadow-md hover:bg-primary/90 active:scale-95 transition-all cursor-pointer"
-              >
-                {uploading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Camera className="w-4 h-4" />
-                )}
-              </button>
-
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                onChange={handlePickPhoto}
-                className="hidden"
-              />
-            </div>
-
-            <div className="min-w-0 pb-0.5 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-lg sm:text-xl font-extrabold text-foreground truncate leading-snug">
-                  {displayName}
-                </h3>
-                {isEmailVerified && isSignedIn && (
-                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{t.verifiedBadge || "موثّق"}</span>
-                  </span>
-                )}
-              </div>
-
-              {isSignedIn ? (
-                <p
-                  className="text-xs sm:text-sm text-muted-foreground truncate mt-0.5 flex items-center gap-1.5"
-                  dir="ltr"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span className="truncate">{localEmail}</span>
-                </p>
+      {/* 2. Avatar + Identity */}
+      <div className="px-4 sm:px-6 pb-5 sm:pb-6 space-y-5">
+        <div className="flex items-end gap-3.5 sm:gap-4 -mt-10 sm:-mt-12 px-1 sm:px-2 relative z-10">
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              aria-label={t.changePhoto || "تغيير الصورة"}
+              title={t.changePhoto || "تغيير الصورة"}
+              className="group relative w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden flex items-center justify-center bg-primary text-primary-foreground text-2xl sm:text-3xl font-extrabold ring-4 ring-card shadow-lg cursor-pointer transition-transform duration-200 hover:scale-[1.03] active:scale-[0.98]"
+            >
+              {avatar ? (
+                <img
+                  src={avatar}
+                  alt={displayName}
+                  className="w-full h-full object-cover"
+                />
               ) : (
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  {t.noLinkedEmail || "لم يتم ربط بريد إلكتروني بعد"}
-                </p>
+                <span>{initial}</span>
               )}
-            </div>
+              <span className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
+                <Camera className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              aria-label={t.changePhoto || "تغيير الصورة"}
+              title={t.changePhoto || "تغيير الصورة"}
+              className="absolute bottom-0 end-0 w-8 h-8 rounded-full bg-primary text-primary-foreground ring-2 ring-card flex items-center justify-center shadow-md hover:bg-primary/90 active:scale-95 transition-all cursor-pointer"
+            >
+              {uploading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Camera className="w-4 h-4" />
+              )}
+            </button>
+
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePickPhoto}
+              className="hidden"
+            />
           </div>
 
-          {/* Primary Account Actions (Sign In / Switch Account + Sign Out — no Verify Email button) */}
-          <div className="flex items-center gap-2 flex-wrap sm:shrink-0">
-            <Link
-              to="/login"
-              className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-[4px_20px_4px_20px] text-xs sm:text-sm font-bold bg-primary text-primary-foreground hover:bg-primary/92 transition-all shadow-sm whitespace-nowrap shrink-0 active:scale-[0.98]"
-            >
-              {isSignedIn ? (
-                <RefreshCw className="w-4 h-4 shrink-0" />
-              ) : (
-                <LogIn className="w-4 h-4 shrink-0" />
+          <div className="min-w-0 pb-0.5 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-lg sm:text-xl font-extrabold text-foreground truncate leading-snug">
+                {displayName}
+              </h3>
+              {isEmailVerified && isSignedIn && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{t.verifiedBadge || "موثّق"}</span>
+                </span>
               )}
-              <span>
-                {isSignedIn
-                  ? t.switchAccount || "تبديل الحساب"
-                  : t.loginBtn || "تسجيل الدخول"}
-              </span>
-            </Link>
+            </div>
 
-            {isSignedIn && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await logout(false);
-                  setLocalEmail("");
-                  if (onAccountEmailChange) onAccountEmailChange("");
-                  toast.success(t.logoutSuccess || "تم تسجيل الخروج بنجاح ✓");
-                }}
-                className="inline-flex items-center justify-center w-11 min-h-[44px] rounded-xl text-destructive bg-destructive/10 hover:bg-destructive/15 border border-destructive/20 transition-colors cursor-pointer shrink-0 active:scale-95"
-                title={t.logout || "تسجيل الخروج"}
-                aria-label={t.logout || "تسجيل الخروج"}
+            {isSignedIn ? (
+              <p
+                className="text-xs sm:text-sm text-muted-foreground truncate mt-0.5 flex items-center gap-1.5"
+                dir="ltr"
               >
-                <LogOut className="w-4 h-4" />
-              </button>
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="truncate">{localEmail}</span>
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {t.noLinkedEmail || "لم يتم ربط بريد إلكتروني بعد"}
+              </p>
             )}
           </div>
         </div>
 
-        {/* Inline Name Editor (expandable) */}
-        <AnimatePresence initial={false}>
-          {editingName && (
-            <motion.form
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.22 }}
-              onSubmit={handleSaveName}
-              className="overflow-hidden"
+        {/* 3. Direct Full Name Editor — Always Visible & Working */}
+        <form onSubmit={handleSaveName} className="space-y-1.5">
+          <label
+            htmlFor="profile-fullname-input"
+            className="block text-xs font-bold text-foreground"
+          >
+            {t.fullName || "الاسم الكامل"}
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="profile-fullname-input"
+              type="text"
+              value={nameInput}
+              onChange={(e) => {
+                setNameInput(e.target.value);
+                if (justSaved) setJustSaved(false);
+              }}
+              placeholder={t.fullNamePlaceholder || "اكتب اسمك الكامل..."}
+              className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 min-h-[44px] text-sm font-medium bg-muted/40 border border-border text-foreground placeholder:text-muted-foreground focus:border-primary focus:bg-background outline-none transition-all"
+            />
+            <button
+              type="submit"
+              disabled={savingName || !nameInput.trim()}
+              className={`px-4 min-h-[44px] rounded-[4px_20px_4px_20px] text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer active:scale-[0.98] disabled:opacity-50 ${
+                justSaved && !isNameDirty
+                  ? "bg-emerald-600 text-white"
+                  : "bg-primary text-primary-foreground hover:bg-primary/92 shadow-xs"
+              }`}
             >
-              <div className="mt-5 pt-4 border-t border-border/70 space-y-2">
-                <label
-                  htmlFor="profile-fullname-input"
-                  className="block text-xs font-bold text-foreground"
-                >
-                  {t.fullName || "الاسم الكامل"}
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    id="profile-fullname-input"
-                    ref={nameInputRef}
-                    type="text"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    placeholder={
-                      t.fullNamePlaceholder || "اكتب اسمك الكامل..."
-                    }
-                    className="flex-1 rounded-xl px-3.5 py-2.5 min-h-[44px] text-sm font-medium bg-muted/40 border border-border text-foreground placeholder:text-muted-foreground focus:border-primary focus:bg-background outline-none transition-all"
-                  />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="submit"
-                      disabled={savingName}
-                      className="flex-1 sm:flex-none px-4 min-h-[44px] rounded-xl text-xs sm:text-sm font-bold bg-primary text-primary-foreground hover:bg-primary/92 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap"
-                    >
-                      {savingName ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Save className="w-4 h-4" />
-                      )}
-                      <span>{t.saveName || "حفظ الاسم"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNameInput(savedName);
-                        setEditingName(false);
-                      }}
-                      className="px-3.5 min-h-[44px] rounded-xl text-xs font-bold bg-muted hover:bg-muted/80 text-muted-foreground transition-colors cursor-pointer"
-                    >
-                      {t.cancel || "إلغاء"}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </motion.form>
-          )}
-        </AnimatePresence>
-
-        {/* 3. My Activity — 4-Metric Stats Strip */}
-        <div className="mt-6 pt-5 border-t border-border/70 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-bold text-muted-foreground tracking-wide">
-              {t.myActivity || "نشاطي"}
-            </h4>
-            {isSignedIn && (
-              <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
-                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                {t.loggedInStatus || "تم تسجيل الدخول"}
-              </span>
-            )}
+              {savingName ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : justSaved && !isNameDirty ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              <span>{t.saveName || "حفظ الاسم"}</span>
+            </button>
           </div>
+        </form>
 
+        {/* 4. My Activity — Compact 4-Stat Row */}
+        <div className="pt-4 border-t border-border/70 space-y-2.5">
+          <h4 className="text-xs font-bold text-muted-foreground tracking-wide">
+            {t.myActivity || "نشاطي"}
+          </h4>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <ProfileStatChip
               icon={<Heart className="w-4 h-4" />}
@@ -544,7 +414,7 @@ export default function ProfileCard({
               label={t.booksRead || "كتب مقروءة"}
               tone="primary"
               to="/books"
-              delay={0.06}
+              delay={0.05}
             />
             <ProfileStatChip
               icon={<Download className="w-4 h-4" />}
@@ -552,7 +422,7 @@ export default function ProfileCard({
               label={t.accOfflineBooks || "كتب بدون إنترنت"}
               tone="success"
               to="/books"
-              delay={0.1}
+              delay={0.08}
             />
             <ProfileStatChip
               icon={<PlayCircle className="w-4 h-4" />}
@@ -560,70 +430,63 @@ export default function ProfileCard({
               label={t.watchedVideos || "فيديوهات مشاهدة"}
               tone="muted"
               to="/videos"
-              delay={0.14}
+              delay={0.11}
             />
           </div>
         </div>
 
-        {/* 4. Quick Links */}
-        <div className="mt-4">
-          <ProfileQuickLinks
-            counts={{
-              favorites: stats.favorites,
-              books: stats.booksRead,
-              videos: stats.watchedVideos,
-            }}
-          />
-        </div>
+        {/* 5. Single Clean Account Footer (Zero Duplicate Buttons) */}
+        <div className="pt-4 border-t border-border/70 flex flex-wrap items-center justify-between gap-2.5">
+          <Link
+            to="/login"
+            className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-[4px_20px_4px_20px] text-xs sm:text-sm font-bold bg-primary text-primary-foreground hover:bg-primary/92 transition-all shadow-xs whitespace-nowrap shrink-0 active:scale-[0.98]"
+          >
+            {isSignedIn ? (
+              <RefreshCw className="w-4 h-4 shrink-0" />
+            ) : (
+              <LogIn className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {isSignedIn
+                ? t.switchAccount || "تبديل الحساب"
+                : t.loginBtn || "تسجيل الدخول"}
+            </span>
+          </Link>
 
-        {/* 5. Cloud Backup & Sync Bar */}
-        <div className="mt-5 pt-4 border-t border-border/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
-              <CloudUpload className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-bold text-foreground">
-                {isSignedIn
-                  ? t.syncTitle || "النسخ الاحتياطي السحابي"
-                  : t.loginToSyncTitle || "سجّل دخولك إلى حسابك"}
-              </p>
-              <p className="text-[11px] sm:text-xs text-muted-foreground leading-relaxed mt-0.5">
-                {isSignedIn
-                  ? lastSyncAt
-                    ? `${t.syncLastAt || "آخر نسخة"}: ${formatSyncTime(
-                        lastSyncAt,
-                        t.langCode
-                      )}`
-                    : t.accHint || "بريدك الذي ترتبط به مفضلتك وكتبك المنزّلة"
-                  : t.loginToSyncSub ||
-                    "اربط حسابك بالبريد الإلكتروني لحفظ مفضلاتك وسجل قراءاتك واستعادتها في أي وقت"}
-              </p>
-            </div>
-          </div>
+          {isSignedIn && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleManualSync}
+                disabled={syncing}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl text-xs font-bold bg-muted/60 hover:bg-muted text-foreground border border-border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                {syncing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                ) : (
+                  <CloudUpload className="w-3.5 h-3.5 text-primary" />
+                )}
+                <span>{t.syncNowBtn || "نسخ بياناتي الآن"}</span>
+              </button>
 
-          {isSignedIn ? (
-            <button
-              type="button"
-              onClick={handleManualSync}
-              disabled={syncing}
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] rounded-xl text-xs font-bold bg-primary/10 hover:bg-primary/15 text-primary border border-primary/20 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 active:scale-[0.98]"
-            >
-              {syncing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CloudUpload className="w-3.5 h-3.5" />
-              )}
-              <span>{t.syncNowBtn || "نسخ بياناتي الآن"}</span>
-            </button>
-          ) : (
-            <Link
-              to="/login"
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] rounded-xl text-xs font-bold bg-primary/10 hover:bg-primary/15 text-primary border border-primary/20 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>{t.loginBtn || "تسجيل الدخول"}</span>
-            </Link>
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout(false);
+                  setLocalEmail("");
+                  setSavedName("");
+                  setNameInput("");
+                  if (onAccountEmailChange) onAccountEmailChange("");
+                  if (onUserNameChange) onUserNameChange("");
+                  toast.success(t.logoutSuccess || "تم تسجيل الخروج بنجاح ✓");
+                }}
+                className="inline-flex items-center justify-center w-11 min-h-[44px] rounded-xl text-destructive bg-destructive/10 hover:bg-destructive/15 border border-destructive/20 transition-colors cursor-pointer shrink-0 active:scale-95"
+                title={t.logout || "تسجيل الخروج"}
+                aria-label={t.logout || "تسجيل الخروج"}
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           )}
         </div>
       </div>

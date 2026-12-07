@@ -1,1805 +1,1768 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { base44 } from "@/api/base44Client";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  X, Play, Pause, Volume2, VolumeX, Maximize, Minimize,
-  SkipBack, SkipForward, Repeat,
-  Bookmark, Plus, Trash2, StickyNote, ChevronDown, ChevronUp,
-  ListVideo, Check, Sparkles, Radio, Heart, Share2,
-  FastForward, Rewind, Download, CheckCircle2, Loader2, RefreshCw, AlertCircle
-} from "lucide-react";
-import PlaylistPanel from "./video/PlaylistPanel";
-import PlayerButton from "./video/PlayerButton";
-import OfflineVideoNotice from "./video/OfflineVideoNotice";
-import { getActiveUser } from "@/lib/activeUser";
-import { useOnlineStatus } from "@/hooks/useOnlineStatus";
-import { usePlayerGestures } from "@/hooks/usePlayerGestures";
-import { toast } from "sonner";
-import { extractVideoId, isDirectVideoUrl, loadYouTubeIframeAPI, resolveYoutubeDirectStreamUrl } from "@/lib/youtubeMeta";
-import {
-  isVideoDownloadedOffline,
-  getOfflineVideoBlobUrl,
-  downloadVideoForOffline,
-  removeOfflineVideo,
-} from "@/lib/offlineDB";
+import { getActiveUser, getAccountEmail, markVideoWatched } from "@/lib/activeUser";
 import { useT } from "@/lib/i18n";
-import { catLabel } from "@/lib/i18n-terms";
+import {
+  PLAYBACK_STATES,
+  isErrorState,
+  getErrorDescription,
+  beginExclusivePlaybackSession,
+  isSessionActive,
+  registerSessionTimer,
+  terminatePlaybackSession,
+  releaseNativeVideoElement,
+  destroyYouTubePlayerInstance,
+  resolveInitialVideoSource,
+  resolveServerStreamFallback,
+  createCommandLock,
+  preloadSingleNextVideoPoster,
+  extractVideoId,
+  loadYouTubeIframeAPI,
+} from "@/lib/videoPlaybackCore";
+import {
+  ArrowRight,
+  ArrowLeft,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+  Maximize,
+  Minimize,
+  RotateCcw,
+  RotateCw,
+  Settings,
+  AlertTriangle,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Layers,
+  Tv,
+  Calendar,
+} from "lucide-react";
 
-function fmt(s) {
-  if (!s || isNaN(s) || s < 0) return "0:00";
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = Math.floor(s % 60);
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-  return `${m}:${String(sec).padStart(2, "0")}`;
+const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const QUALITY_LABELS = {
+  highres: "4K",
+  hd2160: "2160p",
+  hd1440: "1440p",
+  hd1080: "1080p",
+  hd720: "720p",
+  large: "480p",
+  medium: "360p",
+  small: "240p",
+  tiny: "144p",
+  auto: "Auto",
+};
+
+function formatTime(sec) {
+  if (!sec || isNaN(sec) || sec < 0) return "0:00";
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${m < 10 ? "0" : ""}${m}:${s < 10 ? "0" : ""}${s}`;
+  }
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
 }
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+/**
+ * Attempt to lock the device screen orientation to landscape using
+ * Standard Screen Orientation API, legacy APIs, and Android/Capacitor native bridges.
+ */
+async function requestSystemLandscapeOrientation() {
+  let lockedBySystem = false;
+
+  try {
+    if (
+      typeof window !== "undefined" &&
+      window.screen?.orientation &&
+      typeof window.screen.orientation.lock === "function"
+    ) {
+      try {
+        await window.screen.orientation.lock("landscape");
+        lockedBySystem = true;
+      } catch {
+        try {
+          await window.screen.orientation.lock("landscape-primary");
+          lockedBySystem = true;
+        } catch {}
+      }
+    }
+  } catch {}
+
+  if (!lockedBySystem && typeof window !== "undefined" && window.screen) {
+    const legacyLock =
+      window.screen.lockOrientation ||
+      window.screen.mozLockOrientation ||
+      window.screen.msLockOrientation;
+    if (typeof legacyLock === "function") {
+      try {
+        lockedBySystem = Boolean(legacyLock.call(window.screen, "landscape"));
+      } catch {}
+    }
+  }
+
+  // Android Native / WebView / Capacitor bridges when present
+  try {
+    if (typeof window !== "undefined") {
+      if (typeof window.Android?.setOrientation === "function") {
+        window.Android.setOrientation("landscape");
+        lockedBySystem = true;
+      }
+      if (typeof window.AndroidBridge?.setLandscape === "function") {
+        window.AndroidBridge.setLandscape(true);
+        lockedBySystem = true;
+      }
+      if (window.Capacitor?.Plugins?.ScreenOrientation?.lock) {
+        await window.Capacitor.Plugins.ScreenOrientation.lock({
+          orientation: "landscape",
+        });
+        lockedBySystem = true;
+      }
+    }
+  } catch {}
+
+  return lockedBySystem;
+}
+
+/**
+ * Unlock landscape orientation and restore portrait/default orientation.
+ */
+async function releaseSystemLandscapeOrientation() {
+  try {
+    if (
+      typeof window !== "undefined" &&
+      window.screen?.orientation &&
+      typeof window.screen.orientation.unlock === "function"
+    ) {
+      window.screen.orientation.unlock();
+    }
+  } catch {}
+
+  try {
+    if (typeof window !== "undefined" && window.screen) {
+      const legacyUnlock =
+        window.screen.unlockOrientation ||
+        window.screen.mozUnlockOrientation ||
+        window.screen.msUnlockOrientation;
+      if (typeof legacyUnlock === "function") {
+        legacyUnlock.call(window.screen);
+      }
+    }
+  } catch {}
+
+  try {
+    if (typeof window !== "undefined") {
+      if (typeof window.Android?.setOrientation === "function") {
+        window.Android.setOrientation("portrait");
+      }
+      if (typeof window.AndroidBridge?.setLandscape === "function") {
+        window.AndroidBridge.setLandscape(false);
+      }
+      if (window.Capacitor?.Plugins?.ScreenOrientation?.unlock) {
+        await window.Capacitor.Plugins.ScreenOrientation.unlock();
+      }
+    }
+  } catch {}
+}
 
 export default function VideoPlayer({
-  video: initialVideo,
+  video,
   allVideos = [],
   onClose,
-  isFav: initialIsFav = false,
-  onToggleFav,
 }) {
   const t = useT();
-  const [currentVideo, setCurrentVideo] = useState(initialVideo);
-  const videoId = useMemo(
-    () => extractVideoId(currentVideo?.youtube_url),
-    [currentVideo?.youtube_url]
-  );
+  const isRtl = t.dir === "rtl";
 
-  // Sync if prop changes from parent
-  useEffect(() => {
-    if (initialVideo && initialVideo.id !== currentVideo?.id) {
-      setCurrentVideo(initialVideo);
-    }
-  }, [initialVideo?.id]);
+  const [currentVideo, setCurrentVideo] = useState(video);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-  // Monotonic generation token to cancel obsolete async callbacks & prevent duplicate players
-  const loadGenRef = useRef(0);
+  // Playback state machine (isolated to Normal Video Player)
+  const [playbackState, setPlaybackState] = useState(PLAYBACK_STATES.LOADING);
+  const [hasFirstFrame, setHasFirstFrame] = useState(false);
+  const [playerMode, setPlayerMode] = useState("native"); // "native" | "youtube"
+  const [nativeSrc, setNativeSrc] = useState("");
+  const [canFallbackToYoutube, setCanFallbackToYoutube] = useState(false);
 
-  // Playback engine references (strictly ONE active engine at any time)
-  const ytContainerRef = useRef(null);
+  // Time & progress
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedPct, setBufferedPct] = useState(0);
+  const [isDraggingSeek, setIsDraggingSeek] = useState(false);
+  const [dragTime, setDragTime] = useState(0);
+  const [hoverTime, setHoverTime] = useState(null);
+  const [hoverPercent, setHoverPercent] = useState(0);
+
+  // Audio, Speed, Quality & Fullscreen Landscape
+  const [muted, setMuted] = useState(false);
+  const [volume] = useState(100);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [availableQualities, setAvailableQualities] = useState(["auto"]);
+  const [selectedQuality, setSelectedQuality] = useState("auto");
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [viewportSize, setViewportSize] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 1280,
+    height: typeof window !== "undefined" ? window.innerHeight : 720,
+  }));
+  const [stageLayoutTick, setStageLayoutTick] = useState(0);
+
+  // Control visibility & compact settings menu
+  const [showControls, setShowControls] = useState(true);
+  const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [seekRipple, setSeekRipple] = useState(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+
+  // Refs (decoupled from effect dependencies so player never re-mounts unexpectedly)
+  const sessionRef = useRef(null);
+  const userRef = useRef(null);
+  const fullscreenStageRef = useRef(null);
+  const videoCanvasRef = useRef(null);
+  const ytMountWrapperRef = useRef(null);
   const ytPlayerRef = useRef(null);
   const nativeVideoRef = useRef(null);
-  const pollRef = useRef(null);
-  const hideTimer = useRef(null);
   const seekBarRef = useRef(null);
-  const wrapRef = useRef(null);
-
-  // Offline & fallback stream state
-  const [isOfflineSaved, setIsOfflineSaved] = useState(false);
-  const [offlineBlobUrl, setOfflineBlobUrl] = useState(null);
-  const [checkingOffline, setCheckingOffline] = useState(true);
-  const [downloadingOffline, setDownloadingOffline] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState(0);
-  const [fallbackStreamUrl, setFallbackStreamUrl] = useState(null);
-  const [playbackError, setPlaybackError] = useState(false);
-
-  const isDirectFile = useMemo(
-    () =>
-      Boolean(offlineBlobUrl) ||
-      Boolean(fallbackStreamUrl) ||
-      isDirectVideoUrl(currentVideo?.youtube_url),
-    [offlineBlobUrl, fallbackStreamUrl, currentVideo?.youtube_url]
-  );
-
-  const activeDirectSrc = useMemo(
-    () => offlineBlobUrl || fallbackStreamUrl || currentVideo?.youtube_url || "",
-    [offlineBlobUrl, fallbackStreamUrl, currentVideo?.youtube_url]
-  );
-
-  const isOnline = useOnlineStatus();
-  const qc = useQueryClient();
-
-  // Player state
-  const [ready, setReady] = useState(false);
-  const [hasFirstFrame, setHasFirstFrame] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [buffering, setBuffering] = useState(true);
-  const [currentTime, setCurrent] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(100);
-  const [muted, setMuted] = useState(false);
-  const [speed, setSpeed] = useState(1);
-  const [loop, setLoop] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [showCtrl, setShowCtrl] = useState(true);
-  const [showSpeed, setShowSpeed] = useState(false);
-  const [showVol, setShowVol] = useState(false);
-  const [hoverTime, setHoverTime] = useState(null);
-  const [hoverPct, setHoverPct] = useState(0);
-  const [isDraggingSeek, setIsDraggingSeek] = useState(false);
-  const [dragSeekPct, setDragSeekPct] = useState(null);
-  const [activeTab, setActiveTab] = useState(null); // "bookmarks" | "notes" | "playlist"
-  const [noteText, setNoteText] = useState("");
-  const [bmLabel, setBmLabel] = useState("");
-  const [user, setUser] = useState(null);
-  const [showDetails, setShowDetails] = useState(false);
-  const [justAddedBm, setJustAddedBm] = useState(false);
-  const [localFav, setLocalFav] = useState(initialIsFav);
-  const [preloadNextDone, setPreloadNextDone] = useState(false);
-
-  const loopRef = useRef(loop);
-  useEffect(() => {
-    loopRef.current = loop;
-  }, [loop]);
+  const controlsTimerRef = useRef(null);
+  const pollIntervalRef = useRef(null);
+  const lastSavedTimeRef = useRef(0);
+  const resumeTargetRef = useRef(0);
+  const isDraggingSeekRef = useRef(false);
+  const commandLockRef = useRef(createCommandLock(140));
+  const seekLockRef = useRef(createCommandLock(90));
 
   useEffect(() => {
-    setLocalFav(initialIsFav);
-  }, [initialIsFav, currentVideo?.id]);
+    setCurrentVideo(video);
+  }, [video]);
 
   useEffect(() => {
-    getActiveUser().then(setUser).catch(() => {});
+    isDraggingSeekRef.current = isDraggingSeek;
+  }, [isDraggingSeek]);
+
+  // Lock background page scroll while VideoPlayer is mounted
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
   }, []);
 
-  // Centralized teardown of all active playback engines
-  const teardownActiveEngines = useCallback(() => {
-    clearInterval(pollRef.current);
-    pollRef.current = null;
-
-    if (ytPlayerRef.current) {
-      try {
-        if (typeof ytPlayerRef.current.stopVideo === "function") {
-          ytPlayerRef.current.stopVideo();
-        }
-      } catch {}
-      try {
-        if (typeof ytPlayerRef.current.destroy === "function") {
-          ytPlayerRef.current.destroy();
-        }
-      } catch {}
-      ytPlayerRef.current = null;
-    }
-
-    if (ytContainerRef.current) {
-      ytContainerRef.current.innerHTML = "";
-    }
-
-    if (nativeVideoRef.current) {
-      try {
-        nativeVideoRef.current.pause();
-        nativeVideoRef.current.removeAttribute("src");
-        nativeVideoRef.current.load();
-      } catch {}
-    }
+  // Load active user into ref without re-triggering player initialization
+  useEffect(() => {
+    let mounted = true;
+    getActiveUser()
+      .then((u) => {
+        if (mounted) userRef.current = u || null;
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  // Unmount cleanup
+  // Preload ONLY the immediate next video's poster image (bounded preloading)
   useEffect(() => {
-    return () => {
-      loadGenRef.current += 1;
-      clearTimeout(hideTimer.current);
-      teardownActiveEngines();
-    };
-  }, [teardownActiveEngines]);
+    if (!currentVideo?.id || !Array.isArray(allVideos) || allVideos.length < 2) return;
+    const idx = allVideos.findIndex((v) => v?.id === currentVideo.id);
+    const nextCandidate =
+      idx >= 0 && idx + 1 < allVideos.length ? allVideos[idx + 1] : null;
+    if (nextCandidate) {
+      preloadSingleNextVideoPoster(nextCandidate);
+    }
+  }, [currentVideo?.id, allVideos]);
 
-  // Step 1: Check offline storage & reset state on video switch
-  useEffect(() => {
-    let active = true;
-    let currentBlobUrl = null;
+  // Save watch progress quietly in the background
+  const saveWatchProgress = useCallback(
+    async (timeSec, durSec, completed = false) => {
+      if (!currentVideo?.id || !durSec || durSec <= 0) return;
+      if (!completed && Math.abs(timeSec - lastSavedTimeRef.current) < 5) return;
+      lastSavedTimeRef.current = timeSec;
 
-    // Increment generation token to invalidate any pending callbacks from previous video
-    loadGenRef.current += 1;
-    teardownActiveEngines();
-
-    setCheckingOffline(true);
-    setFallbackStreamUrl(null);
-    setPlaybackError(false);
-    setReady(false);
-    setHasFirstFrame(false);
-    setPlaying(false);
-    setBuffering(true);
-    setCurrent(0);
-    setDuration(0);
-    setPreloadNextDone(false);
-
-    const checkOffline = async () => {
-      if (!currentVideo?.id) {
-        if (active) setCheckingOffline(false);
-        return;
-      }
       try {
-        const saved = await isVideoDownloadedOffline(currentVideo.id);
-        if (!active) return;
-        setIsOfflineSaved(saved);
-        if (saved) {
-          const bRes = await getOfflineVideoBlobUrl(currentVideo.id);
-          const bUrl = typeof bRes === "string" ? bRes : bRes?.blobUrl || null;
-          if (!active) {
-            if (bUrl) URL.revokeObjectURL(bUrl);
-            return;
-          }
-          currentBlobUrl = bUrl;
-          setOfflineBlobUrl(bUrl);
-        } else {
-          setOfflineBlobUrl(null);
-        }
-      } catch {
-        if (active) setOfflineBlobUrl(null);
-      } finally {
-        if (active) setCheckingOffline(false);
-      }
-    };
+        localStorage.setItem(
+          `dau_vprog_${currentVideo.id}`,
+          JSON.stringify({
+            progress_seconds: Math.floor(timeSec),
+            duration_seconds: Math.floor(durSec),
+            completed,
+            updated_at: Date.now(),
+          })
+        );
+      } catch {}
 
-    checkOffline();
+      const activeUser = userRef.current;
+      if (!activeUser?.email) return;
 
-    return () => {
-      active = false;
-      if (currentBlobUrl) {
-        URL.revokeObjectURL(currentBlobUrl);
-      }
-    };
-  }, [currentVideo?.id, teardownActiveEngines]);
-
-  const handleDownloadOffline = async (e) => {
-    if (e) e.stopPropagation();
-    if (!currentVideo?.id || downloadingOffline) return;
-
-    if (isOfflineSaved) {
       try {
-        await removeOfflineVideo(currentVideo.id);
-        setIsOfflineSaved(false);
-        if (offlineBlobUrl) {
-          URL.revokeObjectURL(offlineBlobUrl);
-          setOfflineBlobUrl(null);
-        }
-        toast.success(t.removedOfflineVideo || t.offlineDeleted || "تم حذف الفيديو من التنزيلات بدون إنترنت");
-      } catch {
-        toast.error(t.offlineDeleteError || "تعذر حذف الفيديو");
-      }
-      return;
-    }
-
-    setDownloadingOffline(true);
-    setDownloadProgress(5);
-    const toastId = toast.loading(t.downloadingOffline || "جاري تنزيل الفيديو للمشاهدة بدون إنترنت...");
-
-    try {
-      await downloadVideoForOffline(currentVideo, (pct) => {
-        setDownloadProgress(pct);
-      });
-      setIsOfflineSaved(true);
-      toast.success(t.savedVideoOfflineSuccess || t.savedOfflineSuccess || "تم حفظ الفيديو للمشاهدة بدون إنترنت!", { id: toastId });
-    } catch (err) {
-      toast.error(err?.message || t.downloadVideoFailed || "تعذر تنزيل الفيديو حالياً", { id: toastId });
-    } finally {
-      setDownloadingOffline(false);
-      setDownloadProgress(0);
-    }
-  };
-
-  // Related playlist & Next/Prev videos
-  const relatedVideos = useMemo(() => {
-    const others = allVideos.filter((v) => v.id !== currentVideo?.id);
-    const sameCat = others.filter((v) => v.category && v.category === currentVideo?.category);
-    const diffCat = others.filter((v) => !v.category || v.category !== currentVideo?.category);
-    return [...sameCat, ...diffCat];
-  }, [allVideos, currentVideo?.id, currentVideo?.category]);
-
-  const currentIdxInAll = useMemo(
-    () => allVideos.findIndex((v) => v.id === currentVideo?.id),
-    [allVideos, currentVideo?.id]
-  );
-
-  const prevVideo = useMemo(() => {
-    if (currentIdxInAll > 0) return allVideos[currentIdxInAll - 1];
-    return null;
-  }, [allVideos, currentIdxInAll]);
-
-  const nextVideo = useMemo(() => {
-    if (currentIdxInAll >= 0 && currentIdxInAll < allVideos.length - 1) {
-      return allVideos[currentIdxInAll + 1];
-    }
-    return relatedVideos[0] || null;
-  }, [allVideos, currentIdxInAll, relatedVideos]);
-
-  // Intelligent preloading of the next video's thumbnail & stream metadata once current video is playing
-  useEffect(() => {
-    if (!playing || preloadNextDone || !nextVideo) return;
-    setPreloadNextDone(true);
-    const nextYtId = extractVideoId(nextVideo.youtube_url);
-    if (nextYtId) {
-      const img = new Image();
-      img.src = nextVideo.thumbnail || `https://img.youtube.com/vi/${nextYtId}/hqdefault.jpg`;
-    }
-  }, [playing, preloadNextDone, nextVideo]);
-
-  // Queries for Bookmarks & Notes tied to currentVideo.id
-  const { data: bookmarks = [] } = useQuery({
-    queryKey: ["vbm", currentVideo?.id, user?.email],
-    queryFn: () =>
-      base44.entities.VideoBookmark.filter(
-        { video_id: currentVideo.id, user_email: user.email },
-        "timestamp"
-      ),
-    enabled: !!user && !!currentVideo?.id,
-  });
-
-  const { data: notes = [] } = useQuery({
-    queryKey: ["vnotes", currentVideo?.id, user?.email],
-    queryFn: () =>
-      base44.entities.VideoNote.filter(
-        { video_id: currentVideo.id, user_email: user.email },
-        "timestamp"
-      ),
-    enabled: !!user && !!currentVideo?.id,
-  });
-
-  const addBm = useMutation({
-    mutationFn: (d) => base44.entities.VideoBookmark.create(d),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["vbm", currentVideo?.id, user?.email] });
-      setBmLabel("");
-    },
-  });
-
-  const delBm = useMutation({
-    mutationFn: (id) => base44.entities.VideoBookmark.delete(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["vbm", currentVideo?.id, user?.email] }),
-  });
-
-  const addNote = useMutation({
-    mutationFn: (d) => base44.entities.VideoNote.create(d),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["vnotes", currentVideo?.id, user?.email] });
-      setNoteText("");
-    },
-  });
-
-  const delNote = useMutation({
-    mutationFn: (id) => base44.entities.VideoNote.delete(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["vnotes", currentVideo?.id, user?.email] }),
-  });
-
-  // Save watch progress
-  const saveProgress = useCallback(
-    async (time, dur) => {
-      if (!user || !dur || time < 5 || !currentVideo?.id) return;
-      const completed = time / dur >= 0.9;
-      try {
-        const res = await base44.entities.WatchHistory.filter({
+        const existing = await base44.entities.WatchHistory.filter({
+          user_email: activeUser.email,
           video_id: currentVideo.id,
-          user_email: user.email,
         });
-        if (res.length > 0) {
-          await base44.entities.WatchHistory.update(res[0].id, {
-            last_position: Math.floor(time),
-            completed,
-          });
+        const payload = {
+          user_email: activeUser.email,
+          video_id: currentVideo.id,
+          video_title: currentVideo.title || "",
+          video_thumbnail: currentVideo.thumbnail || "",
+          youtube_url: currentVideo.youtube_url || "",
+          progress_seconds: Math.floor(timeSec),
+          duration_seconds: Math.floor(durSec),
+          completed,
+        };
+        if (existing.length > 0) {
+          await base44.entities.WatchHistory.update(existing[0].id, payload);
         } else {
-          await base44.entities.WatchHistory.create({
-            video_id: currentVideo.id,
-            user_email: user.email,
-            last_position: Math.floor(time),
-            completed,
-          });
+          await base44.entities.WatchHistory.create(payload);
         }
       } catch {}
     },
-    [user, currentVideo?.id]
+    [currentVideo?.id, currentVideo?.title, currentVideo?.thumbnail, currentVideo?.youtube_url]
   );
 
-  // Poll YouTube player position
-  const startPoll = useCallback(
-    (gen) => {
-      clearInterval(pollRef.current);
-      let ticks = 0;
-      pollRef.current = setInterval(() => {
-        if (gen !== loadGenRef.current) {
-          clearInterval(pollRef.current);
+  // Record view activity once per opened video
+  useEffect(() => {
+    if (!currentVideo?.id) return;
+    markVideoWatched(getAccountEmail(userRef.current), currentVideo.id);
+
+    base44.entities.Video.update(currentVideo.id, {
+      views_count: (currentVideo.views_count || 0) + 1,
+    }).catch(() => {});
+
+    // Read local resume progress
+    resumeTargetRef.current = 0;
+    try {
+      const localRaw = localStorage.getItem(`dau_vprog_${currentVideo.id}`);
+      if (localRaw) {
+        const parsed = JSON.parse(localRaw);
+        if (parsed && !parsed.completed && parsed.progress_seconds > 5) {
+          resumeTargetRef.current = parsed.progress_seconds;
+        }
+      }
+    } catch {}
+  }, [currentVideo?.id]);
+
+  // ─── Control Bar Auto-Hide After 2000ms (2 Seconds) ──────────────────────────
+  const isPlaying = playbackState === PLAYBACK_STATES.PLAYING;
+
+  const scheduleControlsHide = useCallback(() => {
+    if (controlsTimerRef.current) {
+      clearTimeout(controlsTimerRef.current);
+      controlsTimerRef.current = null;
+    }
+    setShowControls(true);
+
+    if (
+      playbackState === PLAYBACK_STATES.PLAYING &&
+      !isDraggingSeekRef.current &&
+      !showSettingsMenu
+    ) {
+      controlsTimerRef.current = setTimeout(() => {
+        if (!isDraggingSeekRef.current) {
+          setShowControls(false);
+          setShowSettingsMenu(false);
+        }
+      }, 2000);
+    }
+  }, [playbackState, showSettingsMenu]);
+
+  useEffect(() => {
+    scheduleControlsHide();
+    return () => {
+      if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+    };
+  }, [scheduleControlsHide]);
+
+  // ─── Container Dimension & Landscape Orientation Recalculation ───────────────
+  const recalculatePlayerLayout = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+    setViewportSize({ width: vw, height: vh });
+    setStageLayoutTick((n) => n + 1);
+
+    // Sync YouTube IFrame dimensions if active so old measurements never persist
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.setSize === "function" && videoCanvasRef.current) {
+      try {
+        const rect = videoCanvasRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          ytPlayerRef.current.setSize(Math.round(rect.width), Math.round(rect.height));
+        }
+      } catch {}
+    }
+  }, []);
+
+  useEffect(() => {
+    const onResizeOrOrientation = () => {
+      recalculatePlayerLayout();
+    };
+    window.addEventListener("resize", onResizeOrOrientation);
+    window.addEventListener("orientationchange", onResizeOrOrientation);
+    if (window.screen?.orientation) {
+      try {
+        window.screen.orientation.addEventListener("change", onResizeOrOrientation);
+      } catch {}
+    }
+
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== "undefined" && videoCanvasRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        recalculatePlayerLayout();
+      });
+      resizeObserver.observe(videoCanvasRef.current);
+    }
+
+    return () => {
+      window.removeEventListener("resize", onResizeOrOrientation);
+      window.removeEventListener("orientationchange", onResizeOrOrientation);
+      if (window.screen?.orientation) {
+        try {
+          window.screen.orientation.removeEventListener("change", onResizeOrOrientation);
+        } catch {}
+      }
+      if (resizeObserver) {
+        try {
+          resizeObserver.disconnect();
+        } catch {}
+      }
+    };
+  }, [recalculatePlayerLayout]);
+
+  // Safe Landscape Fallback: If fullscreen is active and the device/OS rejected orientation lock
+  // (keeping physical viewport portrait: width < height), we rotate the fullscreen stage 90deg
+  // with exact swapped dimensions (width = viewportHeight, height = viewportWidth) so the video
+  // always displays horizontally in full Landscape without cropping or stretching!
+  const isLandscapeFallbackRotated =
+    isFullscreen && viewportSize.width < viewportSize.height;
+
+  // ─── Progress Polling for YouTube Mode ───────────────────────────────────────
+  const stopPolling = useCallback(() => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+  }, []);
+
+  const startYouTubePolling = useCallback(
+    (session) => {
+      stopPolling();
+      const id = setInterval(() => {
+        if (!isSessionActive(session)) {
+          clearInterval(id);
           return;
         }
         const p = ytPlayerRef.current;
         if (!p || typeof p.getCurrentTime !== "function") return;
         try {
-          const t = p.getCurrentTime() || 0;
-          const d = p.getDuration() || 0;
-          setCurrent(t);
-          if (d > 0) setDuration(d);
-          if (t > 0.05) {
-            setHasFirstFrame(true);
-            setBuffering(false);
+          const tNow = p.getCurrentTime() || 0;
+          const dNow = p.getDuration() || 0;
+          const loaded =
+            typeof p.getVideoLoadedFraction === "function"
+              ? (p.getVideoLoadedFraction() || 0) * 100
+              : 0;
+
+          // Intercept right before YouTube's end-screen suggestion wall triggers
+          if (dNow > 2 && tNow >= dNow - 0.45) {
+            try {
+              p.pauseVideo();
+            } catch {}
+            stopPolling();
+            setCurrentTime(dNow);
+            setDuration(dNow);
+            setPlaybackState(PLAYBACK_STATES.ENDED);
+            saveWatchProgress(dNow, dNow, true);
+            return;
           }
-          ticks++;
-          if (ticks % 60 === 0) saveProgress(t, d);
+
+          if (!isDraggingSeekRef.current) {
+            setCurrentTime(tNow);
+          }
+          if (dNow > 0) setDuration(dNow);
+          setBufferedPct(Math.min(100, Math.max(0, loaded)));
+          if (tNow >= 0.3) setHasFirstFrame(true);
+          saveWatchProgress(tNow, dNow, false);
         } catch {}
-      }, 250);
+      }, 200);
+      pollIntervalRef.current = id;
+      registerSessionTimer(session, id, "interval");
     },
-    [saveProgress]
+    [stopPolling, saveWatchProgress]
   );
 
-  // Switch cleanly to server MP4 stream ONLY if a valid stream URL is actually available
-  const activateServerStreamFallback = useCallback(
-    async (gen, ytId) => {
-      if (!ytId || gen !== loadGenRef.current) return;
-      const streamUrl = await resolveYoutubeDirectStreamUrl(ytId);
-      if (gen !== loadGenRef.current) return;
-      if (streamUrl) {
-        // Destroy YT.Player ONLY after confirming a valid direct stream URL exists
-        teardownActiveEngines();
-        setBuffering(true);
-        setFallbackStreamUrl(streamUrl);
-      } else if (!ytPlayerRef.current) {
-        setBuffering(false);
-        setPlaybackError(true);
-      }
-    },
-    [teardownActiveEngines]
-  );
+  // Helper to boot YouTube IFrame when direct MP4 stream is unavailable
+  const mountYouTubeEngine = useCallback(
+    async (youtubeId, session, triggerServerFallback = null) => {
+      if (!youtubeId || !isSessionActive(session)) return;
+      setPlayerMode("youtube");
+      setNativeSrc("");
 
-  // Step 2: Initialize Playback Engine (Strictly ONE engine: Native <video> OR YT.Player)
-  useEffect(() => {
-    if (checkingOffline) return;
-
-    // Increment generation token for this engine mount
-    const gen = ++loadGenRef.current;
-
-    if (isDirectFile) {
-      // Tear down any YouTube player instance immediately
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {}
-        ytPlayerRef.current = null;
-      }
-      if (ytContainerRef.current) {
-        ytContainerRef.current.innerHTML = "";
-      }
-      return;
-    }
-
-    if (!videoId || (!isOnline && !isOfflineSaved)) return;
-
-    let cancelled = false;
-    let startupWatchdog = null;
-
-    const mountYouTubeEngine = async () => {
       try {
         const YT = await loadYouTubeIframeAPI();
-        if (cancelled || gen !== loadGenRef.current || !ytContainerRef.current) return;
+        if (!isSessionActive(session)) return;
 
-        // Destroy any lingering instance before creating a new one
-        if (ytPlayerRef.current) {
-          try {
-            ytPlayerRef.current.destroy();
-          } catch {}
-          ytPlayerRef.current = null;
+        if (!YT || !YT.Player || !ytMountWrapperRef.current) {
+          if (triggerServerFallback) await triggerServerFallback(youtubeId);
+          else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
+          return;
         }
-        ytContainerRef.current.innerHTML = "";
 
-        const hostDiv = document.createElement("div");
-        hostDiv.style.width = "100%";
-        hostDiv.style.height = "100%";
-        ytContainerRef.current.appendChild(hostDiv);
+        ytMountWrapperRef.current.innerHTML = "";
+        const mountDiv = document.createElement("div");
+        mountDiv.style.width = "100%";
+        mountDiv.style.height = "100%";
+        ytMountWrapperRef.current.appendChild(mountDiv);
 
-        // Watchdog: if YT.Player hasn't transitioned to PLAYING/PAUSED/CUED after 3.5s
-        // (e.g., mobile WebView blocked unmuted autoplay), reveal the player frame and retry play
-        startupWatchdog = setTimeout(() => {
-          if (cancelled || gen !== loadGenRef.current) return;
-          const p = ytPlayerRef.current;
-          let st = -1;
-          try {
-            st = p && typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
-          } catch {}
-          if (st !== 1 && st !== 2) {
-            setReady(true);
-            setHasFirstFrame(true);
-            setBuffering(false);
-            try {
-              p?.playVideo?.();
-            } catch {}
+        const bootTimeout = setTimeout(() => {
+          if (isSessionActive(session) && !ytPlayerRef.current) {
+            if (triggerServerFallback) triggerServerFallback(youtubeId);
+            else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
           }
-        }, 3500);
+        }, 7500);
+        registerSessionTimer(session, bootTimeout, "timeout");
 
-        ytPlayerRef.current = new YT.Player(hostDiv, {
-          videoId,
+        new YT.Player(mountDiv, {
+          host: "https://www.youtube-nocookie.com",
+          videoId: youtubeId,
           width: "100%",
           height: "100%",
-          host: "https://www.youtube.com",
           playerVars: {
             autoplay: 1,
             controls: 0,
-            modestbranding: 1,
-            rel: 0,
-            showinfo: 0,
-            iv_load_policy: 3,
-            playsinline: 1,
             disablekb: 1,
             fs: 0,
-            hl: "ar",
-            enablejsapi: 1,
+            rel: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            iv_load_policy: 3,
+            cc_load_policy: 0,
+            origin: window.location.origin,
+            widget_referrer: window.location.origin,
           },
           events: {
-            onReady: async (e) => {
-              if (cancelled || gen !== loadGenRef.current) return;
-              setReady(true);
-              setHasFirstFrame(true);
-              setBuffering(false);
-              const d = e.target.getDuration?.() || 0;
-              if (d > 0) setDuration(d);
+            onReady: (e) => {
+              if (!isSessionActive(session)) {
+                try {
+                  e.target.destroy();
+                } catch {}
+                return;
+              }
+              clearTimeout(bootTimeout);
+              ytPlayerRef.current = e.target;
+
               try {
-                if (muted) {
-                  e.target.mute?.();
-                } else {
-                  e.target.unMute?.();
-                  e.target.setVolume?.(volume);
+                const iframe = e.target.getIframe?.();
+                if (iframe) {
+                  iframe.style.width = "100%";
+                  iframe.style.height = "100%";
+                  iframe.style.border = "0";
+                  iframe.style.pointerEvents = "none";
+                  iframe.setAttribute("tabindex", "-1");
+                  iframe.setAttribute(
+                    "allow",
+                    "autoplay; encrypted-media; picture-in-picture"
+                  );
                 }
               } catch {}
 
-              // Restore watch history position if not completed
-              if (user && currentVideo?.id) {
+              const d = e.target.getDuration() || 0;
+              if (d > 0) setDuration(d);
+
+              try {
+                if (muted) e.target.mute();
+                else {
+                  e.target.unMute();
+                  e.target.setVolume(volume);
+                }
+                if (playbackSpeed !== 1 && e.target.setPlaybackRate) {
+                  e.target.setPlaybackRate(playbackSpeed);
+                }
+              } catch {}
+
+              if (
+                resumeTargetRef.current > 5 &&
+                d > 0 &&
+                resumeTargetRef.current < d - 10
+              ) {
                 try {
-                  const h = await base44.entities.WatchHistory.filter({
-                    video_id: currentVideo.id,
-                    user_email: user.email,
-                  });
-                  if (cancelled || gen !== loadGenRef.current) return;
-                  if (h.length > 0 && h[0].last_position > 5 && !h[0].completed) {
-                    e.target.seekTo(h[0].last_position, true);
-                  }
+                  e.target.seekTo(resumeTargetRef.current, true);
+                  setCurrentTime(resumeTargetRef.current);
                 } catch {}
               }
 
+              setPlaybackState(PLAYBACK_STATES.READY);
               try {
                 e.target.playVideo();
               } catch {}
-              startPoll(gen);
+              startYouTubePolling(session);
             },
             onStateChange: (e) => {
-              if (cancelled || gen !== loadGenRef.current) return;
-              const S = window.YT?.PlayerState;
-              if (!S) return;
+              if (!isSessionActive(session)) return;
+              const YTState = window.YT?.PlayerState;
+              if (!YTState) return;
 
-              if (e.data === S.PLAYING) {
-                clearTimeout(startupWatchdog);
-                setReady(true);
-                setHasFirstFrame(true);
-                setPlaying(true);
-                setBuffering(false);
-                setPlaybackError(false);
-                const d = e.target.getDuration();
+              if (e.data === YTState.PLAYING) {
+                setPlaybackState(PLAYBACK_STATES.PLAYING);
+                const d = e.target.getDuration() || 0;
                 if (d > 0) setDuration(d);
-                startPoll(gen);
-              } else if (e.data === S.PAUSED) {
-                setHasFirstFrame(true);
-                setPlaying(false);
-                setBuffering(false);
-                clearInterval(pollRef.current);
-                saveProgress(e.target.getCurrentTime(), e.target.getDuration());
-              } else if (e.data === S.BUFFERING) {
-                setBuffering(true);
-              } else if (e.data === S.CUED || e.data === -1) {
-                clearTimeout(startupWatchdog);
-                setReady(true);
-                setHasFirstFrame(true);
-                setBuffering(false);
+
                 try {
-                  e.target.playVideo?.();
+                  const levels =
+                    typeof e.target.getAvailableQualityLevels === "function"
+                      ? e.target.getAvailableQualityLevels() || []
+                      : [];
+                  if (Array.isArray(levels) && levels.length > 0) {
+                    setAvailableQualities(
+                      levels.includes("auto") ? levels : ["auto", ...levels]
+                    );
+                  }
                 } catch {}
-              } else if (e.data === S.ENDED) {
-                setPlaying(false);
-                setBuffering(false);
-                clearInterval(pollRef.current);
-                saveProgress(e.target.getDuration(), e.target.getDuration());
-                if (loopRef.current) {
-                  e.target.seekTo(0, true);
-                  e.target.playVideo();
-                }
+
+                startYouTubePolling(session);
+              } else if (e.data === YTState.PAUSED) {
+                setPlaybackState(PLAYBACK_STATES.PAUSED);
+                stopPolling();
+              } else if (e.data === YTState.BUFFERING) {
+                setPlaybackState(PLAYBACK_STATES.BUFFERING);
+              } else if (e.data === YTState.ENDED) {
+                setPlaybackState(PLAYBACK_STATES.ENDED);
+                stopPolling();
+                const d = e.target.getDuration() || duration;
+                setCurrentTime(d);
+                saveWatchProgress(d, d, true);
               }
             },
             onError: () => {
-              if (cancelled || gen !== loadGenRef.current) return;
-              clearTimeout(startupWatchdog);
-              activateServerStreamFallback(gen, videoId);
+              if (!isSessionActive(session)) return;
+              clearTimeout(bootTimeout);
+              if (triggerServerFallback) {
+                triggerServerFallback(youtubeId);
+              } else {
+                setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
+              }
             },
           },
         });
       } catch {
-        if (!cancelled && gen === loadGenRef.current) {
-          activateServerStreamFallback(gen, videoId);
+        if (isSessionActive(session)) {
+          if (triggerServerFallback) await triggerServerFallback(youtubeId);
+          else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
         }
       }
-    };
+    },
+    [muted, volume, playbackSpeed, duration, startYouTubePolling, stopPolling, saveWatchProgress]
+  );
 
-    mountYouTubeEngine();
+  // ─── Exclusive Playback Session Lifecycle ────────────────────────────────────
+  useEffect(() => {
+    const session = beginExclusivePlaybackSession({
+      playerType: "normal",
+      videoId: currentVideo?.id || "",
+      onTerminate: () => {
+        stopPolling();
+        destroyYouTubePlayerInstance(ytPlayerRef, ytMountWrapperRef.current);
+        releaseNativeVideoElement(nativeVideoRef.current);
+      },
+    });
+    sessionRef.current = session;
 
-    return () => {
-      cancelled = true;
-      clearTimeout(startupWatchdog);
-      clearInterval(pollRef.current);
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {}
-        ytPlayerRef.current = null;
+    // Reset state atomically for new video session
+    setPlaybackState(PLAYBACK_STATES.LOADING);
+    setHasFirstFrame(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedPct(0);
+    setAvailableQualities(["auto"]);
+    setSelectedQuality("auto");
+    setShowSettingsMenu(false);
+    setCanFallbackToYoutube(false);
+
+    let fallbackTriggered = false;
+
+    const triggerServerStreamFallback = async (ytId) => {
+      if (fallbackTriggered || !isSessionActive(session)) return;
+      fallbackTriggered = true;
+      stopPolling();
+      destroyYouTubePlayerInstance(ytPlayerRef, ytMountWrapperRef.current);
+
+      setPlaybackState(PLAYBACK_STATES.LOADING);
+      const streamUrl = await resolveServerStreamFallback(ytId, session);
+      if (!isSessionActive(session)) return;
+
+      if (streamUrl) {
+        setNativeSrc(streamUrl);
+        setPlayerMode("native");
+      } else {
+        const offlineNow =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        setPlaybackState(
+          offlineNow
+            ? PLAYBACK_STATES.ERROR_NETWORK
+            : PLAYBACK_STATES.ERROR_SERVER
+        );
       }
     };
-  }, [
-    videoId,
-    isOnline,
-    isDirectFile,
-    checkingOffline,
-    isOfflineSaved,
-    currentVideo?.id,
-    activateServerStreamFallback,
-    startPoll,
-    saveProgress,
-  ]);
 
-  // Auto-hide controls after 3.5s while playing
-  const bumpControls = useCallback(() => {
-    setShowCtrl(true);
-    clearTimeout(hideTimer.current);
-    if (playing && !activeTab) {
-      hideTimer.current = setTimeout(() => {
-        setShowCtrl(false);
-        setShowSpeed(false);
-        setShowVol(false);
-      }, 3500);
-    }
-  }, [playing, activeTab]);
+    const bootPlaybackSession = async () => {
+      const resolved = await resolveInitialVideoSource(currentVideo, session);
+      if (!isSessionActive(session) || resolved.aborted) return;
 
-  useEffect(() => {
-    bumpControls();
-    return () => clearTimeout(hideTimer.current);
-  }, [playing, bumpControls]);
+      if (!resolved.ok) {
+        setPlaybackState(resolved.errorState || PLAYBACK_STATES.ERROR_INVALID_URL);
+        return;
+      }
 
-  // Fullscreen sync
-  useEffect(() => {
-    const fn = () => {
-      const isFs = !!(
-        document.fullscreenElement ||
-        document.webkitFullscreenElement ||
-        document.msFullscreenElement
-      );
-      setFullscreen(isFs);
+      if (resolved.mode === "native") {
+        setCanFallbackToYoutube(Boolean(resolved.canFallbackToYoutube && resolved.youtubeId));
+        setNativeSrc(resolved.src);
+        setPlayerMode("native");
+        return;
+      }
+
+      await mountYouTubeEngine(resolved.youtubeId, session, triggerServerStreamFallback);
     };
-    document.addEventListener("fullscreenchange", fn);
-    document.addEventListener("webkitfullscreenchange", fn);
+
+    bootPlaybackSession();
+
+    const handleOffline = () => {
+      if (!isSessionActive(session)) return;
+      if (
+        playbackState === PLAYBACK_STATES.LOADING ||
+        playbackState === PLAYBACK_STATES.BUFFERING
+      ) {
+        setPlaybackState(PLAYBACK_STATES.ERROR_NETWORK);
+      }
+    };
+    window.addEventListener("offline", handleOffline);
+
     return () => {
-      document.removeEventListener("fullscreenchange", fn);
-      document.removeEventListener("webkitfullscreenchange", fn);
+      window.removeEventListener("offline", handleOffline);
+      terminatePlaybackSession(session);
+    };
+  }, [currentVideo?.id, currentVideo?.youtube_url, reloadNonce]);
+
+  // ─── True Landscape Fullscreen Lifecycle (Enter / Exit / Restore) ────────────
+  const enterLandscapeFullscreen = useCallback(async () => {
+    // Capture current playback time so transition never loses position
+    if (playerMode === "youtube" && ytPlayerRef.current?.getCurrentTime) {
+      try {
+        const tNow = ytPlayerRef.current.getCurrentTime();
+        if (tNow > 0) resumeTargetRef.current = tNow;
+      } catch {}
+    } else if (playerMode === "native" && nativeVideoRef.current) {
+      if (nativeVideoRef.current.currentTime > 0) {
+        resumeTargetRef.current = nativeVideoRef.current.currentTime;
+      }
+    }
+
+    setIsFullscreen(true);
+    const stageEl = fullscreenStageRef.current;
+
+    // 1. Invoke Fullscreen API on the player stage element
+    if (stageEl) {
+      try {
+        if (typeof stageEl.requestFullscreen === "function") {
+          await stageEl.requestFullscreen({ navigationUI: "hide" });
+        } else if (typeof stageEl.webkitRequestFullscreen === "function") {
+          stageEl.webkitRequestFullscreen();
+        } else if (typeof stageEl.msRequestFullscreen === "function") {
+          stageEl.msRequestFullscreen();
+        } else if (
+          playerMode === "native" &&
+          nativeVideoRef.current &&
+          typeof nativeVideoRef.current.webkitEnterFullscreen === "function"
+        ) {
+          nativeVideoRef.current.webkitEnterFullscreen();
+        }
+      } catch {}
+    }
+
+    // 2. Request Landscape orientation via Screen Orientation API / Native Bridge
+    await requestSystemLandscapeOrientation();
+
+    // 3. Recalculate container and control bar dimensions
+    setTimeout(() => {
+      recalculatePlayerLayout();
+    }, 60);
+  }, [playerMode, recalculatePlayerLayout]);
+
+  const exitLandscapeFullscreen = useCallback(async () => {
+    // Capture current playback position before exiting fullscreen
+    if (playerMode === "youtube" && ytPlayerRef.current?.getCurrentTime) {
+      try {
+        const tNow = ytPlayerRef.current.getCurrentTime();
+        if (tNow > 0) resumeTargetRef.current = tNow;
+      } catch {}
+    } else if (playerMode === "native" && nativeVideoRef.current) {
+      if (nativeVideoRef.current.currentTime > 0) {
+        resumeTargetRef.current = nativeVideoRef.current.currentTime;
+      }
+    }
+
+    setIsFullscreen(false);
+
+    // 1. Exit browser Fullscreen API if active
+    try {
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        if (typeof document.exitFullscreen === "function") {
+          await document.exitFullscreen();
+        } else if (typeof document.webkitExitFullscreen === "function") {
+          document.webkitExitFullscreen();
+        }
+      }
+    } catch {}
+
+    // 2. Release Landscape orientation lock back to Portrait/default
+    await releaseSystemLandscapeOrientation();
+
+    // 3. Recalculate container and control bar dimensions
+    setTimeout(() => {
+      recalculatePlayerLayout();
+    }, 60);
+  }, [playerMode, recalculatePlayerLayout]);
+
+  const toggleFullscreen = useCallback(async () => {
+    scheduleControlsHide();
+    setShowSettingsMenu(false);
+    if (isFullscreen || document.fullscreenElement || document.webkitFullscreenElement) {
+      await exitLandscapeFullscreen();
+    } else {
+      await enterLandscapeFullscreen();
+    }
+  }, [isFullscreen, enterLandscapeFullscreen, exitLandscapeFullscreen, scheduleControlsHide]);
+
+  // Listen to browser fullscreenchange (e.g., user presses Esc or hardware back)
+  useEffect(() => {
+    const onFsChange = () => {
+      const fsActive = Boolean(
+        document.fullscreenElement || document.webkitFullscreenElement
+      );
+      if (!fsActive && isFullscreen) {
+        setIsFullscreen(false);
+        releaseSystemLandscapeOrientation();
+      } else if (fsActive && !isFullscreen) {
+        setIsFullscreen(true);
+      }
+      recalculatePlayerLayout();
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+    };
+  }, [isFullscreen, recalculatePlayerLayout]);
+
+  // Ensure fullscreen & landscape orientation are cleaned up if component unmounts
+  useEffect(() => {
+    return () => {
+      releaseSystemLandscapeOrientation();
+      try {
+        if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch {}
     };
   }, []);
 
-  // Player controls
+  // ─── Synchronized Player Commands ────────────────────────────────────────────
+  const handleClosePlayer = useCallback(async () => {
+    if (isFullscreen || document.fullscreenElement || document.webkitFullscreenElement) {
+      await exitLandscapeFullscreen();
+    }
+    if (sessionRef.current) {
+      terminatePlaybackSession(sessionRef.current);
+    }
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  }, [isFullscreen, exitLandscapeFullscreen, onClose]);
+
   const togglePlay = useCallback(() => {
-    if (isDirectFile) {
-      const v = nativeVideoRef.current;
-      if (!v) return;
-      if (v.paused) {
-        v.play().catch(() => {});
-      } else {
-        v.pause();
-      }
-      bumpControls();
+    if (!commandLockRef.current()) return;
+    scheduleControlsHide();
+
+    if (isErrorState(playbackState)) {
+      setReloadNonce((n) => n + 1);
       return;
     }
 
-    const p = ytPlayerRef.current;
-    if (!p) return;
-    try {
-      const state = typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
-      if (state === 1) {
-        p.pauseVideo();
-      } else {
-        p.playVideo();
-      }
-    } catch {}
-    bumpControls();
-  }, [isDirectFile, bumpControls]);
-
-  const seek = useCallback(
-    (s) => {
-      const t = Math.max(0, Math.min(s, duration || 0));
-      if (isDirectFile) {
-        if (nativeVideoRef.current) {
-          nativeVideoRef.current.currentTime = t;
-          setCurrent(t);
-        }
-        bumpControls();
-        return;
-      }
-      if (!ytPlayerRef.current || typeof ytPlayerRef.current.seekTo !== "function") return;
+    if (playerMode === "youtube") {
+      const p = ytPlayerRef.current;
+      if (!p) return;
       try {
-        ytPlayerRef.current.seekTo(t, true);
-        setCurrent(t);
-      } catch {}
-      bumpControls();
-    },
-    [duration, isDirectFile, bumpControls]
-  );
-
-  const skip = useCallback(
-    (d) => {
-      if (isDirectFile) {
-        if (nativeVideoRef.current) {
-          seek((nativeVideoRef.current.currentTime || 0) + d);
-        }
-        return;
-      }
-      const cur = ytPlayerRef.current?.getCurrentTime?.() ?? currentTime;
-      seek(cur + d);
-    },
-    [isDirectFile, currentTime, seek]
-  );
-
-  const changeVol = useCallback(
-    (val) => {
-      const v = Math.max(0, Math.min(100, Number(val)));
-      setVolume(v);
-      if (isDirectFile) {
-        if (nativeVideoRef.current) {
-          nativeVideoRef.current.volume = v / 100;
-          if (v === 0) {
-            nativeVideoRef.current.muted = true;
-            setMuted(true);
-          } else if (muted) {
-            nativeVideoRef.current.muted = false;
-            setMuted(false);
+        if (playbackState === PLAYBACK_STATES.PLAYING) {
+          p.pauseVideo();
+          setPlaybackState(PLAYBACK_STATES.PAUSED);
+        } else {
+          if (
+            playbackState === PLAYBACK_STATES.ENDED ||
+            (duration > 0 && currentTime >= duration - 0.6)
+          ) {
+            p.seekTo(0, true);
+            setCurrentTime(0);
           }
-        }
-        return;
-      }
-      try {
-        ytPlayerRef.current?.setVolume?.(v);
-        if (v === 0) {
-          ytPlayerRef.current?.mute?.();
-          setMuted(true);
-        } else if (muted) {
-          ytPlayerRef.current?.unMute?.();
-          setMuted(false);
+          p.playVideo();
+          setPlaybackState(PLAYBACK_STATES.PLAYING);
         }
       } catch {}
+    } else if (nativeVideoRef.current) {
+      const v = nativeVideoRef.current;
+      if (!v.paused && !v.ended) {
+        v.pause();
+        setPlaybackState(PLAYBACK_STATES.PAUSED);
+      } else {
+        if (v.ended) v.currentTime = 0;
+        v.play()
+          .then(() => setPlaybackState(PLAYBACK_STATES.PLAYING))
+          .catch(() => {});
+      }
+    }
+  }, [playerMode, playbackState, duration, currentTime, scheduleControlsHide]);
+
+  const seekToSeconds = useCallback(
+    (targetSec) => {
+      const maxDur = duration > 0 ? duration : 0;
+      const clamped = Math.max(0, maxDur > 0 ? Math.min(maxDur, targetSec) : targetSec);
+      setCurrentTime(clamped);
+      resumeTargetRef.current = clamped;
+
+      if (playerMode === "youtube" && ytPlayerRef.current?.seekTo) {
+        try {
+          ytPlayerRef.current.seekTo(clamped, true);
+          if (playbackState === PLAYBACK_STATES.ENDED) {
+            ytPlayerRef.current.playVideo();
+            setPlaybackState(PLAYBACK_STATES.PLAYING);
+          }
+        } catch {}
+      } else if (playerMode === "native" && nativeVideoRef.current) {
+        try {
+          nativeVideoRef.current.currentTime = clamped;
+        } catch {}
+      }
     },
-    [isDirectFile, muted]
+    [duration, playerMode, playbackState]
+  );
+
+  const skipSeconds = useCallback(
+    (deltaSec) => {
+      if (!seekLockRef.current()) return;
+      scheduleControlsHide();
+
+      let baseTime = currentTime;
+      if (playerMode === "youtube" && ytPlayerRef.current?.getCurrentTime) {
+        try {
+          baseTime = ytPlayerRef.current.getCurrentTime() || currentTime;
+        } catch {}
+      } else if (playerMode === "native" && nativeVideoRef.current) {
+        baseTime = nativeVideoRef.current.currentTime || currentTime;
+      }
+
+      seekToSeconds(baseTime + deltaSec);
+      setSeekRipple(deltaSec > 0 ? "forward" : "backward");
+      setTimeout(() => setSeekRipple(null), 420);
+    },
+    [currentTime, playerMode, scheduleControlsHide, seekToSeconds]
   );
 
   const toggleMute = useCallback(() => {
-    if (isDirectFile) {
-      if (!nativeVideoRef.current) return;
-      const nextMuted = !muted;
-      nativeVideoRef.current.muted = nextMuted;
-      setMuted(nextMuted);
-      if (!nextMuted && volume === 0) {
-        setVolume(70);
-        nativeVideoRef.current.volume = 0.7;
-      }
-      return;
-    }
-    if (!ytPlayerRef.current) return;
-    try {
-      if (muted) {
-        ytPlayerRef.current.unMute();
-        setMuted(false);
-        if (volume === 0) {
-          setVolume(70);
-          ytPlayerRef.current.setVolume(70);
-        }
-      } else {
-        ytPlayerRef.current.mute();
-        setMuted(true);
-      }
-    } catch {}
-  }, [isDirectFile, muted, volume]);
+    scheduleControlsHide();
+    const nextMuted = !muted;
+    setMuted(nextMuted);
 
-  const changeSpeed = useCallback(
-    (r) => {
-      setSpeed(r);
-      setShowSpeed(false);
-      if (isDirectFile) {
-        if (nativeVideoRef.current) {
-          nativeVideoRef.current.playbackRate = r;
-        }
-        return;
-      }
+    if (playerMode === "youtube" && ytPlayerRef.current) {
       try {
-        ytPlayerRef.current?.setPlaybackRate?.(r);
+        if (nextMuted) ytPlayerRef.current.mute();
+        else {
+          ytPlayerRef.current.unMute();
+          ytPlayerRef.current.setVolume(volume || 100);
+        }
       } catch {}
-    },
-    [isDirectFile]
-  );
-
-  const toggleFs = useCallback(async () => {
-    const el = wrapRef.current;
-    const vidEl = nativeVideoRef.current;
-    const isFs = !!(
-      document.fullscreenElement ||
-      document.webkitFullscreenElement ||
-      document.msFullscreenElement
-    );
-
-    try {
-      if (!isFs) {
-        if (el?.requestFullscreen) {
-          await el.requestFullscreen();
-        } else if (el?.webkitRequestFullscreen) {
-          el.webkitRequestFullscreen();
-        } else if (vidEl?.webkitEnterFullscreen) {
-          vidEl.webkitEnterFullscreen();
-        } else {
-          setFullscreen((prev) => !prev);
-        }
-      } else {
-        if (document.exitFullscreen) {
-          await document.exitFullscreen();
-        } else if (document.webkitExitFullscreen) {
-          document.webkitExitFullscreen();
-        } else {
-          setFullscreen(false);
-        }
-      }
-    } catch {
-      setFullscreen((prev) => !prev);
+    } else if (playerMode === "native" && nativeVideoRef.current) {
+      nativeVideoRef.current.muted = nextMuted;
     }
-  }, []);
+  }, [muted, volume, playerMode, scheduleControlsHide]);
 
-  const switchToVideo = useCallback(
-    (targetVid) => {
-      if (!targetVid || targetVid.id === currentVideo?.id) return;
-      saveProgress(currentTime, duration);
-      setCurrentVideo(targetVid);
+  const handleSpeedSelect = useCallback(
+    (spd) => {
+      scheduleControlsHide();
+      setPlaybackSpeed(spd);
+
+      if (playerMode === "youtube" && ytPlayerRef.current?.setPlaybackRate) {
+        try {
+          ytPlayerRef.current.setPlaybackRate(spd);
+        } catch {}
+      } else if (playerMode === "native" && nativeVideoRef.current) {
+        nativeVideoRef.current.playbackRate = spd;
+      }
     },
-    [currentVideo?.id, currentTime, duration, saveProgress]
+    [playerMode, scheduleControlsHide]
   );
 
-  const handleClosePlayer = useCallback(() => {
-    saveProgress(currentTime, duration);
-    loadGenRef.current += 1;
-    teardownActiveEngines();
-    onClose?.();
-  }, [currentTime, duration, saveProgress, teardownActiveEngines, onClose]);
+  const handleQualitySelect = useCallback(
+    (qLevel) => {
+      scheduleControlsHide();
+      setSelectedQuality(qLevel);
 
-  const handleRetryPlayback = useCallback(() => {
-    setPlaybackError(false);
-    setFallbackStreamUrl(null);
-    setHasFirstFrame(false);
-    setBuffering(true);
-    // Re-trigger engine mount by bumping offline check
-    setCheckingOffline(true);
-    setTimeout(() => setCheckingOffline(false), 30);
-  }, []);
-
-  // Touch gestures (double tap skip, swipe up for fullscreen)
-  const { gestureFeedback, touchHandlers } = usePlayerGestures({
-    onSkipForward: () => skip(10),
-    onSkipBackward: () => skip(-10),
-    onTogglePlay: togglePlay,
-    onEnterFullscreen: () => {
-      if (!fullscreen) toggleFs();
+      if (playerMode === "youtube" && ytPlayerRef.current?.setPlaybackQuality) {
+        try {
+          ytPlayerRef.current.setPlaybackQuality(qLevel);
+        } catch {}
+      }
     },
-    onExitFullscreen: () => {
-      if (fullscreen) toggleFs();
-    },
-    isFullscreen: fullscreen,
-  });
+    [playerMode, scheduleControlsHide]
+  );
 
   // Keyboard shortcuts
   useEffect(() => {
-    const fn = (e) => {
-      if (["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
-      if (e.code === "Space" || e.code === "KeyK") {
+    const onKeyDown = (e) => {
+      if (["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
+      if (e.key === " " || e.key === "k") {
         e.preventDefault();
         togglePlay();
-      } else if (e.code === "ArrowRight") {
+      } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        skip(10);
-      } else if (e.code === "ArrowLeft") {
+        skipSeconds(isRtl ? -10 : 10);
+      } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        skip(-10);
-      } else if (e.code === "ArrowUp") {
+        skipSeconds(isRtl ? 10 : -10);
+      } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
-        changeVol(volume + 10);
-      } else if (e.code === "ArrowDown") {
-        e.preventDefault();
-        changeVol(volume - 10);
-      } else if (e.code === "KeyM") {
         toggleMute();
-      } else if (e.code === "KeyF") {
-        toggleFs();
-      } else if (e.code === "Escape" && !fullscreen) {
-        handleClosePlayer();
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key === "Escape") {
+        if (isFullscreen) {
+          exitLandscapeFullscreen();
+        } else {
+          handleClosePlayer();
+        }
       }
     };
-    window.addEventListener("keydown", fn);
-    return () => window.removeEventListener("keydown", fn);
-  }, [togglePlay, skip, changeVol, volume, toggleMute, toggleFs, fullscreen, handleClosePlayer]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    togglePlay,
+    skipSeconds,
+    toggleMute,
+    toggleFullscreen,
+    isFullscreen,
+    exitLandscapeFullscreen,
+    handleClosePlayer,
+    isRtl,
+  ]);
 
-  // Seek bar pointer capture
-  const computePctFromClientX = (clientX) => {
-    if (!seekBarRef.current) return 0;
-    const r = seekBarRef.current.getBoundingClientRect();
-    if (!r.width) return 0;
-    return Math.max(0, Math.min(1, (clientX - r.left) / r.width));
-  };
+  // ─── Interactive Progress Bar Pointer Handlers (Supports Both Normal & Rotated Landscape) ─
+  const computeTimeFromPointer = useCallback(
+    (clientX, clientY) => {
+      if (!seekBarRef.current || !duration) return { pct: 0, time: 0 };
+      const rect = seekBarRef.current.getBoundingClientRect();
+      let rawRatio = 0;
+
+      if (isLandscapeFallbackRotated) {
+        // When rotated +90deg clockwise, the horizontal axis of the bar maps along screen Y
+        const heightSpan = Math.max(1, rect.height);
+        rawRatio = isRtl
+          ? (rect.bottom - clientY) / heightSpan
+          : (clientY - rect.top) / heightSpan;
+      } else {
+        const widthSpan = Math.max(1, rect.width);
+        rawRatio = isRtl
+          ? (rect.right - clientX) / widthSpan
+          : (clientX - rect.left) / widthSpan;
+      }
+
+      const clamped = Math.max(0, Math.min(1, rawRatio));
+      return { pct: clamped * 100, time: clamped * duration };
+    },
+    [duration, isRtl, isLandscapeFallbackRotated]
+  );
 
   const handleSeekPointerDown = (e) => {
-    if (!duration) return;
     e.stopPropagation();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
-    const p = computePctFromClientX(e.clientX);
+    if (!duration) return;
+    if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+    setShowControls(true);
     setIsDraggingSeek(true);
-    setDragSeekPct(p * 100);
-    setHoverPct(p * 100);
-    setHoverTime(p * duration);
+    isDraggingSeekRef.current = true;
+    const { time } = computeTimeFromPointer(e.clientX, e.clientY);
+    setDragTime(time);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   };
 
   const handleSeekPointerMove = (e) => {
     if (!duration) return;
-    const p = computePctFromClientX(e.clientX);
-    setHoverPct(p * 100);
-    setHoverTime(p * duration);
-    if (isDraggingSeek) {
-      setDragSeekPct(p * 100);
+    const { pct, time } = computeTimeFromPointer(e.clientX, e.clientY);
+    setHoverPercent(pct);
+    setHoverTime(time);
+    if (isDraggingSeekRef.current) {
+      setDragTime(time);
     }
   };
 
   const handleSeekPointerUp = (e) => {
-    if (!duration) return;
     e.stopPropagation();
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {}
-    const p = computePctFromClientX(e.clientX);
+    if (!isDraggingSeekRef.current) return;
+    const { time } = computeTimeFromPointer(e.clientX, e.clientY);
     setIsDraggingSeek(false);
-    setDragSeekPct(null);
-    seek(p * duration);
+    isDraggingSeekRef.current = false;
+    seekToSeconds(time);
+    scheduleControlsHide();
   };
 
-  const quickBookmark = () => {
-    if (!user || !currentVideo?.id) return;
-    addBm.mutate({
-      video_id: currentVideo.id,
-      user_email: user.email,
-      timestamp: Math.floor(currentTime),
-      label: `علامة عند ${fmt(currentTime)}`,
-    });
-    setJustAddedBm(true);
-    setTimeout(() => setJustAddedBm(false), 1500);
+  const handleRetryPlayback = (e) => {
+    e?.stopPropagation();
+    setPlaybackState(PLAYBACK_STATES.LOADING);
+    setReloadNonce((n) => n + 1);
   };
 
-  const handleToggleFavClick = () => {
-    setLocalFav((prev) => !prev);
-    if (onToggleFav) onToggleFav(currentVideo);
+  // Touching/clicking the video canvas toggles control bar visibility cleanly
+  const handleCanvasTap = () => {
+    if (showSettingsMenu) {
+      setShowSettingsMenu(false);
+      scheduleControlsHide();
+      return;
+    }
+    if (!showControls) {
+      scheduleControlsHide();
+    } else if (isPlaying) {
+      if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+      setShowControls(false);
+    } else {
+      scheduleControlsHide();
+    }
   };
 
-  const handleShare = async () => {
-    const shareUrl = currentVideo?.youtube_url || window.location.href;
-    const shareData = {
-      title: currentVideo?.title || t.appName || "DAR AL TAWHID",
-      text: currentVideo?.title || "",
-      url: shareUrl,
-    };
-    try {
-      if (navigator.share) {
-        await navigator.share(shareData);
-      } else {
-        await navigator.clipboard.writeText(shareUrl);
-        toast.success(t.linkCopied || "تم نسخ رابط الفيديو");
-      }
-    } catch {}
-  };
+  const displayedTime = isDraggingSeek ? dragTime : currentTime;
+  const progressPct =
+    duration > 0 ? Math.min(100, Math.max(0, (displayedTime / duration) * 100)) : 0;
 
-  const pct =
-    isDraggingSeek && dragSeekPct !== null
-      ? dragSeekPct
-      : duration > 0
-      ? Math.min(100, (currentTime / duration) * 100)
-      : 0;
-
-  const isLive = currentVideo?.is_live || currentVideo?.video_type === "live";
-
-  // STRICT SINGLE-SPINNER INVARIANT:
-  // Show our unified loading circle ONLY while waiting for first frame (`!hasFirstFrame` or `checkingOffline`),
-  // OR when playing a direct file (`isDirectFile`) that enters buffering.
-  // When YouTube IFrame is visible (`!isDirectFile && hasFirstFrame`), YouTube renders its own native buffering spinner inside the iframe, so we NEVER stack a second React spinner over it.
-  const showSingleLoadingSpinner =
-    !playbackError &&
-    (checkingOffline || !hasFirstFrame || (isDirectFile && buffering));
-
-  const posterThumbnail =
+  const currentYtId = extractVideoId(currentVideo?.youtube_url);
+  const posterImage =
     currentVideo?.thumbnail ||
-    (videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : "");
+    (currentYtId ? `https://img.youtube.com/vi/${currentYtId}/hqdefault.jpg` : "");
 
-  return (
+  // Mask YouTube iframe during LOADING, initial startup (<0.3s), PAUSED, or ENDED
+  // so YouTube's internal pause suggestions ("More videos"), title banner, and endscreen wall are NEVER visible.
+  const shouldMaskYouTubeOverlay =
+    playerMode === "youtube" &&
+    (!hasFirstFrame ||
+      currentTime < 0.3 ||
+      playbackState === PLAYBACK_STATES.PAUSED ||
+      playbackState === PLAYBACK_STATES.ENDED ||
+      playbackState === PLAYBACK_STATES.LOADING);
+
+  // Strictly ONE loading indicator condition
+  const isSingleLoaderVisible =
+    (playbackState === PLAYBACK_STATES.LOADING ||
+      playbackState === PLAYBACK_STATES.BUFFERING) &&
+    !isErrorState(playbackState);
+
+  const errorDetails = isErrorState(playbackState)
+    ? getErrorDescription(playbackState, isRtl)
+    : null;
+
+  const formattedDate = currentVideo?.created_date
+    ? new Date(currentVideo.created_date).toLocaleDateString(
+        isRtl ? "ar-SA" : "en-US",
+        { year: "numeric", month: "short", day: "numeric" }
+      )
+    : null;
+
+  // Stage container inline style for Fullscreen & Safe Landscape Rotation Fallback
+  const fullscreenStageStyle = isFullscreen
+    ? isLandscapeFallbackRotated
+      ? {
+          position: "fixed",
+          top: "50%",
+          left: "50%",
+          width: `${viewportSize.height}px`,
+          height: `${viewportSize.width}px`,
+          transform: "translate(-50%, -50%) rotate(90deg)",
+          transformOrigin: "center center",
+          zIndex: 10000,
+          backgroundColor: "#080D11",
+        }
+      : {
+          position: "fixed",
+          inset: 0,
+          width: "100vw",
+          height: "100dvh",
+          zIndex: 10000,
+          backgroundColor: "#080D11",
+        }
+    : undefined;
+
+  const playerOverlay = (
     <div
-      className="fixed inset-0 z-50 bg-black/95 backdrop-blur-2xl flex flex-col items-center justify-start md:justify-center overflow-y-auto"
-      dir="rtl"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClosePlayer();
+      data-testid="normal-video-player-root"
+      data-fullscreen={isFullscreen ? "true" : "false"}
+      data-landscape-mode={
+        isFullscreen
+          ? isLandscapeFallbackRotated
+            ? "rotated-landscape"
+            : "native-landscape"
+          : "inline"
+      }
+      data-layout-tick={stageLayoutTick}
+      className="fixed inset-0 z-[9999] bg-[#080D11]/98 backdrop-blur-md flex flex-col overflow-y-auto"
+      dir={isRtl ? "rtl" : "ltr"}
+      style={{
+        paddingTop: isFullscreen ? "0px" : "env(safe-area-inset-top, 0px)",
+        paddingBottom: isFullscreen ? "0px" : "env(safe-area-inset-bottom, 0px)",
       }}
     >
       <div
-        className={`w-full transition-all duration-300 ${
-          fullscreen
-            ? "max-w-none h-screen flex flex-col justify-center"
-            : "max-w-5xl my-auto px-0 sm:px-4 py-0 sm:py-4"
+        className={`w-full mx-auto flex-1 flex flex-col ${
+          isFullscreen ? "max-w-none p-0 h-full justify-center" : "max-w-5xl px-0 sm:px-4 pt-3 pb-8"
         }`}
       >
-        {/* Top Modal Header (Outside fullscreen) */}
-        {!fullscreen && (
-          <div className="flex items-center justify-between px-4 py-3 sm:px-2 sm:py-2.5 bg-zinc-950/80 sm:bg-transparent border-b border-white/10 sm:border-none">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {isLive ? (
-                <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold animate-pulse shrink-0">
-                  <Radio className="w-3 h-3" />
-                  {t.liveBadge || "مباشر"}
-                </span>
-              ) : (
-                currentVideo?.category && (
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold shrink-0">
-                    {catLabel(currentVideo.category, t.langCode)}
-                  </span>
-                )
-              )}
-              <h2 className="text-white font-bold text-sm sm:text-base truncate font-arabic-heading">
-                {currentVideo?.title}
-              </h2>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {prevVideo && (
-                <button
-                  onClick={() => switchToVideo(prevVideo)}
-                  className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/80 hover:text-white text-xs font-bold transition-all"
-                  title={`${t.prevVideo || "السابق"}: ${prevVideo.title}`}
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                  <span>{t.prevVideo || "السابق"}</span>
-                </button>
-              )}
-              {nextVideo && (
-                <button
-                  onClick={() => switchToVideo(nextVideo)}
-                  className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/80 hover:text-white text-xs font-bold transition-all"
-                  title={`${t.nextVideo || "التالي"}: ${nextVideo.title}`}
-                >
-                  <span>{t.nextVideo || "التالي"}</span>
-                  <SkipBack className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                onClick={handleClosePlayer}
-                aria-label={t.closePlayer || "إغلاق المشغل"}
-                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-red-500/20 hover:text-red-400 border border-white/10 flex items-center justify-center text-white/80 transition-all"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Main Video Surface Wrapper */}
+        {/* Video Viewport Stage Container — Enters Real Fullscreen & True Horizontal Landscape */}
         <div
-          ref={wrapRef}
-          className={`relative bg-black overflow-hidden select-none group shadow-[0_25px_70px_rgba(0,0,0,0.85)] ${
-            fullscreen
-              ? "w-full h-screen rounded-none"
-              : "w-full aspect-video sm:rounded-2xl sm:border sm:border-white/15"
-          }`}
-          onMouseMove={bumpControls}
-          onTouchStart={(e) => {
-            bumpControls();
-            touchHandlers?.onTouchStart?.(e);
+          ref={fullscreenStageRef}
+          style={fullscreenStageStyle}
+          onMouseMove={() => {
+            if (!isLandscapeFallbackRotated) scheduleControlsHide();
           }}
-          onTouchMove={touchHandlers?.onTouchMove}
-          onTouchEnd={touchHandlers?.onTouchEnd}
+          className={`relative bg-[#080D11] overflow-hidden select-none flex items-center justify-center ${
+            isFullscreen
+              ? "w-full h-full rounded-none border-0"
+              : "w-full aspect-video sm:rounded-2xl border-y sm:border border-[#26343B] shadow-2xl"
+          }`}
         >
-          {/* Offline Notice when not connected and not downloaded */}
-          {!isOnline && !isOfflineSaved ? (
-            <OfflineVideoNotice
-              title={currentVideo?.title}
-              onRetry={() => window.location.reload()}
+          {/* Inner Video Canvas — Preserves Original Aspect Ratio without Stretching or Cropping */}
+          <div
+            ref={videoCanvasRef}
+            className="relative w-full h-full flex items-center justify-center bg-[#080D11] overflow-hidden"
+          >
+            {/* YouTube IFrame Engine Mount (Fallback when direct MP4 stream is restricted) */}
+            <div
+              ref={ytMountWrapperRef}
+              className={`w-full h-full flex items-center justify-center pointer-events-none ${
+                playerMode === "youtube" ? "block" : "hidden"
+              }`}
             />
-          ) : (
-            <>
-              {/* Active Engine Surface: Strictly ONE of Native <video> OR YouTube Container */}
-              {isDirectFile ? (
-                <video
-                  key={activeDirectSrc}
-                  ref={nativeVideoRef}
-                  src={activeDirectSrc}
-                  poster={posterThumbnail}
-                  className="w-full h-full object-contain pointer-events-none"
-                  playsInline
-                  autoPlay
-                  loop={loop}
-                  onLoadedMetadata={(e) => {
-                    setReady(true);
-                    setDuration(e.currentTarget.duration || 0);
-                    e.currentTarget.volume = volume / 100;
-                    e.currentTarget.muted = muted;
-                  }}
-                  onLoadedData={() => {
-                    setReady(true);
-                    setHasFirstFrame(true);
-                    setBuffering(false);
-                  }}
-                  onPlay={() => {
-                    setPlaying(true);
-                    setHasFirstFrame(true);
-                    setBuffering(false);
-                    setPlaybackError(false);
-                  }}
-                  onPlaying={() => {
-                    setPlaying(true);
-                    setHasFirstFrame(true);
-                    setBuffering(false);
-                  }}
-                  onPause={() => {
-                    setPlaying(false);
-                    setBuffering(false);
-                    if (nativeVideoRef.current) {
-                      saveProgress(
-                        nativeVideoRef.current.currentTime,
-                        nativeVideoRef.current.duration
-                      );
-                    }
-                  }}
-                  onWaiting={() => setBuffering(true)}
-                  onTimeUpdate={(e) => {
-                    const t = e.currentTarget.currentTime || 0;
-                    setCurrent(t);
-                    if (t > 0.05 && !hasFirstFrame) {
-                      setHasFirstFrame(true);
-                    }
-                  }}
-                  onEnded={(e) => {
-                    setPlaying(false);
-                    saveProgress(
-                      e.currentTarget.duration,
-                      e.currentTarget.duration
-                    );
-                  }}
-                  onError={() => {
-                    setBuffering(false);
-                    setPlaybackError(true);
-                  }}
-                />
-              ) : (
-                <div
-                  ref={ytContainerRef}
-                  className="w-full h-full pointer-events-none"
-                />
-              )}
 
-              {/* Opaque Poster Cover while waiting for first frame so YouTube's internal spinner is NEVER visible beneath our spinner */}
-              {!hasFirstFrame && !playbackError && (
-                <div className="absolute inset-0 z-10 bg-zinc-950 flex items-center justify-center pointer-events-none">
-                  {posterThumbnail && (
-                    <img
-                      src={posterThumbnail}
-                      alt={currentVideo?.title || ""}
-                      className="w-full h-full object-cover opacity-55"
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/60" />
-                </div>
-              )}
-
-              {/* Click Shield over video surface */}
-              <div
-                className="absolute inset-0 z-[15] cursor-pointer"
-                onClick={() => {
-                  if (showSpeed || showVol) {
-                    setShowSpeed(false);
-                    setShowVol(false);
+            {/* Native HTML5 Video Engine (Zero YouTube elements, 100% custom control) */}
+            {playerMode === "native" && nativeSrc && (
+              <video
+                ref={nativeVideoRef}
+                src={nativeSrc}
+                className="w-full h-full object-contain bg-[#080D11]"
+                playsInline
+                autoPlay
+                muted={muted}
+                controls={false}
+                disablePictureInPicture
+                controlsList="nodownload nofullscreen noremoteplayback"
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  const d = v.duration || 0;
+                  if (d > 0) setDuration(d);
+                  v.playbackRate = playbackSpeed;
+                  if (
+                    resumeTargetRef.current > 5 &&
+                    d > 0 &&
+                    resumeTargetRef.current < d - 5
+                  ) {
+                    v.currentTime = resumeTargetRef.current;
+                    setCurrentTime(resumeTargetRef.current);
+                  }
+                  setPlaybackState(PLAYBACK_STATES.READY);
+                }}
+                onTimeUpdate={(e) => {
+                  const v = e.currentTarget;
+                  if (!isDraggingSeekRef.current) {
+                    setCurrentTime(v.currentTime || 0);
+                  }
+                  if (v.duration > 0) {
+                    setDuration(v.duration);
+                    if (v.buffered && v.buffered.length > 0) {
+                      const end = v.buffered.end(v.buffered.length - 1);
+                      setBufferedPct(Math.min(100, (end / v.duration) * 100));
+                    }
+                  }
+                  if (v.currentTime > 0.1) setHasFirstFrame(true);
+                  saveWatchProgress(v.currentTime || 0, v.duration || 0, false);
+                }}
+                onPlaying={() => {
+                  setPlaybackState(PLAYBACK_STATES.PLAYING);
+                  setHasFirstFrame(true);
+                }}
+                onPause={() => {
+                  if (nativeVideoRef.current && !nativeVideoRef.current.ended) {
+                    setPlaybackState(PLAYBACK_STATES.PAUSED);
+                  }
+                }}
+                onWaiting={() => setPlaybackState(PLAYBACK_STATES.BUFFERING)}
+                onEnded={(e) => {
+                  const d = e.currentTarget.duration || duration;
+                  setPlaybackState(PLAYBACK_STATES.ENDED);
+                  setCurrentTime(d);
+                  saveWatchProgress(d, d, true);
+                }}
+                onError={() => {
+                  if (canFallbackToYoutube && currentYtId && sessionRef.current) {
+                    setCanFallbackToYoutube(false);
+                    mountYouTubeEngine(currentYtId, sessionRef.current, null);
                     return;
                   }
-                  togglePlay();
+                  const offlineNow =
+                    typeof navigator !== "undefined" && navigator.onLine === false;
+                  setPlaybackState(
+                    offlineNow
+                      ? PLAYBACK_STATES.ERROR_NETWORK
+                      : PLAYBACK_STATES.ERROR_UNSUPPORTED
+                  );
                 }}
-                onDoubleClick={toggleFs}
               />
+            )}
 
-              {/* Gesture Visual Feedback (Double-tap ±10s) */}
-              {gestureFeedback && (
-                <div
-                  className={`absolute top-1/2 -translate-y-1/2 z-30 pointer-events-none flex flex-col items-center justify-center w-20 h-20 rounded-full bg-black/65 backdrop-blur-md border border-amber-400/40 text-amber-300 animate-ping-once ${
-                    gestureFeedback.side === "right" ? "right-10" : "left-10"
-                  }`}
-                >
-                  {gestureFeedback.type === "forward" ? (
-                    <FastForward className="w-7 h-7" />
-                  ) : (
-                    <Rewind className="w-7 h-7" />
-                  )}
-                  <span className="text-xs font-bold mt-1">
-                    {gestureFeedback.label}
-                  </span>
-                </div>
-              )}
-
-              {/* STRICT SINGLE LOADING INDICATOR */}
-              {showSingleLoadingSpinner && (
-                <div
-                  className="absolute inset-0 z-20 flex flex-col items-center justify-center pointer-events-none"
-                  data-testid="single-video-loading-indicator"
-                >
-                  <div className="w-13 h-13 p-3 rounded-full bg-black/60 backdrop-blur-md border border-amber-400/30 flex items-center justify-center shadow-xl">
-                    <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
-                  </div>
-                </div>
-              )}
-
-              {/* Error Recovery Overlay */}
-              {playbackError && (
-                <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
-                  <AlertCircle className="w-11 h-11 text-amber-400 mb-3" />
-                  <p className="text-white font-bold text-sm sm:text-base mb-1">
-                    {t.videoLoadError || "تعذر تحميل بث الفيديو في المشغل المدمج"}
-                  </p>
-                  <p className="text-white/60 text-xs mb-4 max-w-sm">
-                    {t.videoLoadErrorSub || "يمكنك إعادة المحاولة أو فتح الفيديو مباشرة."}
-                  </p>
-                  <div className="flex items-center gap-3">
-                    <button
-                      onClick={handleRetryPlayback}
-                      className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition-all"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                      <span>{t.retryBtn || "إعادة المحاولة"}</span>
-                    </button>
-                    {nextVideo && (
-                      <button
-                        onClick={() => switchToVideo(nextVideo)}
-                        className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition-all"
-                      >
-                        <span>{t.nextVideo || "الفيديو التالي"}</span>
-                        <SkipBack className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Center Play Button when Paused */}
-              {!playing && hasFirstFrame && !showSingleLoadingSpinner && !playbackError && (
-                <div
-                  className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
-                >
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      togglePlay();
-                    }}
-                    aria-label={t.playVideoLabel || "تشغيل الفيديو"}
-                    className="pointer-events-auto w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center transition-all duration-200 hover:scale-110 active:scale-95 shadow-[0_0_50px_rgba(212,175,55,0.45)] bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950"
-                  >
-                    <Play className="w-8 h-8 fill-zinc-950 ml-0.5" />
-                  </button>
-                </div>
-              )}
-
-              {/* Top Overlay Inside Fullscreen */}
-              {fullscreen && (
-                <div
-                  className={`absolute top-0 inset-x-0 z-30 flex items-center justify-between px-5 py-4 bg-gradient-to-b from-black/85 via-black/40 to-transparent transition-opacity duration-300 ${
-                    showCtrl || !playing ? "opacity-100" : "opacity-0 pointer-events-none"
-                  }`}
-                >
-                  <h3 className="text-white font-bold text-base truncate max-w-xl">
-                    {currentVideo?.title}
-                  </h3>
-                  <button
-                    onClick={toggleFs}
-                    className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
-                  >
-                    <Minimize className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              {/* Bottom Control Bar */}
+            {/* Clean DAR AL TAWHID Frame Shield — Covers YouTube pause/start/end overlays completely */}
+            {((!hasFirstFrame && !isErrorState(playbackState)) ||
+              shouldMaskYouTubeOverlay) && (
               <div
-                className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-10 pb-3 px-3 sm:px-5 ${
-                  showCtrl || !playing
-                    ? "opacity-100 translate-y-0"
-                    : "opacity-0 translate-y-2 pointer-events-none"
-                }`}
-                onClick={(e) => e.stopPropagation()}
+                data-testid="clean-cinema-frame-shield"
+                className="absolute inset-0 z-10 bg-[#080D11] flex items-center justify-center pointer-events-none"
               >
-                {/* Interactive Seek Bar */}
-                {!isLive && (
-                  <div
-                    ref={seekBarRef}
-                    dir="ltr"
-                    onPointerDown={handleSeekPointerDown}
-                    onPointerMove={handleSeekPointerMove}
-                    onPointerUp={handleSeekPointerUp}
-                    onPointerCancel={handleSeekPointerUp}
-                    onMouseLeave={() => {
-                      if (!isDraggingSeek) setHoverTime(null);
-                    }}
-                    className="relative h-6 flex items-center cursor-pointer group/seek mb-1.5 touch-none"
-                  >
-                    {hoverTime !== null && duration > 0 && (
-                      <div
-                        className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded-md text-[11px] font-mono font-bold text-amber-300 bg-zinc-900/95 border border-amber-400/30 pointer-events-none shadow-lg whitespace-nowrap"
-                        style={{
-                          left: `${Math.max(4, Math.min(96, hoverPct))}%`,
-                        }}
-                      >
-                        {fmt(hoverTime)}
-                      </div>
-                    )}
-
-                    {/* Track */}
-                    <div className="w-full h-1.5 group-hover/seek:h-2.5 bg-white/20 rounded-full overflow-hidden transition-all relative">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-300"
-                        style={{ width: `${pct}%` }}
-                      />
-                      {bookmarks.map((b) =>
-                        duration > 0 ? (
-                          <div
-                            key={b.id}
-                            title={b.label}
-                            style={{
-                              left: `${Math.min(100, (b.timestamp / duration) * 100)}%`,
-                            }}
-                            className="absolute top-0 w-1 h-full bg-emerald-400"
-                          />
-                        ) : null
-                      )}
-                    </div>
-
-                    {/* Thumb */}
-                    <div
-                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-amber-300 shadow-[0_0_10px_rgba(212,175,55,0.9)] ring-2 ring-black transition-transform group-hover/seek:scale-125 pointer-events-none"
-                      style={{ left: `${pct}%` }}
-                    />
-                  </div>
-                )}
-
-                {/* Controls Row */}
-                <div className="flex items-center justify-between gap-2" dir="ltr">
-                  {/* Left Cluster: Play, Prev/Next, Skip ±10s, Volume, Time */}
-                  <div className="flex items-center gap-1 sm:gap-1.5">
-                    <PlayerButton
-                      onClick={togglePlay}
-                      title={playing ? `${t.pauseBtn || "إيقاف مؤقت"} (Space)` : `${t.playVideoLabel || "تشغيل"} (Space)`}
-                      variant="gold"
-                    >
-                      {playing ? (
-                        <Pause className="w-4 h-4 fill-current" />
-                      ) : (
-                        <Play className="w-4 h-4 fill-current ml-0.5" />
-                      )}
-                    </PlayerButton>
-
-                    {prevVideo && (
-                      <PlayerButton
-                        onClick={() => switchToVideo(prevVideo)}
-                        title={`${t.prevVideo || "السابق"}: ${prevVideo.title}`}
-                        size="sm"
-                      >
-                        <SkipBack className="w-4 h-4" />
-                      </PlayerButton>
-                    )}
-
-                    <PlayerButton
-                      onClick={() => skip(-10)}
-                      title={t.rewind10s || "رجوع 10 ثوانٍ"}
-                      size="sm"
-                    >
-                      <Rewind className="w-4 h-4" />
-                    </PlayerButton>
-
-                    <PlayerButton
-                      onClick={() => skip(10)}
-                      title={t.forward10s || "تقديم 10 ثوانٍ"}
-                      size="sm"
-                    >
-                      <FastForward className="w-4 h-4" />
-                    </PlayerButton>
-
-                    {nextVideo && (
-                      <PlayerButton
-                        onClick={() => switchToVideo(nextVideo)}
-                        title={`${t.nextVideo || "التالي"}: ${nextVideo.title}`}
-                        size="sm"
-                      >
-                        <SkipForward className="w-4 h-4" />
-                      </PlayerButton>
-                    )}
-
-                    {/* Volume */}
-                    <div className="relative flex items-center">
-                      <PlayerButton
-                        onClick={toggleMute}
-                        onMouseEnter={() => setShowVol(true)}
-                        title={muted ? `${t.unmuteLabel || "إلغاء الكتم"} (M)` : `${t.muteLabel || "كتم الصوت"} (M)`}
-                        size="sm"
-                      >
-                        {muted || volume === 0 ? (
-                          <VolumeX className="w-4 h-4 text-red-400" />
-                        ) : (
-                          <Volume2 className="w-4 h-4" />
-                        )}
-                      </PlayerButton>
-
-                      {showVol && (
-                        <div
-                          onMouseLeave={() => setShowVol(false)}
-                          className="hidden sm:flex items-center px-2.5 py-1.5 rounded-xl bg-zinc-900/95 border border-white/15 ml-1"
-                        >
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            value={muted ? 0 : volume}
-                            onChange={(e) => changeVol(Number(e.target.value))}
-                            className="w-20 h-1 accent-amber-400 cursor-pointer"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Time Display */}
-                    {!isLive ? (
-                      <div className="text-[11px] sm:text-xs font-mono text-white/80 px-1.5 select-none whitespace-nowrap">
-                        <span className="text-amber-300 font-semibold">
-                          {fmt(currentTime)}
-                        </span>
-                        <span className="mx-1 text-white/35">/</span>
-                        <span>{fmt(duration)}</span>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] font-bold text-red-400 px-2 flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
-                        {t.liveStreamBadge || "بث مباشر"}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Right Cluster: Speed, Loop, Bookmark, Download, Playlist, Fullscreen */}
-                  <div className="flex items-center gap-1 sm:gap-1.5">
-                    {user && !isLive && (
-                      <PlayerButton
-                        onClick={quickBookmark}
-                        active={justAddedBm}
-                        title={t.quickBookmarkTip || "حفظ علامة زمنية سريعة"}
-                        size="sm"
-                      >
-                        {justAddedBm ? (
-                          <Check className="w-4 h-4 text-emerald-400" />
-                        ) : (
-                          <Bookmark className="w-4 h-4" />
-                        )}
-                      </PlayerButton>
-                    )}
-
-                    {/* Loop */}
-                    <PlayerButton
-                      onClick={() => setLoop((l) => !l)}
-                      active={loop}
-                      title={t.loopVideoTip || "تكرار الفيديو"}
-                      size="sm"
-                    >
-                      <Repeat className="w-4 h-4" />
-                    </PlayerButton>
-
-                    {/* Playback Speed */}
-                    <div className="relative">
-                      <PlayerButton
-                        onClick={() => setShowSpeed((s) => !s)}
-                        active={speed !== 1}
-                        title={t.playbackSpeed || "سرعة التشغيل"}
-                        size="sm"
-                      >
-                        <span className="text-[11px] font-mono font-bold px-1">
-                          {speed}x
-                        </span>
-                      </PlayerButton>
-                      {showSpeed && (
-                        <div className="absolute bottom-11 right-0 z-40 bg-zinc-900/95 backdrop-blur-xl border border-amber-400/25 rounded-xl p-1.5 shadow-2xl min-w-[84px]">
-                          {SPEEDS.map((r) => (
-                            <button
-                              key={r}
-                              onClick={() => changeSpeed(r)}
-                              className={`w-full text-center px-2.5 py-1.5 rounded-lg text-xs font-mono transition-colors ${
-                                speed === r
-                                  ? "bg-amber-400/20 text-amber-300 font-bold"
-                                  : "text-white/75 hover:bg-white/10"
-                              }`}
-                            >
-                              {r}x
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Fullscreen */}
-                    <PlayerButton
-                      onClick={toggleFs}
-                      title={fullscreen ? `${t.exitFullscreenTip || "إنهاء ملء الشاشة"} (F)` : `${t.fullscreenTip || "ملء الشاشة"} (F)`}
-                      size="sm"
-                    >
-                      {fullscreen ? (
-                        <Minimize className="w-4 h-4" />
-                      ) : (
-                        <Maximize className="w-4 h-4" />
-                      )}
-                    </PlayerButton>
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Below-Player Action Bar & Panels (Hidden in Fullscreen) */}
-        {!fullscreen && (
-          <div className="px-3 sm:px-0 mt-3 space-y-3">
-            {/* Action Pills Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-900/80 border border-white/10 rounded-2xl p-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {/* Like / Favorite */}
-                <button
-                  onClick={handleToggleFavClick}
-                  className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
-                    localFav
-                      ? "bg-rose-500/20 border-rose-500/40 text-rose-300"
-                      : "bg-white/5 border-white/10 text-white/75 hover:bg-white/10"
-                  }`}
-                >
-                  <Heart
-                    className={`w-3.5 h-3.5 ${
-                      localFav ? "fill-rose-400 text-rose-400" : ""
-                    }`}
+                {posterImage && (
+                  <img
+                    src={posterImage}
+                    alt={currentVideo?.title || ""}
+                    className="w-full h-full object-contain opacity-65"
                   />
-                  <span>{localFav ? (t.inFavoritesBtn || "في المفضلة") : (t.likeBtn || "أعجبني")}</span>
-                </button>
-
-                {/* Offline Download */}
-                <button
-                  onClick={handleDownloadOffline}
-                  disabled={downloadingOffline}
-                  className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
-                    isOfflineSaved
-                      ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300"
-                      : "bg-white/5 border-white/10 text-white/75 hover:bg-white/10"
-                  }`}
-                >
-                  {downloadingOffline ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                      <span>{downloadProgress}%</span>
-                    </>
-                  ) : isOfflineSaved ? (
-                    <>
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{t.offlineSavedShort || "محفوظ بدون نت"}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{t.downloadOfflineBtn || "تنزيل بدون نت"}</span>
-                    </>
-                  )}
-                </button>
-
-                {/* Share */}
-                <button
-                  onClick={handleShare}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 transition-all"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>{t.shareBtn || "مشاركة"}</span>
-                </button>
-              </div>
-
-              {/* Tabs: Bookmarks, Notes, Related Playlist */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {user && (
-                  <>
-                    <button
-                      onClick={() =>
-                        setActiveTab(activeTab === "bookmarks" ? null : "bookmarks")
-                      }
-                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
-                        activeTab === "bookmarks"
-                          ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
-                          : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"
-                      }`}
-                    >
-                      <Bookmark className="w-3.5 h-3.5" />
-                      <span>{t.bookmarksTab || "العلامات"} ({bookmarks.length})</span>
-                    </button>
-
-                    <button
-                      onClick={() =>
-                        setActiveTab(activeTab === "notes" ? null : "notes")
-                      }
-                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
-                        activeTab === "notes"
-                          ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
-                          : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"
-                      }`}
-                    >
-                      <StickyNote className="w-3.5 h-3.5" />
-                      <span>{t.notesTab || "الملاحظات"} ({notes.length})</span>
-                    </button>
-                  </>
                 )}
-
-                {relatedVideos.length > 0 && (
-                  <button
-                    onClick={() =>
-                      setActiveTab(activeTab === "playlist" ? null : "playlist")
-                    }
-                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
-                      activeTab === "playlist"
-                        ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
-                        : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"
-                    }`}
-                  >
-                    <ListVideo className="w-3.5 h-3.5" />
-                    <span>{t.suggestedVideosTab || "مقاطع مقترحة"} ({relatedVideos.length})</span>
-                  </button>
-                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#080D11] via-[#080D11]/35 to-[#080D11]/75" />
               </div>
-            </div>
-
-            {/* Expandable Description */}
-            {currentVideo?.description && (
-              <div className="bg-zinc-900/60 border border-white/10 rounded-2xl p-3">
-                <button
-                  onClick={() => setShowDetails((s) => !s)}
-                  className="w-full flex items-center justify-between text-xs font-bold text-white/70 hover:text-white"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    {t.videoDetailsTitle || "تفاصيل ووصف المقطع"}
-                  </span>
-                  {showDetails ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
-                </button>
-                {showDetails && (
-                  <p className="mt-2.5 text-xs text-white/70 leading-relaxed whitespace-pre-line border-t border-white/10 pt-2.5">
-                    {currentVideo.description}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Active Tab Drawer */}
-            {activeTab === "bookmarks" && user && (
-              <div className="bg-zinc-900/90 border border-white/10 rounded-2xl p-4 space-y-3">
-                <div className="flex gap-2">
-                  <input
-                    value={bmLabel}
-                    onChange={(e) => setBmLabel(e.target.value)}
-                    placeholder={`${t.bookmarkPlaceholder || "اسم العلامة عند"} ${fmt(currentTime)}...`}
-                    className="flex-1 bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400/50"
-                  />
-                  <button
-                    onClick={() =>
-                      addBm.mutate({
-                        video_id: currentVideo.id,
-                        user_email: user.email,
-                        timestamp: Math.floor(currentTime),
-                        label: bmLabel.trim() || `${t.bookmarkPlaceholder || "علامة عند"} ${fmt(currentTime)}`,
-                      })
-                    }
-                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    {t.addBtn || "إضافة"}
-                  </button>
-                </div>
-                {bookmarks.length === 0 ? (
-                  <p className="text-center text-white/40 text-xs py-3">
-                    {t.noVideoBookmarksYet || "لا توجد علامات محفوظة لهذا الفيديو بعد"}
-                  </p>
-                ) : (
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto">
-                    {bookmarks.map((b) => (
-                      <div
-                        key={b.id}
-                        className="flex items-center justify-between p-2 rounded-xl bg-white/5 hover:bg-white/10 transition-colors"
-                      >
-                        <button
-                          onClick={() => seek(b.timestamp)}
-                          className="flex items-center gap-2 text-xs text-white font-medium"
-                        >
-                          <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[11px]">
-                            {fmt(b.timestamp)}
-                          </span>
-                          <span>{b.label}</span>
-                        </button>
-                        <button
-                          onClick={() => delBm.mutate(b.id)}
-                          className="text-white/40 hover:text-red-400 p-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeTab === "notes" && user && (
-              <div className="bg-zinc-900/90 border border-white/10 rounded-2xl p-4 space-y-3">
-                <div className="flex gap-2">
-                  <input
-                    value={noteText}
-                    onChange={(e) => setNoteText(e.target.value)}
-                    placeholder={`${t.notePlaceholder || "اكتب فائدة أو ملاحظة عند"} ${fmt(currentTime)}...`}
-                    className="flex-1 bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400/50"
-                  />
-                  <button
-                    onClick={() => {
-                      if (!noteText.trim()) return;
-                      addNote.mutate({
-                        video_id: currentVideo.id,
-                        user_email: user.email,
-                        timestamp: Math.floor(currentTime),
-                        content: noteText.trim(),
-                      });
-                    }}
-                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    {t.save || "حفظ"}
-                  </button>
-                </div>
-                {notes.length === 0 ? (
-                  <p className="text-center text-white/40 text-xs py-3">
-                    {t.noVideoNotesYet || "لا توجد ملاحظات مسجلة لهذا الفيديو بعد"}
-                  </p>
-                ) : (
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                    {notes.map((n) => (
-                      <div
-                        key={n.id}
-                        className="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-white/5"
-                      >
-                        <div className="space-y-1">
-                          <button
-                            onClick={() => seek(n.timestamp)}
-                            className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px]"
-                          >
-                            {fmt(n.timestamp)}
-                          </button>
-                          <p className="text-xs text-white/85 leading-relaxed">
-                            {n.content}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() => delNote.mutate(n.id)}
-                          className="text-white/40 hover:text-red-400 p-1 shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeTab === "playlist" && relatedVideos.length > 0 && (
-              <PlaylistPanel
-                videos={relatedVideos}
-                currentVideoId={currentVideo?.id}
-                onSelect={switchToVideo}
-              />
             )}
           </div>
+
+          {/* Screen Tap / Touch Area to Show/Hide Control Bar */}
+          {!isErrorState(playbackState) && (
+            <div
+              onClick={handleCanvasTap}
+              className="absolute inset-0 z-20 cursor-pointer"
+            />
+          )}
+
+          {/* Strictly ONE Loading Spinner inside the entire player */}
+          {isSingleLoaderVisible && (
+            <div
+              data-testid="single-video-loading-indicator"
+              className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none"
+            >
+              <div className="w-14 h-14 rounded-full bg-[#11191F]/90 border border-[#26343B] flex items-center justify-center shadow-xl">
+                <div className="w-8 h-8 rounded-full border-2 border-[#A5F3FC]/25 border-t-[#0891B2] animate-spin" />
+              </div>
+            </div>
+          )}
+
+          {/* Seek ±10s Visual Feedback Pill */}
+          {seekRipple && (
+            <div className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none">
+              <div className="px-4 py-2 rounded-xl bg-[#11191F]/95 border border-[#26343B] text-[#A5F3FC] font-bold text-sm shadow-lg">
+                {seekRipple === "forward" ? "+10s" : "-10s"}
+              </div>
+            </div>
+          )}
+
+          {/* Error State Overlay with Retry Action */}
+          {errorDetails && (
+            <div className="absolute inset-0 z-40 bg-[#080D11]/95 flex flex-col items-center justify-center p-6 text-center">
+              <div className="w-14 h-14 rounded-2xl bg-[#11191F] border border-[#26343B] flex items-center justify-center mb-3">
+                <AlertTriangle className="w-7 h-7 text-[#A5F3FC]" />
+              </div>
+              <h3 className="text-[#FFFFFF] font-bold text-base sm:text-lg mb-1">
+                {errorDetails.title}
+              </h3>
+              <p className="text-[#AAB7BE] text-xs sm:text-sm max-w-md mb-5">
+                {errorDetails.subtitle}
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleRetryPlayback}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#155E75] hover:bg-[#0891B2] text-[#FFFFFF] font-semibold text-sm transition-colors cursor-pointer shadow-lg"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{isRtl ? "إعادة المحاولة" : "Retry"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClosePlayer}
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11191F] hover:bg-[#26343B] text-[#AAB7BE] hover:text-[#FFFFFF] border border-[#26343B] font-semibold text-sm transition-colors cursor-pointer"
+                >
+                  <span>{isRtl ? "رجوع" : "Back"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ─── Structured Bottom Control Bar (Zero Duplicate Controls) ─────────── */}
+          <div
+            data-testid="normal-player-control-bar"
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-[#080D11] via-[#080D11]/95 to-transparent pt-8 pb-3 px-3 sm:px-6 transition-opacity duration-200 ${
+              showControls || !isPlaying || isDraggingSeek || showSettingsMenu
+                ? "opacity-100 pointer-events-auto"
+                : "opacity-0 pointer-events-none"
+            }`}
+          >
+            {/* 1. Top of Control Bar: Full-Width Interactive Video Progress Bar */}
+            <div
+              ref={seekBarRef}
+              data-testid="control-bar-progress"
+              onPointerDown={handleSeekPointerDown}
+              onPointerMove={handleSeekPointerMove}
+              onPointerUp={handleSeekPointerUp}
+              onPointerCancel={handleSeekPointerUp}
+              onMouseLeave={() => setHoverTime(null)}
+              className="relative w-full h-5 flex items-center cursor-pointer group touch-none"
+            >
+              {hoverTime !== null && duration > 0 && (
+                <div
+                  className="absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-[#11191F] border border-[#26343B] text-[11px] font-mono text-[#A5F3FC] pointer-events-none shadow-md"
+                  style={{
+                    [isRtl ? "right" : "left"]: `${hoverPercent}%`,
+                  }}
+                >
+                  {formatTime(hoverTime)}
+                </div>
+              )}
+
+              {/* Full-Width Track */}
+              <div className="w-full h-1.5 group-hover:h-2 bg-[#26343B] rounded-full overflow-hidden relative transition-all">
+                {/* Buffered Segment */}
+                <div
+                  className="absolute top-0 bottom-0 bg-[#AAB7BE]/30 transition-all"
+                  style={{
+                    [isRtl ? "right" : "left"]: 0,
+                    width: `${bufferedPct}%`,
+                  }}
+                />
+                {/* Played Segment */}
+                <div
+                  className="absolute top-0 bottom-0 bg-gradient-to-r from-[#155E75] via-[#0891B2] to-[#A5F3FC]"
+                  style={{
+                    [isRtl ? "right" : "left"]: 0,
+                    width: `${progressPct}%`,
+                  }}
+                />
+              </div>
+
+              {/* Thumb Indicator */}
+              <div
+                className="absolute w-3.5 h-3.5 rounded-full bg-[#A5F3FC] border-2 border-[#080D11] shadow-md transition-transform group-hover:scale-125"
+                style={{
+                  [isRtl ? "right" : "left"]: `calc(${progressPct}% - 7px)`,
+                }}
+              />
+            </div>
+
+            {/* 2. Directly Below Progress Bar: Current Time and Total Duration */}
+            <div
+              data-testid="control-bar-time-row"
+              className="w-full flex items-center justify-between text-[11px] sm:text-xs font-mono text-[#AAB7BE] px-0.5 mt-1 mb-2 select-none"
+              dir="ltr"
+            >
+              <span className="text-[#FFFFFF] font-semibold">
+                {formatTime(displayedTime)}
+              </span>
+              <span>{formatTime(duration)}</span>
+            </div>
+
+            {/* 3. Independent Balanced Control Buttons Row (Strictly 7 Ordered Items, Zero Duplicates) */}
+            <div
+              data-testid="control-bar-buttons-row"
+              className="relative w-full grid grid-cols-7 items-center justify-items-center gap-1 sm:gap-2 pt-0.5"
+            >
+              {/* Item 1: Back Button (زر الرجوع) */}
+              <div className="w-full flex items-center justify-start">
+                <button
+                  type="button"
+                  data-testid="btn-player-back"
+                  onClick={handleClosePlayer}
+                  className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  title={isRtl ? "رجوع" : "Back"}
+                  aria-label={isRtl ? "رجوع" : "Back"}
+                >
+                  {isRtl ? (
+                    <ArrowRight className="w-5 h-5 text-[#A5F3FC]" />
+                  ) : (
+                    <ArrowLeft className="w-5 h-5 text-[#A5F3FC]" />
+                  )}
+                </button>
+              </div>
+
+              {/* Item 2: Forward 10 Seconds (تقديم 10 ثوانٍ) */}
+              <button
+                type="button"
+                data-testid="btn-player-forward-10"
+                onClick={() => skipSeconds(10)}
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex flex-col items-center justify-center transition-colors cursor-pointer shrink-0"
+                title={isRtl ? "تقديم 10 ثوانٍ" : "Forward 10s"}
+                aria-label={isRtl ? "تقديم 10 ثوانٍ" : "Forward 10s"}
+              >
+                <RotateCw className="w-4 h-4 text-[#A5F3FC]" />
+                <span className="text-[9px] font-bold text-[#AAB7BE] leading-none mt-0.5" dir="ltr">
+                  +10
+                </span>
+              </button>
+
+              {/* Item 3: Play / Pause in the Center (تشغيل وإيقاف في المنتصف) */}
+              <div className="col-span-1 flex items-center justify-center">
+                <button
+                  type="button"
+                  data-testid="btn-player-play-pause"
+                  onClick={togglePlay}
+                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#155E75] hover:bg-[#0891B2] text-[#FFFFFF] border border-[#A5F3FC]/40 flex items-center justify-center transition-all cursor-pointer shadow-lg shrink-0"
+                  title={isPlaying ? (isRtl ? "إيقاف مؤقت" : "Pause") : (isRtl ? "تشغيل" : "Play")}
+                  aria-label={isPlaying ? (isRtl ? "إيقاف مؤقت" : "Pause") : (isRtl ? "تشغيل" : "Play")}
+                >
+                  {isPlaying ? (
+                    <Pause className="w-5 h-5 fill-current text-[#FFFFFF]" />
+                  ) : (
+                    <Play className="w-5 h-5 fill-current text-[#FFFFFF]" />
+                  )}
+                </button>
+              </div>
+
+              {/* Item 4: Rewind 10 Seconds (تأخير 10 ثوانٍ) */}
+              <button
+                type="button"
+                data-testid="btn-player-rewind-10"
+                onClick={() => skipSeconds(-10)}
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex flex-col items-center justify-center transition-colors cursor-pointer shrink-0"
+                title={isRtl ? "تأخير 10 ثوانٍ" : "Rewind 10s"}
+                aria-label={isRtl ? "تأخير 10 ثوانٍ" : "Rewind 10s"}
+              >
+                <RotateCcw className="w-4 h-4 text-[#A5F3FC]" />
+                <span className="text-[9px] font-bold text-[#AAB7BE] leading-none mt-0.5" dir="ltr">
+                  -10
+                </span>
+              </button>
+
+              {/* Item 5: Sound / Mute Control (الصوت) */}
+              <button
+                type="button"
+                data-testid="btn-player-sound"
+                onClick={toggleMute}
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                title={muted ? (isRtl ? "إلغاء كتم الصوت" : "Unmute") : (isRtl ? "كتم الصوت" : "Mute")}
+                aria-label={muted ? (isRtl ? "إلغاء كتم الصوت" : "Unmute") : (isRtl ? "كتم الصوت" : "Mute")}
+              >
+                {muted ? (
+                  <VolumeX className="w-5 h-5 text-[#A5F3FC]" />
+                ) : (
+                  <Volume2 className="w-5 h-5 text-[#A5F3FC]" />
+                )}
+              </button>
+
+              {/* Item 6: Speed & Quality Inside a Compact Settings Menu (السرعة والجودة داخل قائمة إعدادات صغيرة) */}
+              <div className="relative flex items-center justify-center">
+                <button
+                  type="button"
+                  data-testid="btn-player-settings"
+                  onClick={() => setShowSettingsMenu((v) => !v)}
+                  className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl border flex flex-col items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    showSettingsMenu
+                      ? "bg-[#155E75] border-[#A5F3FC]/40 text-[#FFFFFF]"
+                      : "bg-[#11191F]/90 hover:bg-[#155E75] border-[#26343B] text-[#FFFFFF]"
+                  }`}
+                  title={isRtl ? "إعدادات السرعة والجودة" : "Speed & Quality Settings"}
+                  aria-label={isRtl ? "إعدادات السرعة والجودة" : "Speed & Quality Settings"}
+                >
+                  <Settings className="w-4 h-4 text-[#A5F3FC]" />
+                  <span className="text-[9px] font-bold text-[#AAB7BE] leading-none mt-0.5" dir="ltr">
+                    {playbackSpeed}x
+                  </span>
+                </button>
+
+                {showSettingsMenu && (
+                  <div
+                    data-testid="player-settings-menu"
+                    className="absolute bottom-13 end-0 w-56 rounded-2xl bg-[#11191F] border border-[#26343B] shadow-2xl p-3 z-50 text-start"
+                  >
+                    {/* Speed Section */}
+                    <div className="mb-2.5">
+                      <div className="text-[11px] font-bold text-[#AAB7BE] mb-1.5 flex items-center justify-between">
+                        <span>{isRtl ? "سرعة التشغيل" : "Playback Speed"}</span>
+                        <span className="text-[#A5F3FC] font-mono" dir="ltr">
+                          {playbackSpeed}x
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {PLAYBACK_SPEEDS.map((spd) => (
+                          <button
+                            key={spd}
+                            type="button"
+                            onClick={() => handleSpeedSelect(spd)}
+                            className={`py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                              playbackSpeed === spd
+                                ? "bg-[#155E75] text-[#FFFFFF] border border-[#A5F3FC]/40"
+                                : "bg-[#080D11] text-[#AAB7BE] hover:text-[#FFFFFF] border border-[#26343B]"
+                            }`}
+                          >
+                            <span dir="ltr">{spd}x</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Quality Section */}
+                    <div className="pt-2 border-t border-[#26343B]">
+                      <div className="text-[11px] font-bold text-[#AAB7BE] mb-1.5 flex items-center justify-between">
+                        <span>{isRtl ? "جودة الفيديو" : "Quality"}</span>
+                        <span className="text-[#A5F3FC] font-mono" dir="ltr">
+                          {QUALITY_LABELS[selectedQuality] || selectedQuality}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {availableQualities.map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => handleQualitySelect(q)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              selectedQuality === q
+                                ? "bg-[#155E75] text-[#FFFFFF] border border-[#A5F3FC]/40"
+                                : "bg-[#080D11] text-[#AAB7BE] hover:text-[#FFFFFF] border border-[#26343B]"
+                            }`}
+                          >
+                            <span dir="ltr">{QUALITY_LABELS[q] || q}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Item 7: Fullscreen Button at the Opposite End (زر ملء الشاشة في الطرف المقابل) */}
+              <div className="w-full flex items-center justify-end">
+                <button
+                  type="button"
+                  data-testid="btn-player-fullscreen"
+                  onClick={toggleFullscreen}
+                  className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  title={
+                    isFullscreen
+                      ? isRtl
+                        ? "الخروج من ملء الشاشة"
+                        : "Exit Fullscreen"
+                      : isRtl
+                      ? "ملء الشاشة الأفقي"
+                      : "Landscape Fullscreen"
+                  }
+                  aria-label={
+                    isFullscreen
+                      ? isRtl
+                        ? "الخروج من ملء الشاشة"
+                        : "Exit Fullscreen"
+                      : isRtl
+                      ? "ملء الشاشة الأفقي"
+                      : "Landscape Fullscreen"
+                  }
+                >
+                  {isFullscreen ? (
+                    <Minimize className="w-5 h-5 text-[#A5F3FC]" />
+                  ) : (
+                    <Maximize className="w-5 h-5 text-[#A5F3FC]" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Below Player: Clean Database Content Information Card (Hidden in Fullscreen) */}
+        {!isFullscreen && (
+          <section className="mt-4 mx-4 sm:mx-0 rounded-2xl bg-[#11191F] border border-[#26343B] p-4 sm:p-5 shadow-lg">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-base sm:text-lg font-bold text-[#FFFFFF] leading-snug">
+                  {currentVideo?.title || (isRtl ? "بدون عنوان" : "Untitled Video")}
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-2 mt-2.5 text-xs text-[#AAB7BE]">
+                  {(duration > 0 || currentVideo?.duration) && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#080D11] border border-[#26343B] text-[#A5F3FC] font-medium">
+                      <Clock className="w-3.5 h-3.5 text-[#0891B2]" />
+                      <span dir="ltr">
+                        {duration > 0
+                          ? formatTime(duration)
+                          : currentVideo.duration}
+                      </span>
+                    </span>
+                  )}
+
+                  {currentVideo?.category && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#080D11] border border-[#26343B]">
+                      <Layers className="w-3.5 h-3.5 text-[#0891B2]" />
+                      <span>{currentVideo.category}</span>
+                    </span>
+                  )}
+
+                  {currentVideo?.channel_name && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#080D11] border border-[#26343B]">
+                      <Tv className="w-3.5 h-3.5 text-[#0891B2]" />
+                      <span>{currentVideo.channel_name}</span>
+                    </span>
+                  )}
+
+                  {formattedDate && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#080D11] border border-[#26343B]">
+                      <Calendar className="w-3.5 h-3.5 text-[#0891B2]" />
+                      <span>{formattedDate}</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {currentVideo?.description && (
+                <button
+                  type="button"
+                  onClick={() => setDetailsExpanded((v) => !v)}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#080D11] hover:bg-[#155E75]/30 border border-[#26343B] text-xs font-semibold text-[#A5F3FC] transition-colors cursor-pointer shrink-0"
+                >
+                  <span>
+                    {detailsExpanded
+                      ? isRtl
+                        ? "طي الوصف"
+                        : "Hide Details"
+                      : isRtl
+                      ? "عرض الوصف"
+                      : "Details"}
+                  </span>
+                  {detailsExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {currentVideo?.description && (
+              <div className="mt-3 pt-3 border-t border-[#26343B]">
+                <p
+                  className={`text-xs sm:text-sm text-[#AAB7BE] leading-relaxed whitespace-pre-line ${
+                    detailsExpanded ? "" : "line-clamp-2"
+                  }`}
+                >
+                  {currentVideo.description}
+                </p>
+              </div>
+            )}
+          </section>
         )}
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(playerOverlay, document.body);
+  }
+  return playerOverlay;
 }

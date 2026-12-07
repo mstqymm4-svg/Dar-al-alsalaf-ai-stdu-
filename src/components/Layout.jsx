@@ -97,7 +97,8 @@ export default function Layout() {
 
   useEffect(() => {
     const html = document.documentElement;
-    html.setAttribute("dir", "rtl");
+    const activeDir = t.dir || "rtl";
+    html.setAttribute("dir", activeDir);
     html.setAttribute("lang", t.langCode || "ar");
     if (t.fontFamily) {
       html.style.setProperty("--font-app", t.fontFamily);
@@ -107,7 +108,7 @@ export default function Layout() {
 
   return (
     <div
-      dir="rtl"
+      dir={t.dir || "rtl"}
       lang={t.langCode}
       className="min-h-screen min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip flex flex-col bg-background"
       style={{ fontFamily: t.fontFamily }}
@@ -131,7 +132,9 @@ export default function Layout() {
             </Link>
             <nav className="hidden md:flex items-center gap-1 shrink-0">
               {navItems.map((item) => {
-                const isActive = location.pathname === item.path;
+                const isActive =
+                  location.pathname === item.path ||
+                  (item.path !== "/" && location.pathname.startsWith(item.path + "/"));
                 return (
                   <Link
                     key={item.path}
@@ -148,7 +151,7 @@ export default function Layout() {
             </nav>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <Link to="/settings" aria-label={t.navSettings} className="shrink-0 p-1.5 rounded-full hover:bg-muted transition-colors">
+              <Link to="/settings/profile" aria-label={t.profile || t.navSettings} className="shrink-0 p-1.5 rounded-full hover:bg-muted transition-colors">
                 <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden bg-primary/10 border border-primary/20 flex items-center justify-center">
                   {avatarUrl ?
                   <img src={avatarUrl} alt={t.profile} className="w-full h-full object-cover" /> :
@@ -169,7 +172,9 @@ export default function Layout() {
       <nav id="bottom-nav" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-card/95 backdrop-blur-sm border-t border-border shadow-lg shadow-black/5">
         <div className="max-w-lg mx-auto flex items-center justify-around py-1 px-1 sm:px-3 safe-area-bottom">
           {navItems.map((item) => {
-            const isActive = location.pathname === item.path;
+            const isActive =
+              location.pathname === item.path ||
+              (item.path !== "/" && location.pathname.startsWith(item.path + "/"));
             return (
               <Link
                 key={item.path}

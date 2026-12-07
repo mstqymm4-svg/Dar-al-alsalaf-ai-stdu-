@@ -424,11 +424,14 @@ function syncCustomFontFaces(customFonts) {
 
 export function applySettingsToDom(settings) {
   // Dark mode — resolve first so custom colors can be skipped in dark mode
-  const isExplicitDark = settings.dark_mode === "true" && settings.theme_mode !== "light";
-  const themeMode = isExplicitDark
-    ? "dark"
-    : settings.theme_mode || (settings.dark_mode === "true" ? "dark" : "dark");
-  const systemDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
+  const rawMode = settings.theme_mode;
+  const themeMode =
+    rawMode === "light" || rawMode === "dark" || rawMode === "auto"
+      ? rawMode
+      : settings.dark_mode === "true"
+      ? "dark"
+      : "light";
+  const systemDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
   const resolvedDark = themeMode === "dark" ? true : themeMode === "light" ? false : systemDark;
   document.documentElement.classList.toggle("dark", resolvedDark);
 

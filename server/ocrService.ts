@@ -50,6 +50,7 @@ export interface OcrWordCoordinateItem {
   normW: number;
   normH: number;
   confidence: number;
+  isUncertain?: boolean;
   box2d: [number, number, number, number];
   rect: UiPercentageRect;
   bbox: PixelBoundingBox;
@@ -61,6 +62,7 @@ export interface OcrUiWordToken {
   rawText: string;
   wordIndex: number;
   confidence: number;
+  isUncertain?: boolean;
   box2d: [number, number, number, number];
   rect: UiPercentageRect;
   bbox: PixelBoundingBox;
@@ -84,12 +86,13 @@ export type OcrSegmentBlockType =
   | "dua"
   | "arabic_quote"
   | "urdu_body"
+  | "english_body"
   | "footnote";
 
 export interface OcrCleanedBlock {
   blockIndex: number;
   blockType: OcrSegmentBlockType;
-  language: "ur" | "ar";
+  language: "ur" | "ar" | "en";
   originalExtractedText: string;
   ocrCorrectedText: string;
   originalText: string;
@@ -119,7 +122,7 @@ export interface OcrPageResponsePayload {
   ok: boolean;
   engine: string;
   pageNumber: number;
-  primaryLanguage: "ur" | "ar";
+  primaryLanguage: "ur" | "ar" | "en";
   qualityScore: number;
   hasOcrWarnings: boolean;
   ocrWarningMessage: string;
@@ -786,6 +789,14 @@ export async function getTesseractOcrWorker() {
   return _tesseractWorkerPromise;
 }
 
+function detectIsEnglishScriptServer(text: string): boolean {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  const latinChars = (s.match(/[a-zA-Z]/g) || []).length;
+  const rtlChars = (s.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+  return latinChars > 0 && latinChars > rtlChars;
+}
+
 function inferBlockSegmentType(
   cleanedText: string,
   isUrdu: boolean,
@@ -794,6 +805,12 @@ function inferBlockSegmentType(
 ): OcrSegmentBlockType {
   if (ymin > 835 && /^\s*[\(\[\d٠-٩۰-۹]/.test(cleanedText)) {
     return "footnote";
+  }
+  if (detectIsEnglishScriptServer(cleanedText)) {
+    if (blockIdx === 0 && cleanedText.length < 75 && !/[.]$/.test(cleanedText)) {
+      return "heading";
+    }
+    return "english_body";
   }
   if (/[﴿﴾]/.test(cleanedText) && !isUrdu) {
     return "quran";
@@ -859,10 +876,11 @@ export async function processPdfImageOcr({
         const { cleanedText, isUrdu } = cleanAndNormalizeOcrText(rawUnmodifiedPara);
         if (
           cleanedText.length < 4 ||
-          !/[\u0600-\u06FF\u0750-\u077F]/.test(cleanedText)
+          !/[\u0600-\u06FF\u0750-\u077Fa-zA-Z]/.test(cleanedText)
         ) {
           continue;
         }
+        const isEnglish = detectIsEnglishScriptServer(cleanedText);
 
         const paraCoords = normalizePixelBboxToCoordinates(
           para?.bbox || blk?.bbox,
@@ -895,9 +913,15 @@ export async function processPdfImageOcr({
             Number(ln?.confidence ?? paraConfidence)
           );
 
-          // Extract and sort words on this RTL line from Right-to-Left (descending x1)
+          // Extract and sort words on this line: Left-to-Right for English LTR lines, Right-to-Left for Arabic/Urdu RTL lines
+          const lineIsEnglish = detectIsEnglishScriptServer(cleanedLineObj.cleanedText);
           const rawLineWords = Array.isArray(ln?.words) ? [...ln.words] : [];
           rawLineWords.sort((a, b) => {
+            if (lineIsEnglish) {
+              const ax0 = Number(a?.bbox?.x0 ?? a?.bbox?.x1 ?? 0);
+              const bx0 = Number(b?.bbox?.x0 ?? b?.bbox?.x1 ?? 0);
+              return ax0 - bx0;
+            }
             const ax = Number(a?.bbox?.x1 ?? a?.bbox?.x0 ?? 0);
             const bx = Number(b?.bbox?.x1 ?? b?.bbox?.x0 ?? 0);
             return bx - ax;
@@ -916,6 +940,7 @@ export async function processPdfImageOcr({
               lineCoords.box2d
             );
             const wConf = Math.round(Number(wObj?.confidence ?? lineConf));
+            const isUncertain = wConf < 68;
 
             const item: OcrWordCoordinateItem = {
               str: wStr,
@@ -925,6 +950,7 @@ export async function processPdfImageOcr({
               normW: Math.max(12, wCoords.box2d[3] - wCoords.box2d[1]),
               normH: Math.max(16, wCoords.box2d[2] - wCoords.box2d[0]),
               confidence: wConf,
+              isUncertain,
               box2d: wCoords.box2d,
               rect: wCoords.rect,
               bbox: wCoords.bbox,
@@ -937,6 +963,7 @@ export async function processPdfImageOcr({
               rawText: rawWordStr || wStr,
               wordIndex: runningWordIdx++,
               confidence: wConf,
+              isUncertain,
               box2d: wCoords.box2d,
               rect: wCoords.rect,
               bbox: wCoords.bbox,
@@ -957,7 +984,7 @@ export async function processPdfImageOcr({
           });
         }
 
-        // If Tesseract paragraph had no nested word boxes, synthesize proportional RTL word coordinates within paraCoords.box2d
+        // If Tesseract paragraph had no nested word boxes, synthesize proportional word coordinates within paraCoords.box2d
         if (lineItems.length === 0) {
           const fallbackWords = cleanedText.split(/\s+/).filter(Boolean);
           const synth = buildProportionalWordCoordinatesFromBox2d(
@@ -980,7 +1007,7 @@ export async function processPdfImageOcr({
             blockIdx,
             paraCoords.box2d[0]
           ),
-          language: isUrdu ? "ur" : "ar",
+          language: isEnglish ? "en" : isUrdu ? "ur" : "ar",
           originalExtractedText: rawUnmodifiedPara,
           ocrCorrectedText: cleanedText,
           originalText: cleanedText,
@@ -1004,11 +1031,12 @@ export async function processPdfImageOcr({
       const rawParagraphs = rawFullText
         .split(/\n{2,}|\r\n{2,}/)
         .map((p) => p.trim())
-        .filter((p) => p.length > 3 && /[\u0600-\u06FF\u0750-\u077F]/.test(p));
+        .filter((p) => p.length > 3 && /[\u0600-\u06FF\u0750-\u077Fa-zA-Z]/.test(p));
 
       rawParagraphs.forEach((rawPara, idx) => {
         const { cleanedText, isUrdu } = cleanAndNormalizeOcrText(rawPara);
         if (!cleanedText) return;
+        const isEnglish = detectIsEnglishScriptServer(cleanedText);
         const yStart = Math.min(
           900,
           70 + idx * Math.floor(820 / Math.max(1, rawParagraphs.length))
@@ -1038,7 +1066,7 @@ export async function processPdfImageOcr({
         structuredBlocks.push({
           blockIndex: idx,
           blockType: inferBlockSegmentType(cleanedText, isUrdu, idx, yStart),
-          language: isUrdu ? "ur" : "ar",
+          language: isEnglish ? "en" : isUrdu ? "ur" : "ar",
           originalExtractedText: rawPara,
           ocrCorrectedText: cleanedText,
           originalText: cleanedText,
@@ -1068,12 +1096,18 @@ export async function processPdfImageOcr({
     }
 
     if (structuredBlocks.length > 0) {
+      const enCount = structuredBlocks.filter((b) => b.language === "en").length;
       const urCount = structuredBlocks.filter((b) => b.language === "ur").length;
       return {
         ok: true,
         engine: "tesseract-urd-ara-ocr",
         pageNumber,
-        primaryLanguage: urCount >= structuredBlocks.length / 2 ? "ur" : "ar",
+        primaryLanguage:
+          enCount > structuredBlocks.length / 2
+            ? "en"
+            : urCount >= structuredBlocks.length / 2
+            ? "ur"
+            : "ar",
         qualityScore: Math.max(
           75,
           Math.round(Number(tessResult?.data?.confidence) || 84)

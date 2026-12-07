@@ -9,17 +9,19 @@ import { MobileSelect } from "@/components/ui/mobile-select";
 import { useT } from "@/lib/i18n";
 import { bookLangLabel, catLabel } from "@/lib/i18n-terms";
 import { getBooks, getFavoriteIds, toggleFavorite } from "@/lib/offlineSync";
-import { getAccountEmail } from "@/lib/activeUser";
+import { getAccountEmail, getDownloadedBookIds } from "@/lib/activeUser";
+import { getReadBookIds } from "@/lib/activityLog";
 import { useContentRefresh } from "@/hooks/useContentSync";
 import PullToRefresh from "@/components/PullToRefresh";
 import { forceSyncNow } from "@/lib/contentSyncEngine";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import SmartImage from "@/components/SmartImage";
 import { toast } from "sonner";
 
 export default function Books() {
   const t = useT();
   const navigate = useNavigate();
+  const location = useLocation();
   const [books, setBooks] = useState([]);
   const [favorites, setFavorites] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,8 +34,9 @@ export default function Books() {
   const [aiResults, setAiResults] = useState(null);
   const [aiLabel, setAiLabel] = useState("");
 
-  const urlParams = new URLSearchParams(window.location.search);
+  const urlParams = new URLSearchParams(location.search);
   const categoryParam = urlParams.get("category");
+  const activityFilter = urlParams.get("filter"); // 'read' | 'downloaded' | null
 
   useEffect(() => {
     if (categoryParam) setActiveCategory(categoryParam);
@@ -111,7 +114,18 @@ export default function Books() {
 
   const filteredBooks = useMemo(() => {
     if (aiResults) return aiResults;
+    const readIdsSet =
+      activityFilter === "read"
+        ? new Set(getReadBookIds().map((e) => String(e.bookId)))
+        : null;
+    const downloadedIdsSet =
+      activityFilter === "downloaded"
+        ? new Set(getDownloadedBookIds(getAccountEmail(user)).map(String))
+        : null;
+
     const baseFiltered = books.filter((book) => {
+      if (readIdsSet && !readIdsSet.has(String(book.id))) return false;
+      if (downloadedIdsSet && !downloadedIdsSet.has(String(book.id))) return false;
       const matchesCategory =
         activeCategory === "الكل" || book.category === activeCategory;
       const matchesLanguage =
@@ -124,7 +138,7 @@ export default function Books() {
       return runOfflineSmartBookSearch(baseFiltered, searchQuery);
     }
     return sortBooks(baseFiltered);
-  }, [aiResults, books, activeCategory, preferredLanguage, searchQuery, sortBy]);
+  }, [aiResults, books, activeCategory, preferredLanguage, searchQuery, sortBy, activityFilter, user]);
 
   const resetAllFilters = () => {
     setActiveCategory("الكل");
@@ -132,6 +146,7 @@ export default function Books() {
     setPreferredLanguage("الكل");
     setAiResults(null);
     setAiLabel("");
+    if (activityFilter) navigate("/books", { replace: true });
   };
 
   if (loading) {

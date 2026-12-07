@@ -99,6 +99,12 @@ const URDU_GLUED_WORD_REPAIRS = [
   { pattern: /(^|\s)کےتحت(?=\s|$|[۔.،؛؟!:])/g, replace: "$1کے تحت" },
   { pattern: /(^|\s)کےدرمیان(?=\s|$|[۔.،؛؟!:])/g, replace: "$1کے درمیان" },
   { pattern: /(^|\s)(کو|سے|میں|پر|نے|تو|یہ|وہ|ہو)بھی(?=\s|$|[۔.،؛؟!:])/g, replace: "$1$2 بھی" },
+  { pattern: /(^|\s)کیاگیاہے(?=\s|$|[۔.،؛؟!:])/g, replace: "$1کیا گیا ہے" },
+  { pattern: /(^|\s)کیگئیہے(?=\s|$|[۔.،؛؟!:])/g, replace: "$1کی گئی ہے" },
+  { pattern: /(^|\s)دیاگیاہے(?=\s|$|[۔.،؛؟!:])/g, replace: "$1دیا گیا ہے" },
+  { pattern: /(^|\s)(ان|اس|جن|جس|توحید|نماز|روزے|زکوٰۃ|وسوسے|بیماری)(کا|کی|کے)([\u0600-\u06FF]{2,})(?=\s|$|[۔.،؛؟!:])/g, replace: "$1$2 $3 $4" },
+  { pattern: /(^|\s)(روشنی|قرآن|حدیث|دل|اس|ان|جن|جس|دنیا|آخرت|زندگی|نماز|اسلام)میں(?=\s|$|[۔.،؛؟!:])/g, replace: "$1$2 میں" },
+  { pattern: /(^|\s)(قرآن|کتاب|سنت)و(سنت|حدیث|حکمت)(?=\s|$|[۔.،؛؟!:])/g, replace: "$1$2 و $3" },
 ];
 
 function canonicalizeShaddaOrderLocal(str) {
@@ -287,6 +293,22 @@ const URDU_TTS_PRONUNCIATION_FIXES = [
   { pattern: /(^|\s)نقلا(?=\s|$|[۔.،؛؟!:])/g, tts: "$1نقلاً", flag: "tanwin_naqlan" },
   { pattern: /(^|\s)شرعا(?=\s|$|[۔.،؛؟!:])/g, tts: "$1شرعاً", flag: "tanwin_sharan" },
 ];
+
+/**
+ * Apply deterministic Nastaliq glued-word boundary repairs so both displayed text (`originalText`)
+ * and `sentence.words` have the exact same separated words as `ttsInputText`.
+ */
+export function applyUrduGluedWordRepairs(text) {
+  if (!text) return "";
+  let s = String(text);
+  for (const rule of URDU_GLUED_WORD_REPAIRS) {
+    if (rule.pattern.test(s)) {
+      rule.pattern.lastIndex = 0;
+      s = s.replace(rule.pattern, rule.replace);
+    }
+  }
+  return s.replace(/\s+/g, " ").trim();
+}
 
 /**
  * Process Urdu text through:
@@ -1817,15 +1839,207 @@ export function processArabicLinguisticsAndVocalization(ocrCorrectedText, segmen
 
 // ─── 3. 10-Point Text Extraction Quality Assurance (QA) Engine ────────────────
 
-const VALID_SINGLE_LETTER_TOKENS = new Set(["و", "ب", "ل", "ك", "ف", "أ"]);
+const VALID_SINGLE_LETTER_TOKENS = new Set(["و", "ب", "ل", "ك", "ف", "أ", "a", "A", "I", "i"]);
 const URDU_NON_INITIAL_POSTPOSITIONS = new Set(["کا", "کے", "کی", "کو", "سے", "نے", "پر"]);
+
+export function detectTokenLanguageCode(token, fallbackLang = "ar") {
+  const bare = String(token || "").replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]\{\}—–\-\d٠-٩۰-۹]/g, "").trim();
+  if (!bare) return fallbackLang;
+  const hasLatin = /[a-zA-Z]/.test(bare);
+  const hasArUr = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(bare);
+  if (hasLatin && !hasArUr) return "en";
+  if (/[ٹڈڑںےھپچژگ]/.test(bare)) return "ur";
+  const urNorm = bare
+    .replace(/\u0643/g, "\u06A9")
+    .replace(/[\u0649\u064A]/g, "\u06CC")
+    .replace(/\u0647/g, "\u06C1");
+  if (/^(?:کے|کی|کا|میں|ہے|ہیں|تھا|تھے|تھی|اور|پر|سے|کو|نے|بھی|کیونکہ|لیکن|تاکہ|ہوتا|ہوتی|ہوتے|کرتا|کرتے|کرتی|جائے|والا|والے|والی|لیے|ساتھ|بغیر|نہیں)$/.test(urNorm)) {
+    return "ur";
+  }
+  if (/[ةإأؤئ]/.test(bare) || /^(?:ال|وال|بال|فال|كال|لل)[\u0621-\u064A]{2,}$/.test(bare.replace(/[\u064B-\u065F\u0670]/g, ""))) {
+    return "ar";
+  }
+  return fallbackLang;
+}
+
+export function isWordExtractionUncertain(wordStr, rawConfidence = 95, lang = "ar") {
+  const w = String(wordStr || "").trim();
+  if (!w) return false;
+  if (typeof rawConfidence === "number" && rawConfidence < 68) return true;
+  const bare = w.replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]—–\-\d٠-٩۰-۹\u064B-\u065F\u0670]/g, "");
+  if (!bare) return false;
+  if (/[\uE000-\uF8FF\uFFFD]/.test(w)) return true;
+  if (/[a-zA-Z]/.test(w) && /[\u0600-\u06FF]/.test(w)) return true;
+  if (/(.)\1{3,}/.test(bare)) return true;
+  if (lang !== "en") {
+    if (bare.length === 1 && !VALID_SINGLE_LETTER_TOKENS.has(bare) && bare !== "ﷺ" && bare !== "ﷻ") {
+      return true;
+    }
+    if (/^[ےںةۃھ]/.test(bare)) return true;
+    if (/[ےںۃة][\u0621-\u064A\u0671-\u06D3]/.test(bare)) return true;
+  }
+  return false;
+}
+
+/**
+ * Compute the exact spoken TTS string for a single visual word token so that
+ * `sentence.words[i]` maps 1-to-1 to its spoken token(s) without ever shifting word indices.
+ */
+export function buildSpokenFormForVisualWord(wordStr, lang = "ar", segmentType = "arabic_quote") {
+  const raw = String(wordStr || "").trim();
+  if (!raw) return "";
+  // Strip pure footnote markers like (1), [١], )١( or pure decorative brackets
+  if (/^(?:[\(\[\{]\s*[\d٠-٩۰-۹]+\s*[\)\]\}]|\)\s*[\d٠-٩۰-۹]+\s*\(|[«»"“”﴿﴾\{\}~^|¦§—–\-]+)$/.test(raw)) {
+    return "";
+  }
+  const stripped = raw
+    .replace(/\[\s*[\d٠-٩۰-۹]+\s*\]|\(\s*[\d٠-٩۰-۹]+\s*\)|\)\s*[\d٠-٩۰-۹]+\s*\(/g, "")
+    .replace(/[«»"“”﴿﴾\{\}~^|¦§]+/g, "")
+    .trim();
+  if (!stripped) return "";
+
+  if (stripped === "ﷺ" || /^ﷺ[۔.،؛؟!:]*$/.test(stripped)) {
+    return lang === "ur"
+      ? "صلی اللہ علیہ وسلم"
+      : lang === "en"
+      ? "peace be upon him"
+      : "صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ";
+  }
+  if (stripped === "ﷻ" || /^ﷻ[۔.،؛؟!:]*$/.test(stripped)) {
+    return lang === "ur"
+      ? "جل جلالہ"
+      : lang === "en"
+      ? "glorified and exalted is He"
+      : "جَلَّ جَلَالُهُ";
+  }
+
+  if (lang === "en") {
+    return stripped.replace(/\s+/g, " ").trim();
+  }
+  if (lang === "ur") {
+    const urRes = processUrduLinguisticsAndPhonetics(stripped);
+    return (urRes.ttsInputText || stripped).trim();
+  }
+  const arRes = processArabicLinguisticsAndVocalization(stripped, segmentType);
+  return (arRes.ttsInputText || stripped).trim();
+}
+
+/**
+ * Synchronize `sentence.words` with `ttsInputText` so every visual word has:
+ * - Stable `wordId`, sequential `wordIndex` (0 .. N-1), `word`, `normalizedWord`, `spokenForm`, `spokenWordCount`
+ * - Word-level `language` ('ar' | 'ur' | 'en') and `direction` ('rtl' | 'ltr')
+ * - Uncertainty markers (`isUncertain`, `verificationStatus`, `confidence`)
+ * - Preserved bounding box `rect` and provenance (`bookId`, `pageNumber`, `paragraphId`, `lineId`)
+ */
+export function synchronizeSentenceWordsWithSpokenLayer({
+  sentence,
+  bookId = "book",
+  pageNumber = 1,
+  sentenceIndex = 0,
+  ocrCorrected = "",
+  ttsInputText = "",
+  language = "ar",
+  qa = null,
+}) {
+  const existingWords = Array.isArray(sentence?.words) ? sentence.words : [];
+  const rawTokens =
+    existingWords.length > 0
+      ? existingWords.map((w) => String(w?.word || w?.text || w || "").trim()).filter(Boolean)
+      : String(ocrCorrected || "").split(/\s+/).filter(Boolean);
+
+  const ttsTokens = String(ttsInputText || "").split(/\s+/).filter(Boolean);
+  const paragraphIndex = sentence?.paragraphIndex ?? sentence?.blockIndex ?? 0;
+  const paragraphId = sentence?.paragraphId || `${bookId}_p${pageNumber}_para${paragraphIndex}`;
+  const defaultLineId = sentence?.lineId || `${bookId}_p${pageNumber}_para${paragraphIndex}_line0`;
+
+  // compute default per-word spoken forms
+  const perWordSpoken = rawTokens.map((tk) =>
+    buildSpokenFormForVisualWord(tk, language, sentence?.segmentType || "arabic_quote")
+  );
+  const perWordCounts = perWordSpoken.map((sf) =>
+    sf ? sf.split(/\s+/).filter(Boolean).length : 0
+  );
+  const sumExpectedSpoken = perWordCounts.reduce((a, b) => a + b, 0);
+
+  // If sentence-level `ttsInputText` has the exact same token count as `sumExpectedSpoken`,
+  // slice `ttsTokens` according to `perWordCounts` so contextual sentence-level diacritization/homographs are preserved!
+  const useSentenceLevelSlices =
+    ttsTokens.length > 0 && ttsTokens.length === sumExpectedSpoken;
+  let ttsCursor = 0;
+
+  const synchronizedWords = rawTokens.map((wordStr, idx) => {
+    const prevObj = existingWords[idx] || {};
+    const wordLang = detectTokenLanguageCode(wordStr, language);
+    const rawConf = Number(prevObj.confidence ?? qa?.extractionConfidence ?? 95);
+    const uncertain = Boolean(
+      prevObj.isUncertain || isWordExtractionUncertain(wordStr, rawConf, wordLang)
+    );
+    const wordConf = uncertain ? Math.min(62, rawConf) : rawConf;
+
+    let spokenForm = perWordSpoken[idx];
+    const spanCount = perWordCounts[idx];
+    if (useSentenceLevelSlices) {
+      spokenForm =
+        spanCount > 0
+          ? ttsTokens.slice(ttsCursor, ttsCursor + spanCount).join(" ")
+          : "";
+      ttsCursor += spanCount;
+    }
+
+    const normalizedWord = wordStr
+      .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED۔.،؛؟!:"'«»﴿﴾\(\)\[\]\{\}—–\-]/g, "")
+      .trim();
+
+    return {
+      ...prevObj,
+      wordId: `${bookId || "book"}_p${pageNumber}_b${paragraphIndex}_s${sentenceIndex}_w${idx}`,
+      wordIndex: idx,
+      word: wordStr,
+      text: wordStr,
+      normalizedWord: normalizedWord || wordStr,
+      spokenForm,
+      spokenWordCount: spokenForm ? spokenForm.split(/\s+/).filter(Boolean).length : 0,
+      language: wordLang,
+      direction: wordLang === "en" ? "ltr" : "rtl",
+      bookId: bookId || sentence?.bookId || "book",
+      pageNumber,
+      paragraphIndex,
+      paragraphId,
+      lineId: prevObj.lineId || defaultLineId,
+      sentenceIndex,
+      isUncertain: uncertain,
+      verificationStatus: uncertain ? "uncertain" : "verified",
+      confidence: wordConf,
+      startMs: typeof prevObj.startMs === "number" ? prevObj.startMs : null,
+      endMs: typeof prevObj.endMs === "number" ? prevObj.endMs : null,
+      rect: prevObj.rect || null,
+    };
+  });
+
+  const alignedTtsInputText = synchronizedWords
+    .map((w) => w.spokenForm)
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return {
+    words: synchronizedWords,
+    alignedTtsInputText: alignedTtsInputText || ttsInputText || ocrCorrected,
+  };
+}
 
 /**
  * Audit a single sentence across the 10 Quality Assurance criteria.
  */
 export function auditSentenceExtractionQuality(sentence) {
   const text = String(sentence?.ocrCorrectedText || sentence?.originalText || "").trim();
-  const lang = sentence?.language === "ar" ? "ar" : "ur";
+  const lang =
+    sentence?.language === "en"
+      ? "en"
+      : sentence?.language === "ar"
+      ? "ar"
+      : "ur";
 
   if (!text) {
     return {
@@ -1836,6 +2050,7 @@ export function auditSentenceExtractionQuality(sentence) {
       missingLettersWords: [],
       unnaturalRepetitions: [],
       wordOrderAnomalies: [],
+      uncertainWords: [],
       rtlDirectionValid: true,
       ocrComparisonNeeded: true,
       blockTtsExecution: true,
@@ -1853,27 +2068,30 @@ export function auditSentenceExtractionQuality(sentence) {
   const missingLettersWords = [];
   const unnaturalRepetitions = [];
   const wordOrderAnomalies = [];
+  const uncertainWords = [];
   let rtlViolations = 0;
 
   for (let i = 0; i < cleanWords.length; i++) {
     const w = cleanWords[i];
     const bare = w.replace(/[\u064B-\u065F\u0670]/g, "");
 
-    // Check 2: Garbled words (PUA glyphs, replacement chars, mixed Latin+Arabic noise, or repeated identical consonant 4+ times)
+    // Check 2: Garbled words (PUA glyphs, replacement chars, mixed Latin+Arabic noise inside same token, or repeated identical consonant 4+ times)
     if (
       /[\uE000-\uF8FF\uFFFD]/.test(w) ||
       (/[a-zA-Z]/.test(w) && /[\u0600-\u06FF]/.test(w)) ||
       /(.)\1{3,}/.test(bare)
     ) {
       garbledWords.push(w);
+      uncertainWords.push(w);
     }
 
     // Check 3: Missing letters / isolated fragments / orphaned diacritics
     if (
-      (bare.length === 1 && !VALID_SINGLE_LETTER_TOKENS.has(bare)) ||
+      (bare.length === 1 && !VALID_SINGLE_LETTER_TOKENS.has(bare) && bare !== "ﷺ" && bare !== "ﷻ") ||
       /^[\u064B-\u065F\u0670]+$/.test(w)
     ) {
       missingLettersWords.push(w);
+      uncertainWords.push(w);
     }
 
     // Check 4: Unnatural consecutive word repetition (e.g., overlapping PDF text layer)
@@ -1881,33 +2099,37 @@ export function auditSentenceExtractionQuality(sentence) {
       const prevBare = cleanWords[i - 1].replace(/[\u064B-\u065F\u0670]/g, "");
       if (
         bare.length >= 2 &&
-        bare === prevBare &&
+        bare.toLowerCase() === prevBare.toLowerCase() &&
         bare !== "اللہ" &&
         bare !== "الله" &&
         bare !== "آمین" &&
-        bare !== "سند"
+        bare !== "سند" &&
+        bare.toLowerCase() !== "had" &&
+        bare.toLowerCase() !== "that"
       ) {
         unnaturalRepetitions.push(w);
       }
     }
 
-    // Check 6: RTL logical direction & Nastaliq fragmentation check (no word can start with strictly word-final letters ے، ں، ة، ۃ or Do-Chashmi Heh ھ)
-    if (/^[ےںةۃھ]/.test(bare)) {
-      rtlViolations++;
-      if (/^ھ/.test(bare)) {
-        missingLettersWords.push(w);
+    if (lang !== "en") {
+      // Check 6: RTL logical direction & Nastaliq fragmentation check (no word can start with strictly word-final letters ے، ں، ة، ۃ or Do-Chashmi Heh ھ)
+      if (/^[ےںةۃھ]/.test(bare)) {
+        rtlViolations++;
+        uncertainWords.push(w);
+        if (/^ھ/.test(bare)) {
+          missingLettersWords.push(w);
+        }
       }
-    }
 
-    // Check 6b: Mid-word concatenation check (strictly word-final letters ے، ں، ۃ، ة appearing mid-word glued to a following letter)
-    if (/[ےںۃة][\u0621-\u064A\u0671-\u06D3]/.test(bare)) {
-      garbledWords.push(w);
+      // Check 6b: Mid-word concatenation check (strictly word-final letters ے، ں، ۃ، ة appearing mid-word glued to a following letter)
+      if (/[ےںۃة][\u0621-\u064A\u0671-\u06D3]/.test(bare)) {
+        garbledWords.push(w);
+        uncertainWords.push(w);
+      }
     }
   }
 
   // Check 5: Word order anomalies
-  // In Urdu, a genuine complete sentence cannot begin with an isolated postposition like "کا", "کے", "کی", "کو", "نے"
-  // unless it is a cross-page continuation from the previous page.
   if (
     lang === "ur" &&
     cleanWords.length >= 3 &&
@@ -1962,7 +2184,7 @@ export function auditSentenceExtractionQuality(sentence) {
       "تم إيقاف قراءة هذا المقطع تلقائياً لوجود تشوه في استخراج النص — يرجى استخدام المسح البصري (OCR).";
   } else if (hasQualityWarning) {
     userWarningMessage =
-      "تنبيه دقة النص: بعض الكلمات المستخرجة في هذا المقطع قد تحتاج إلى مراجعة بصرية.";
+      "تنبيه دقة النص: بعض الكلمات المستخرجة في هذا المقطع غير مؤكدة وقد تحتاج إلى مراجعة بصرية.";
   }
 
   return {
@@ -1973,6 +2195,7 @@ export function auditSentenceExtractionQuality(sentence) {
     missingLettersWords,
     unnaturalRepetitions,
     wordOrderAnomalies,
+    uncertainWords: [...new Set(uncertainWords)],
     rtlDirectionValid,
     garbledRatio: Math.round(garbledRatio * 100) / 100,
     missingRatio: Math.round(missingRatio * 100) / 100,
@@ -2039,6 +2262,7 @@ export function validateMultiStageExtraction({
   const countMatches = (str, regex) => (str.match(regex) || []).length;
   const countWords = (str) => str.trim().split(/\s+/).filter(Boolean).length;
   const countIsolatedFragments = (str) => {
+    if (language === "en") return 0;
     const tokens = str
       .split(/\s+/)
       .map((w) => w.replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]—–\-\d٠-٩۰-۹\u064B-\u065F\u0670]/g, ""))
@@ -2050,7 +2274,9 @@ export function validateMultiStageExtraction({
     ).length;
   };
   const countConcatenationViolations = (str) =>
-    countMatches(str, /[ےںۃة][\u064B-\u065F\u0670]*[\u0621-\u064A\u0671-\u06D3]/g);
+    language === "en"
+      ? 0
+      : countMatches(str, /[ےںۃة][\u064B-\u065F\u0670]*[\u0621-\u064A\u0671-\u06D3]/g);
 
   // Stage 1: Raw PDF Layer Audit
   const rawPuaCount = countMatches(rawStr, /[\uE000-\uF8FF]/g);
@@ -2139,6 +2365,8 @@ export function validateMultiStageExtraction({
       nastaliqFontStack:
         language === "ur"
           ? "'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', 'Amiri', serif"
+          : language === "en"
+          ? "'Inter', 'Georgia', serif"
           : "'Amiri', 'Traditional Arabic', serif",
       preservedUrduCodepoints,
       fragmentationViolationsCount: lingFragmentsCount,
@@ -2157,7 +2385,8 @@ export function validateMultiStageExtraction({
  * Enrich all sentences on a page with:
  * - Strict 4-Stage Text Provenance (`originalExtractedText`, `ocrCorrectedText`, `linguisticProcessedText`, `ttsInputText`)
  * - Multi-Stage Validation Layer (`multiStageValidation`)
- * - Language-specific Urdu & Arabic linguistic processing
+ * - Language-specific Urdu, Arabic, and English linguistic processing
+ * - 1-to-1 Visual-to-Spoken Word Alignment (`synchronizeSentenceWordsWithSpokenLayer`)
  * - 10-Point Quality Assurance report per sentence and page-wide (`qaReport`)
  */
 export function applyLinguisticAccuracyAndQualityAssurance({
@@ -2204,7 +2433,7 @@ export function applyLinguisticAccuracyAndQualityAssurance({
   let modifiedFromRawSentencesCount = 0;
   const pageGarbledSamples = [];
 
-  const processedSentences = sentences.map((s) => {
+  const processedSentences = sentences.map((s, sIdx) => {
     const rawExtracted = String(
       s.originalExtractedText || s.rawExtractedText || s.originalText || ""
     ).trim();
@@ -2212,11 +2441,15 @@ export function applyLinguisticAccuracyAndQualityAssurance({
       String(s.ocrCorrectedText || s.originalText || rawExtracted).trim()
     );
 
+    const isEnglish = s.language === "en" || s.segmentType === "english_body";
     const isArabic =
-      s.language === "ar" ||
-      s.segmentType === "quran" ||
-      s.segmentType === "hadith" ||
-      s.segmentType === "dua";
+      !isEnglish &&
+      (s.language === "ar" ||
+        s.segmentType === "quran" ||
+        s.segmentType === "hadith" ||
+        s.segmentType === "dua" ||
+        s.segmentType === "arabic_quote");
+    const resolvedLang = isEnglish ? "en" : isArabic ? "ar" : "ur";
 
     let linguisticProcessedText = ocrCorrected;
     let arabicDiacritizedText = null;
@@ -2226,20 +2459,28 @@ export function applyLinguisticAccuracyAndQualityAssurance({
     let ttsInputText = s.cleanedPronunciationText || ocrCorrected;
     let linguisticMeta = {};
 
-    if (isArabic) {
+    if (isEnglish) {
+      linguisticProcessedText = ocrCorrected.replace(/\s+/g, " ").trim();
+      ttsInputText = linguisticProcessedText
+        .replace(/\[\s*\d+\s*\]|\(\s*\d+\s*\)/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      linguisticMeta = {
+        language: "en",
+      };
+    } else if (isArabic) {
       const arRes = processArabicLinguisticsAndVocalization(
         ocrCorrected,
         s.segmentType
       );
       const qUthmani = (s.quranMetadata?.uthmaniText || s.quranMeta?.uthmaniText || "").trim();
+      const isVerifiedQuran = s.segmentType === "quran" && Boolean(s.quranMeta?.verified || s.quranMetadata?.verified);
+      // CRITICAL RULE: Only use qUthmani if the verse passed strict deterministic verification AND matches the book's words
       linguisticProcessedText =
-        s.segmentType === "quran" && qUthmani
+        isVerifiedQuran && qUthmani && s.isQcfMushaf
           ? `﴿${qUthmani.replace(/^[﴿\s]+|[﴾\s]+$/g, "")}﴾`
           : arRes.linguisticProcessedText;
-      arabicDiacritizedText =
-        s.segmentType === "quran" && qUthmani
-          ? `﴿${qUthmani.replace(/^[﴿\s]+|[﴾\s]+$/g, "")}﴾`
-          : arRes.arabicDiacritizedText;
+      arabicDiacritizedText = arRes.arabicDiacritizedText;
       diacritizationLayer = arRes.diacritizationLayer;
       ttsInputText = arRes.ttsInputText;
       linguisticMeta = {
@@ -2265,7 +2506,7 @@ export function applyLinguisticAccuracyAndQualityAssurance({
       ocrCorrectedText: ocrCorrected,
       linguisticProcessedText,
       ttsInputText,
-      language: isArabic ? "ar" : "ur",
+      language: resolvedLang,
       extractionSource,
     });
 
@@ -2287,111 +2528,14 @@ export function applyLinguisticAccuracyAndQualityAssurance({
       allNastaliqPreserved = false;
     }
 
-    // Explicit 10-Stage Pipeline Separation Object:
-    const pipelineStages = {
-      stage1_originalPdfText: rawExtracted,
-      stage2_ocrText: extractionSource === "ocr" ? ocrCorrected : rawExtracted,
-      stage3_verifiedCorrectedText: ocrCorrected,
-      stage4_languageSegmentation: {
-        language: isArabic ? "ar" : "ur",
-        segmentType: s.segmentType || (isArabic ? "arabic_quote" : "urdu_body"),
-        readingEngine:
-          s.segmentType === "quran"
-            ? "quran_engine"
-            : s.segmentType === "hadith"
-            ? "hadith_engine"
-            : isArabic
-            ? "arabic_general_engine"
-            : "urdu_engine",
-      },
-      stage5_arabicDiacritization: isArabic
-        ? {
-            applied: true,
-            originalArabicText: ocrCorrected,
-            diacritizedArabicText: arabicDiacritizedText || linguisticProcessedText,
-            addedMarksCount: diacritizationLayer?.addedMarksCount || 0,
-            preservedMarksCount: diacritizationLayer?.preservedMarksCount || 0,
-            tokensModified: diacritizationLayer?.tokensModified || 0,
-          }
-        : { applied: false, originalArabicText: null, diacritizedArabicText: null },
-      stage6_urduPronunciation: !isArabic
-        ? {
-            applied: true,
-            originalUrduText: ocrCorrected,
-            urduPronunciationText: urduPronunciationText || ttsInputText,
-            homographsResolvedCount: urduPronunciationLayer?.homographsResolvedCount || 0,
-            detectedCompounds: urduPronunciationLayer?.detectedCompounds || [],
-          }
-        : { applied: false, originalUrduText: null, urduPronunciationText: null },
-      stage7_quranVerification:
-        s.segmentType === "quran" || s.quranMetadata
-          ? {
-              isQuran: s.segmentType === "quran",
-              verified: Boolean(s.quranMetadata?.verified),
-              surahNumber: s.quranMetadata?.surahNumber || null,
-              surahName: s.quranMetadata?.surahName || null,
-              ayahNumber: s.quranMetadata?.ayahNumber || null,
-              uthmaniText: s.quranMetadata?.uthmaniText || arabicDiacritizedText || null,
-              ttsBlockedForQuran: s.segmentType === "quran",
-            }
-          : { isQuran: false, verified: false, ttsBlockedForQuran: false },
-      stage8_hadithProcessing:
-        s.segmentType === "hadith"
-          ? {
-              isHadith: true,
-              matnSeparatedFromCommentary: true,
-              diacritizedMatnText: arabicDiacritizedText || linguisticProcessedText,
-              ttsReadyHadithText: ttsInputText,
-            }
-          : { isHadith: false },
-      stage9_ttsReadyText: ttsInputText,
-      stage10_audioGeneration: {
-        engine:
-          s.segmentType === "quran" && s.quranMetadata?.verified
-            ? "quran_recorded_recitation"
-            : isArabic
-            ? "arabic_neural_male_tts"
-            : "urdu_neural_male_tts",
-        voiceId:
-          s.segmentType === "quran" && s.quranMetadata?.verified
-            ? "Saood_ash-Shuraym_128kbps"
-            : isArabic
-            ? "ar-SA-HamedNeural"
-            : "ur-PK-AsadNeural",
-      },
-    };
-
-    const sentenceWithStages = {
+    const preAuditSentence = {
       ...s,
-      // Strict Multi-Stage Text Provenance & Independent Diacritization/Pronunciation Layers:
+      language: resolvedLang,
       originalExtractedText: rawExtracted,
       ocrCorrectedText: ocrCorrected,
-      linguisticProcessedText,
-      arabicDiacritizedText: isArabic ? arabicDiacritizedText : null,
-      urduPronunciationText: !isArabic ? urduPronunciationText : null,
-      diacritizationLayer,
-      urduPronunciationLayer,
-      ttsInputText,
-      pipelineStages,
-      textProvenance: {
-        originalExtractedText: rawExtracted,
-        ocrCorrectedText: ocrCorrected,
-        linguisticProcessedText,
-        arabicDiacritizedText: isArabic ? arabicDiacritizedText : null,
-        urduPronunciationText: !isArabic ? urduPronunciationText : null,
-        ttsInputText,
-        extractionSource,
-      },
-      multiStageValidation,
-      // Backward-compatible display & TTS bindings:
-      // Display text (`originalText`) is ALWAYS `ocrCorrectedText` (exact book words, zero speculative rewriting).
-      // Spoken text (`cleanedPronunciationText`) is ALWAYS `ttsInputText` (phonetically & contextually prepared for TTS).
       originalText: ocrCorrected,
-      cleanedPronunciationText: ttsInputText,
-      linguisticMeta,
     };
-
-    const qa = auditSentenceExtractionQuality(sentenceWithStages);
+    const qa = auditSentenceExtractionQuality(preAuditSentence);
     totalConfidence += qa.extractionConfidence;
     garbledWordsCount += qa.garbledWords.length;
     missingLettersCount += qa.missingLettersWords.length;
@@ -2403,8 +2547,185 @@ export function applyLinguisticAccuracyAndQualityAssurance({
       pageGarbledSamples.push(...qa.garbledWords.slice(0, 2));
     }
 
+    // Synchronize visual words 1-to-1 with spoken forms and assign stable IDs & uncertainty status
+    const { words: synchronizedWords, alignedTtsInputText } =
+      synchronizeSentenceWordsWithSpokenLayer({
+        sentence: s,
+        bookId: s.bookId || "book",
+        pageNumber,
+        sentenceIndex: s.sentenceIndex ?? sIdx,
+        ocrCorrected,
+        ttsInputText,
+        language: resolvedLang,
+        qa,
+      });
+
+    const hasUncertainWords =
+      synchronizedWords.some((w) => w.isUncertain) ||
+      qa.uncertainWords.length > 0 ||
+      qa.extractionConfidence < 75;
+    const textVerificationStatus = qa.blockTtsExecution
+      ? "blocked_corrupted"
+      : hasUncertainWords
+      ? "uncertain"
+      : "verified";
+
+    const quranVerificationStatus =
+      s.segmentType === "quran" || s.hasQuranBrackets
+        ? s.quranMeta?.verified || s.quranMetadata?.verified
+          ? "verified"
+          : "unverified"
+        : "not_applicable";
+
+    const readingEngineId =
+      s.segmentType === "quran" && (s.quranMeta?.verified || s.quranMetadata?.verified)
+        ? "quran_engine"
+        : s.segmentType === "quran"
+        ? "quran_unverified_blocked"
+        : s.segmentType === "hadith" || s.segmentType === "dua"
+        ? "hadith_engine"
+        : isEnglish
+        ? "english_engine"
+        : isArabic
+        ? "arabic_general_engine"
+        : "urdu_engine";
+
+    // Explicit Unified Pipeline Separation Object:
+    const pipelineStages = {
+      stage1_originalPdfText: rawExtracted,
+      stage2_ocrText: extractionSource === "ocr" ? ocrCorrected : rawExtracted,
+      stage3_verifiedCorrectedText: ocrCorrected,
+      stage4_languageSegmentation: {
+        language: resolvedLang,
+        segmentType:
+          s.segmentType ||
+          (isEnglish ? "english_body" : isArabic ? "arabic_quote" : "urdu_body"),
+        readingEngine: readingEngineId,
+      },
+      stage5_arabicDiacritization: isArabic
+        ? {
+            applied: true,
+            originalArabicText: ocrCorrected,
+            diacritizedArabicText: arabicDiacritizedText || linguisticProcessedText,
+            addedMarksCount: diacritizationLayer?.addedMarksCount || 0,
+            preservedMarksCount: diacritizationLayer?.preservedMarksCount || 0,
+            tokensModified: diacritizationLayer?.tokensModified || 0,
+          }
+        : { applied: false, originalArabicText: null, diacritizedArabicText: null },
+      stage6_urduPronunciation:
+        resolvedLang === "ur"
+          ? {
+              applied: true,
+              originalUrduText: ocrCorrected,
+              urduPronunciationText: urduPronunciationText || alignedTtsInputText,
+              homographsResolvedCount:
+                urduPronunciationLayer?.homographsResolvedCount || 0,
+              detectedCompounds: urduPronunciationLayer?.detectedCompounds || [],
+            }
+          : { applied: false, originalUrduText: null, urduPronunciationText: null },
+      stage7_quranVerification:
+        s.segmentType === "quran" || s.quranMetadata || s.quranMeta
+          ? {
+              isQuran: s.segmentType === "quran",
+              verified: Boolean(s.quranMetadata?.verified || s.quranMeta?.verified),
+              status: quranVerificationStatus,
+              surahNumber:
+                s.quranMetadata?.surahNumber || s.quranMeta?.surahNumber || null,
+              surahName:
+                s.quranMetadata?.surahName || s.quranMeta?.surahName || null,
+              ayahNumber:
+                s.quranMetadata?.ayahNumber || s.quranMeta?.ayahNumber || null,
+              uthmaniText:
+                s.quranMetadata?.uthmaniText ||
+                s.quranMeta?.uthmaniText ||
+                arabicDiacritizedText ||
+                null,
+              ttsBlockedForQuran: s.segmentType === "quran",
+            }
+          : {
+              isQuran: false,
+              verified: false,
+              status: "not_applicable",
+              ttsBlockedForQuran: false,
+            },
+      stage8_hadithProcessing:
+        s.segmentType === "hadith"
+          ? {
+              isHadith: true,
+              matnSeparatedFromCommentary: true,
+              diacritizedMatnText:
+                arabicDiacritizedText || linguisticProcessedText,
+              ttsReadyHadithText: alignedTtsInputText,
+            }
+          : { isHadith: false },
+      stage9_ttsReadyText: alignedTtsInputText,
+      stage10_audioGeneration: {
+        engine:
+          s.segmentType === "quran" &&
+          (s.quranMetadata?.verified || s.quranMeta?.verified)
+            ? "quran_recorded_recitation"
+            : s.segmentType === "quran"
+            ? "quran_unverified_blocked"
+            : isEnglish
+            ? "english_neural_male_tts"
+            : isArabic
+            ? "arabic_neural_male_tts"
+            : "urdu_neural_male_tts",
+        voiceId:
+          s.segmentType === "quran" &&
+          (s.quranMetadata?.verified || s.quranMeta?.verified)
+            ? "Saood_ash-Shuraym_128kbps"
+            : s.segmentType === "quran"
+            ? "blocked_unverified_quran"
+            : isEnglish
+            ? "en-US-AndrewNeural"
+            : isArabic
+            ? "ar-SA-HamedNeural"
+            : "ur-PK-AsadNeural",
+      },
+    };
+
+    const paragraphIndex = s.paragraphIndex ?? s.blockIndex ?? 0;
+    const paragraphId = s.paragraphId || `${s.bookId || "book"}_p${pageNumber}_para${paragraphIndex}`;
+    const lineId = s.lineId || synchronizedWords[0]?.lineId || `${s.bookId || "book"}_p${pageNumber}_para${paragraphIndex}_line0`;
+
     return {
-      ...sentenceWithStages,
+      ...s,
+      bookId: s.bookId || "book",
+      pageNumber,
+      paragraphIndex,
+      paragraphId,
+      lineId,
+      language: resolvedLang,
+      detectedLanguage: resolvedLang,
+      direction: isEnglish ? "ltr" : "rtl",
+      engineId: readingEngineId,
+      textVerificationStatus,
+      quranVerificationStatus,
+      isUncertain: hasUncertainWords,
+      originalExtractedText: rawExtracted,
+      ocrCorrectedText: ocrCorrected,
+      linguisticProcessedText,
+      arabicDiacritizedText: isArabic ? arabicDiacritizedText : null,
+      urduPronunciationText: resolvedLang === "ur" ? urduPronunciationText : null,
+      diacritizationLayer,
+      urduPronunciationLayer,
+      ttsInputText: alignedTtsInputText,
+      pipelineStages,
+      textProvenance: {
+        originalExtractedText: rawExtracted,
+        ocrCorrectedText: ocrCorrected,
+        linguisticProcessedText,
+        arabicDiacritizedText: isArabic ? arabicDiacritizedText : null,
+        urduPronunciationText: resolvedLang === "ur" ? urduPronunciationText : null,
+        ttsInputText: alignedTtsInputText,
+        extractionSource,
+      },
+      multiStageValidation,
+      originalText: ocrCorrected,
+      cleanedPronunciationText: alignedTtsInputText,
+      words: synchronizedWords,
+      linguisticMeta,
       qaAudit: qa,
       extractionConfidence: qa.extractionConfidence,
       blockTtsExecution: qa.blockTtsExecution,
@@ -2431,7 +2752,7 @@ export function applyLinguisticAccuracyAndQualityAssurance({
     userWarningMessage = `تنبيه مراجعة الجودة: تم حجب ${blockedSentencesCount} مقطع شديد التشوه من القراءة الصوتية لضمان عدم نطق نص غير سليم.`;
   } else if (hasQualityWarning) {
     userWarningMessage =
-      "تنبيه مراجعة الجودة: ثقة استخراج النص في هذه الصفحة متوسطة؛ يوصى بالمطابقة البصرية مع الصفحة الأصلية.";
+      "تنبيه مراجعة الجودة: توجد كلمات غير مؤكدة في هذه الصفحة؛ تم وضع علامة عليها للمراجعة البصرية.";
   }
 
   const qaReport = {

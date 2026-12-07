@@ -292,14 +292,17 @@ export async function resolveYoutubeDirectStreamUrl(videoId) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), 2200);
   try {
     const res = await fetch(
       apiUrl(`/api/youtube-stream?id=${encodeURIComponent(videoId)}`),
       { signal: controller.signal }
     );
     clearTimeout(timer);
-    if (!res.ok) return null;
+    if (!res.ok) {
+      clientStreamCache.set(videoId, { url: null, expiresAt: Date.now() + 2 * 60 * 1000 });
+      return null;
+    }
     const data = await res.json();
     if (data?.success && (data.proxyUrl || data.url || data.streamUrl)) {
       const resolvedUrl = apiUrl(data.proxyUrl || data.url || data.streamUrl);
@@ -309,6 +312,7 @@ export async function resolveYoutubeDirectStreamUrl(videoId) {
       });
       return resolvedUrl;
     }
+    clientStreamCache.set(videoId, { url: null, expiresAt: Date.now() + 2 * 60 * 1000 });
   } catch {
     clearTimeout(timer);
   }

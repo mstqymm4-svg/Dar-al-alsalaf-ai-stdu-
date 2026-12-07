@@ -37,6 +37,8 @@ import {
   PAUSE_TYPES,
 } from "./linguisticLinker";
 import {
+  applyUrduGluedWordRepairs,
+  detectTokenLanguageCode,
   processUrduLinguisticsAndPhonetics,
   processArabicLinguisticsAndVocalization,
   diacritizeArabicContextually,
@@ -50,6 +52,8 @@ export {
   refineSentencesLinguistically,
   enrichPageWithLinguisticStructure,
   PAUSE_TYPES,
+  applyUrduGluedWordRepairs,
+  detectTokenLanguageCode,
   processUrduLinguisticsAndPhonetics,
   processArabicLinguisticsAndVocalization,
   diacritizeArabicContextually,
@@ -260,12 +264,22 @@ export function isSampleWaswasaBook(bookId, bookMetadata) {
 export function canonicalizeTextForLanguage(text, language = "ur") {
   if (!text) return "";
   const s = String(text);
-  const isArabic = language === "ar" || String(language).startsWith("ar");
+  const langStr = String(language || "").toLowerCase();
+  if (langStr === "en" || langStr.startsWith("en")) {
+    try {
+      return s.normalize("NFC");
+    } catch {
+      return s;
+    }
+  }
+  const isArabic = langStr === "ar" || langStr.startsWith("ar");
 
   if (isArabic) {
     return s
       .replace(/\u06C1/g, "\u0647") // ہ (Heh Goal) -> ه (Arabic Heh)
       .replace(/\u06A9/g, "\u0643") // ک (Keheh) -> ك (Arabic Kaf)
+      .replace(/(^|\s)(تعال|عل|إل|ال|صل|حت|مت|بل|سع|يرض|هد|موس|عيس|أعل|أدن|أول|أخر|كبر|صغر)\u06CC\u0670?(?=\s|$|[۔.،؛؟!:])/g, "$1$2\u0649")
+      .replace(/\u06CC\u0670(?=\s|$|[۔.،؛؟!:])/g, "\u0649")
       .replace(/\u06CC/g, "\u064A") // ی (Farsi Yeh) -> ي (Arabic Yeh)
       .replace(/\u06D2/g, "\u0649") // ے (Bari Ye) -> ى (Alef Maksura)
       .replace(/[\u06C2\u06C3]/g, "\u0629") // ۂ / ۃ -> ة (Teh Marbuta)
@@ -671,6 +685,22 @@ export function rejoinFragmentedUrduArabicLetters(inputText) {
 /**
  * Stage 3C: Validate Urdu/Arabic Text Before TTS (including Lexical & Orthographic Gibberish Check)
  */
+export function detectIsEnglishScript(text) {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  const latinChars = (s.match(/[a-zA-Z]/g) || []).length;
+  const rtlChars = (s.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+  return latinChars > 0 && latinChars > rtlChars;
+}
+
+export function detectPrimaryLanguage(text) {
+  const s = String(text || "").trim();
+  if (!s) return "ar";
+  if (detectIsEnglishScript(s)) return "en";
+  if (detectIsUrduScript(s)) return "ur";
+  return "ar";
+}
+
 export function validateUrduArabicText(rawText) {
   const repaired = rejoinFragmentedUrduArabicLetters(rawText);
   const clean = repaired.replace(/\s+/g, " ").trim();
@@ -686,7 +716,10 @@ export function validateUrduArabicText(rawText) {
     };
   }
 
-  const hasValidScript = /[\u0600-\u06FF\u0750-\u077F]/.test(clean);
+  const rtlChars = (clean.match(/[\u0600-\u06FF\u0750-\u077F]/g) || []).length;
+  const latinChars = (clean.match(/[a-zA-Z]/g) || []).length;
+  const hasValidScript = rtlChars > 0 || latinChars >= 2;
+  const isPredominantlyEnglish = latinChars > rtlChars && latinChars >= 2;
   const puaMatches = (clean.match(/[\uE000-\uF8FF\uFFFD]/g) || []).length;
 
   const words = clean
@@ -699,22 +732,25 @@ export function validateUrduArabicText(rawText) {
       isValid: false,
       repairedText: clean,
       errorCode: "INVALID_TEXT",
-      reason: "لا يحتوي النص على حروف عربية أو أردية صالحة",
+      reason: "لا يحتوي النص على حروف عربية أو أردية أو إنجليزية صالحة",
       singleLetterRatio: 1,
       avgWordLength: 0,
     };
   }
 
   const singleLetterWords = words.filter(
-    (w) => w.length === 1 && w !== "و"
+    (w) => w.length === 1 && w !== "و" && !/^[aAiI]$/.test(w)
   ).length;
   const singleLetterRatio = singleLetterWords / Math.max(1, words.length);
   const totalChars = words.reduce((acc, w) => acc + w.length, 0);
   const avgWordLength = totalChars / Math.max(1, words.length);
 
-  // Check lexical & orthographic plausibility to detect legacy non-Unicode font mapping gibberish
-  const plausibility = scoreRtlPlausibility(clean);
+  // Check lexical & orthographic plausibility to detect legacy non-Unicode font mapping gibberish on RTL text
+  const plausibility = isPredominantlyEnglish
+    ? { score: 10, recognizedWords: words.length, initialFinalViolations: 0 }
+    : scoreRtlPlausibility(clean);
   const isFontEncodingGibberish =
+    !isPredominantlyEnglish &&
     words.length >= 6 &&
     (plausibility.score < -4 ||
       (plausibility.recognizedWords === 0 && words.length >= 8) ||
@@ -739,8 +775,8 @@ export function validateUrduArabicText(rawText) {
 }
 
 /**
- * 1. Normalize Urdu/Arabic Unicode characters for TTS pronunciation without changing author's wording.
- *    If `targetLang` ('ar' | 'ur') is known, canonicalizes characters to that language's standard Unicode block.
+ * 1. Normalize Urdu/Arabic/English Unicode characters for TTS pronunciation without changing author's wording.
+ *    If `targetLang` ('ar' | 'ur' | 'en') is known, canonicalizes characters to that language's standard Unicode block.
  */
 export function normalizeUrduTextForPronunciation(rawText, targetLang = null) {
   if (!rawText) return "";
@@ -758,7 +794,12 @@ export function normalizeUrduTextForPronunciation(rawText, targetLang = null) {
     .replace(/\s+([۔.،؛؟!:])/g, "$1")
     .trim();
 
-  const resolvedLang = targetLang || (detectIsUrduScript(s) ? "ur" : "ar");
+  const resolvedLang =
+    targetLang ||
+    (detectIsEnglishScript(s) ? "en" : detectIsUrduScript(s) ? "ur" : "ar");
+  if (resolvedLang === "ur" || resolvedLang === "ur-PK") {
+    s = applyUrduGluedWordRepairs(s);
+  }
   return canonicalizeTextForLanguage(s, resolvedLang);
 }
 
@@ -774,6 +815,7 @@ export function normalizeUrduTextForPronunciation(rawText, targetLang = null) {
 export function detectIsUrduScript(text) {
   const s = normalizePresentationFormsAndUrduChars(String(text || ""));
   if (!s) return false;
+  if (detectIsEnglishScript(s)) return false;
 
   // Normalize Indo-Pak/Arabic variants (ك -> ک, ى/ي -> ی, ه -> ہ) before matching exclusive Urdu words
   // EXCEPT Arabic pronoun "هو" ("ه" + "و") so Arabic sentences like "الإخلاص هو حقيقة الدين" are never misclassified as Urdu "ہو"!
@@ -866,7 +908,7 @@ export function detectIsUrduScript(text) {
 
 /**
  * 3. Detect language and Islamic text category of a sentence or segment
- *    Returns: { language: 'ur' | 'ar', segmentType: 'quran' | 'hadith' | 'dua' | 'arabic_quote' | 'urdu_body' | 'heading' | 'footnote' }
+ *    Returns: { language: 'ur' | 'ar' | 'en', segmentType: 'quran' | 'hadith' | 'dua' | 'arabic_quote' | 'urdu_body' | 'english_body' | 'heading' | 'footnote' }
  */
 export function classifyTextSegment(text, hintType = "") {
   const clean = rejoinFragmentedUrduArabicLetters(String(text || "")).trim();
@@ -874,16 +916,26 @@ export function classifyTextSegment(text, hintType = "") {
     return { language: "ar", segmentType: "arabic_quote" };
   }
 
+  const isEnglish = detectIsEnglishScript(clean);
+  if (isEnglish) {
+    if (hintType === "heading" || hintType === "footnote") {
+      return { language: "en", segmentType: hintType };
+    }
+    return { language: "en", segmentType: "english_body" };
+  }
+
   const isUrdu = detectIsUrduScript(clean);
   const cleanNoTashkeel = clean
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, "")
     .replace(/\u0671/g, "ا");
 
-  // 1. Explicit Quranic brackets ﴿ ... ﴾ or canonical Quran verse phrase
+  // 1. Explicit Quranic brackets ﴿ ... ﴾ or pure canonical Quran verse phrase (without attached Tafsir/commentary)
+  const hasExplicitTafsirTransition =
+    /(?:^|\s)(?:أي|يعني|ومعناه|تفسيره|والمراد\s+بقوله|المعنى|الشرح)\s*[:：]/.test(cleanNoTashkeel);
   if (
-    /﴿[^﴾]{4,}﴾/.test(clean) ||
-    (hintType === "quran" && !isUrdu) ||
-    (!isUrdu && containsCanonicalQuranPhrase(clean))
+    (!hasExplicitTafsirTransition && /﴿[^﴾]{4,}﴾/.test(clean)) ||
+    (hintType === "quran" && !isUrdu && !hasExplicitTafsirTransition) ||
+    (!isUrdu && !hasExplicitTafsirTransition && containsCanonicalQuranPhrase(clean))
   ) {
     return { language: "ar", segmentType: "quran" };
   }
@@ -960,8 +1012,14 @@ function normalizeForQuickArabicMatch(str) {
 }
 
 function containsCanonicalQuranPhrase(text) {
-  const norm = normalizeForQuickArabicMatch(text);
-  return CANONICAL_QURAN_SUBSTRINGS.some((p) => norm.includes(p));
+  const norm = normalizeForQuickArabicMatch(text)
+    .replace(/[﴿﴾«»"'\(\)\[\]\{\}۔.،؛؟!:—–-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return false;
+  return CANONICAL_QURAN_SUBSTRINGS.some(
+    (p) => norm === p || (norm.includes(p) && norm.length <= p.length + 14)
+  );
 }
 
 function hasSpeakableLetters(str) {
@@ -1001,12 +1059,28 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
     new RegExp(STRICT_URDU_ONLY_CHARS_REGEX.source).test(rawWithoutQuotes) ||
     new RegExp(EXCLUSIVE_URDU_WORDS_REGEX.source).test(rawUrNorm);
 
-  // Pre-step 1: If a line contains an em-dash `—` or `–` separating an Arabic clause from an Urdu clause
-  // (e.g. "كيف تنقذ نفسك من ورطة الوسوسة؟ — وسوسے کے جال سے نجات کا نبوی منہج"), replace the dash with a sentence break
+  // Pre-step 0: If an unbracketed Quranic verse is preceded by an introducer ("قال الله تعالى:", "قوله تعالى:")
+  // or followed by explicit Tafsir ("أي:", "يعني:", "ومعناه:", "تفسيره:"), wrap the pure Quranic clause in ﴿...﴾
+  // so it is cleanly separated from the introducer and the Tafsir commentary!
+  if (!rawText.includes("﴿") && !blockContainsUrdu && !detectIsEnglishScript(rawText)) {
+    rawText = rawText.replace(
+      /((?:قال\s+الله\s+تعالى|قوله\s+تعالى|قال\s+سبحانه(?:\s+وتعالى)?|في\s+قوله\s+تعالى)\s*[:：]\s*)([^۔.؟!\n:：]{10,}?)(\s+(?:أي|يعني|ومعناه|تفسيره|والمراد)\s*[:：]\s*.*|[۔.؟!\n]|$)/g,
+      (full, intro, verseCand, tail) => {
+        const cleanCand = verseCand.replace(/[،؛۔.]+$/, "").trim();
+        if (cleanCand.split(/\s+/).length >= 3) {
+          return `${intro}﴿${cleanCand}﴾${tail || ""}`;
+        }
+        return full;
+      }
+    );
+  }
+
+  // Pre-step 1: If a line contains an em-dash `—` or `–` separating clauses of different languages
+  // (e.g. Arabic <-> Urdu, Arabic <-> English, Urdu <-> English), replace the dash with a sentence break
   if (/\s+[—–-]\s+/.test(rawText)) {
     const dashParts = rawText.split(/\s+[—–-]\s+/).filter(Boolean);
-    if (dashParts.length === 2 && detectIsUrduScript(dashParts[0]) !== detectIsUrduScript(dashParts[1])) {
-      rawText = `${dashParts[0].replace(/[۔.؟!]+$/, "")}۔\n${dashParts[1]}`;
+    if (dashParts.length === 2 && detectPrimaryLanguage(dashParts[0]) !== detectPrimaryLanguage(dashParts[1])) {
+      rawText = `${dashParts[0].replace(/[۔.؟!]+$/, "")}.\n${dashParts[1]}`;
     }
   }
 
@@ -1018,7 +1092,7 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       /((?:فرمایا|ارشاد ہے|حدیث میں ہے|دعا ہے|پوچھا)\s*[:：]\s*)(?![«﴿"“])([^۔.؟!\n﴿﴾«»]{8,}[۔.؟!]?)/g,
       (full, intro, clause) => {
         const cleanClause = clause.replace(/[۔.؟!»]+$/, "").trim();
-        if (!detectIsUrduScript(cleanClause)) {
+        if (!detectIsUrduScript(cleanClause) && !detectIsEnglishScript(cleanClause)) {
           return `${intro}«${cleanClause}»۔ `;
         }
         return full;
@@ -1029,7 +1103,7 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       /(^|[۔.:\n]\s*)([^«»﴿﴾\n۔.]{12,}»)/g,
       (full, lead, innerWithClose) => {
         const cleanInner = innerWithClose.replace(/»$/, "").trim();
-        if (!detectIsUrduScript(cleanInner) && cleanInner.length >= 12) {
+        if (!detectIsUrduScript(cleanInner) && !detectIsEnglishScript(cleanInner) && cleanInner.length >= 12) {
           return `${lead}«${cleanInner}»`;
         }
         return full;
@@ -1074,7 +1148,13 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
             new RegExp(STRICT_URDU_ONLY_CHARS_REGEX.source).test(before) ||
             new RegExp(EXCLUSIVE_URDU_WORDS_REGEX.source).test(beforeUrNorm);
           const beforeWordCount = before.split(/\s+/).filter(Boolean).length;
-          if (!beforeHasUrdu && !detectIsUrduScript(innerCheck) && beforeWordCount <= 28) {
+          if (
+            !beforeHasUrdu &&
+            !detectIsEnglishScript(before) &&
+            !detectIsUrduScript(innerCheck) &&
+            !detectIsEnglishScript(innerCheck) &&
+            beforeWordCount <= 28
+          ) {
             const combinedAr = `${before} ${token.replace(/[۔.؟!،؛]+$/, "").trim()}`;
             const combinedNoTashkeel = combinedAr.replace(/[\u064B-\u065F\u0670]/g, "");
             const isDuaCtx =
@@ -1153,7 +1233,10 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
         .trim();
       const innerNoTashkeel = inner.replace(/[\u064B-\u065F\u0670]/g, "");
       const isInnerUrdu = detectIsUrduScript(inner);
-      if (!isInnerUrdu) {
+      const isInnerEnglish = detectIsEnglishScript(inner);
+      if (isInnerEnglish) {
+        parts.push({ text: inner, forcedType: "english_body" });
+      } else if (!isInnerUrdu) {
         const precedingText = rawText.slice(
           Math.max(0, match.index - 90),
           match.index
@@ -1200,7 +1283,11 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
     const nextP = parts[pi + 1];
     if (!curP.forcedType && !nextP.forcedType) {
       const curWords = curP.text.trim().split(/\s+/).filter(Boolean);
-      if (curWords.length <= 2 && !/[۔.؟!]$/.test(curP.text.trim())) {
+      if (
+        curWords.length <= 2 &&
+        !/[۔.؟!]$/.test(curP.text.trim()) &&
+        detectPrimaryLanguage(curP.text) === detectPrimaryLanguage(nextP.text)
+      ) {
         nextP.text = `${curP.text.trim()} ${nextP.text.trim()}`;
         curP.text = "";
       }
@@ -1257,16 +1344,25 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
     if (
       part.forcedType === "hadith" ||
       part.forcedType === "dua" ||
-      part.forcedType === "arabic_quote"
+      part.forcedType === "arabic_quote" ||
+      part.forcedType === "english_body"
     ) {
-      sentences.push(
-        buildSentenceObject(
-          part.text,
-          { ...block, blockType: part.forcedType },
-          blockIndex,
-          part.forcedType
-        )
-      );
+      const subSegs = splitMixedLanguageSubSegments(part.text, {
+        ...block,
+        blockType: part.forcedType,
+      });
+      for (const sub of subSegs) {
+        if (sub && sub.text && hasSpeakableLetters(sub.text)) {
+          sentences.push(
+            buildSentenceObject(
+              sub.text,
+              { ...block, blockType: sub.forcedType || part.forcedType },
+              blockIndex,
+              sub.forcedType || part.forcedType
+            )
+          );
+        }
+      }
       continue;
     }
 
@@ -1286,8 +1382,8 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       .filter((c) => c && hasSpeakableLetters(c));
 
     // Step 2: Intra-sentence & intra-paragraph mixed-language splitter:
-    // If any chunk contains an inline transition between Urdu and Arabic (or Hadith matn + trailing Takhrij/Commentary),
-    // split it into ordered language-accurate sub-segments so Arabic is NEVER sent to Urdu TTS or vice versa.
+    // If any chunk contains an inline transition between Urdu, Arabic, and/or English (or Hadith matn + trailing Takhrij/Commentary),
+    // split it into ordered language-accurate sub-segments so each language is routed to its dedicated voice engine.
     const rawChunks = [];
     for (const ic of initialChunks) {
       const subSegs = splitMixedLanguageSubSegments(ic, block);
@@ -1311,13 +1407,13 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
         continue;
       }
 
-      const bufferIsUrdu = detectIsUrduScript(buffer);
-      const chunkIsUrdu = detectIsUrduScript(chunk);
-      const sameLanguage = bufferIsUrdu === chunkIsUrdu;
+      const bufferLang = detectPrimaryLanguage(buffer);
+      const chunkLang = detectPrimaryLanguage(chunk);
+      const sameLanguage = bufferLang === chunkLang;
       const sameForcedType = bufferForcedType === chunkForcedType;
       const bufferNoTash = buffer.replace(/[\u064B-\u065F\u0670]/g, "");
       const chunkNoTash = chunk.replace(/[\u064B-\u065F\u0670]/g, "");
-      const bufferIsHadith = HADITH_ARABIC_MARKER_REGEX.test(bufferNoTash);
+      const bufferIsHadith = bufferLang === "ar" && HADITH_ARABIC_MARKER_REGEX.test(bufferNoTash);
       const chunkIsCommentary =
         /^(?:وفي\s+هذا\s+الحديث|وهذا\s+الحديث\s+يدل|ومعنى\s+(?:الحديث|قوله)|قوله\s*[:：]|الشرح\s*[:：]|تفسيره\s*[:：]|المعنى\s*[:：]|فائدة\s*[:：]|تنبيه\s*[:：]|دل\s+هذا\s+الحديث|فيه\s+دليل\s+على)/.test(
           chunkNoTash
@@ -1349,8 +1445,9 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
       }
     }
     if (buffer && hasSpeakableLetters(buffer)) {
+      const bufferLang = detectPrimaryLanguage(buffer);
       const bufferNoTash = buffer.replace(/[\u064B-\u065F\u0670]/g, "");
-      const bufferIsHadith = HADITH_ARABIC_MARKER_REGEX.test(bufferNoTash);
+      const bufferIsHadith = bufferLang === "ar" && HADITH_ARABIC_MARKER_REGEX.test(bufferNoTash);
       sentences.push(
         buildSentenceObject(
           buffer,
@@ -1367,8 +1464,7 @@ export function segmentBlockIntoSentences(block, blockIndex = 0) {
 
 /**
  * Multi-Level Intra-Sentence & Intra-Paragraph Language Splitter:
- * Detects transitions between Urdu and Arabic within the same sentence/clause
- * (e.g., Urdu commentary + unquoted Arabic Hadith/quote/dua, or Arabic Hadith + trailing Takhrij/Urdu/Arabic explanation)
+ * Detects transitions between Urdu, Arabic, and English within the same sentence/clause
  * and splits them into ordered, single-language sub-segments.
  *
  * CRITICAL RULE:
@@ -1382,15 +1478,48 @@ const SHARED_HONORIFIC_OR_DIVINE_TOKEN_REGEX =
 function splitMixedLanguageSubSegments(chunkText, block = null) {
   const cleaned = String(chunkText || "").trim();
   if (!cleaned) return [];
+
+  // 0a. If a sentence has an explicit Arabic/Urdu vs English script switch (even in headings or short sentences),
+  // split at the Latin <-> RTL script transition so English words are NEVER read by an Arabic/Urdu voice or vice versa!
+  const hasLatinWords = /[a-zA-Z]{2,}/.test(cleaned);
+  const hasRtlWords = /[\u0621-\u065F\u0670-\u06D3\u0750-\u077F]/.test(cleaned);
+  if (hasLatinWords && hasRtlWords) {
+    const rawTokens = cleaned.split(/\s+/).filter(Boolean);
+    const scriptRuns = [];
+    for (const tk of rawTokens) {
+      const isLat = /[a-zA-Z]/.test(tk) && !/[\u0600-\u06FF\u0750-\u077F]/.test(tk);
+      const isRtl = /[\u0600-\u06FF\u0750-\u077F]/.test(tk);
+      const scriptType = isLat ? "en" : isRtl ? "rtl" : scriptRuns.length > 0 ? scriptRuns[scriptRuns.length - 1].scriptType : "rtl";
+      if (scriptRuns.length === 0 || scriptRuns[scriptRuns.length - 1].scriptType !== scriptType) {
+        scriptRuns.push({ scriptType, tokens: [tk] });
+      } else {
+        scriptRuns[scriptRuns.length - 1].tokens.push(tk);
+      }
+    }
+    if (scriptRuns.length > 1) {
+      const out = [];
+      for (const sr of scriptRuns) {
+        const subText = sr.tokens.join(" ").trim();
+        if (!hasSpeakableLetters(subText)) continue;
+        if (sr.scriptType === "en") {
+          out.push({ text: subText, forcedType: "english_body" });
+        } else {
+          out.push(...splitMixedLanguageSubSegments(subText, block));
+        }
+      }
+      if (out.length > 0) return out;
+    }
+  }
+
   if (block?.blockType === "heading") {
     return [{ text: cleaned, forcedType: null }];
   }
 
-  // 0. If an unquoted Arabic sentence contains BOTH a Hadith Matn AND an explicit Arabic Commentary (شرح) transition
+  // 0b. If an unquoted Arabic sentence contains BOTH a Hadith Matn AND an explicit Arabic Commentary (شرح) transition
   // (e.g. "قال رسول الله ﷺ: إنما الأعمال بالنيات، وفي هذا الحديث دليل على أن الإخلاص شرط..."),
   // split the Hadith segment cleanly from the Arabic commentary segment (`arabic_quote`)!
   const cleanedNoTash = cleaned.replace(/[\u064B-\u065F\u0670]/g, "");
-  if (!detectIsUrduScript(cleaned) && HADITH_ARABIC_MARKER_REGEX.test(cleanedNoTash)) {
+  if (!detectIsUrduScript(cleaned) && !detectIsEnglishScript(cleaned) && HADITH_ARABIC_MARKER_REGEX.test(cleanedNoTash)) {
     const commentarySplitMatch = cleaned.match(
       /^(.*?(?:رواه\s+[^\s،.۔]+(?:\s+و[^\s،.۔]+)?|متفق\s+عليه|أخرجه\s+[^\s،.۔]+|»[۔.،؛]?|[^،.۔]{10,}[،.۔؛]))\s+((?:وفي\s+هذا\s+الحديث|وهذا\s+الحديث\s+يدل|ومعنى\s+(?:الحديث|قوله)|قوله\s*[:：]|الشرح\s*[:：]|المعنى\s*[:：]|فائدة\s*[:：]|تنبيه\s*[:：]|دل\s+هذا\s+الحديث|فيه\s+دليل\s+على)\s+.*)$/
     );
@@ -1425,6 +1554,7 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
   const classifyTokenLang = (w) => {
     const bare = w.replace(/[۔.،؛؟!:"'«»﴿﴾\(\)\[\]\{\}—–\-]/g, "");
     if (!bare) return "neutral";
+    if (/[a-zA-Z]{2,}/.test(bare)) return "en";
     const urNorm = bare
       .replace(/\u0643/g, "\u06A9")
       .replace(/[\u0649\u064A]/g, "\u06CC")
@@ -1545,6 +1675,12 @@ function splitMixedLanguageSubSegments(chunkText, block = null) {
 
   return mergedRuns.map((r, idx) => {
     const segText = r.words.join(" ").trim();
+    if (r.lang === "en") {
+      return {
+        text: segText,
+        forcedType: "english_body",
+      };
+    }
     if (r.lang === "ar") {
       const prevRunText = idx > 0 ? mergedRuns[idx - 1].words.join(" ") : "";
       const segNoTash = segText.replace(/[\u064B-\u065F\u0670]/g, "");
@@ -1578,16 +1714,19 @@ function buildSentenceObject(text, block, blockIndex, forcedSegmentType = null) 
       : block?.blockType === "heading" ||
         block?.blockType === "footnote" ||
         block?.blockType === "hadith" ||
-        block?.blockType === "dua"
+        block?.blockType === "dua" ||
+        block?.blockType === "english_body"
       ? block.blockType
       : "");
   const classification = classifyTextSegment(text, hint);
 
   const resolvedLanguage =
-    forcedSegmentType === "hadith" ||
-    forcedSegmentType === "dua" ||
-    forcedSegmentType === "arabic_quote" ||
-    forcedSegmentType === "quran"
+    forcedSegmentType === "english_body"
+      ? "en"
+      : forcedSegmentType === "hadith" ||
+        forcedSegmentType === "dua" ||
+        forcedSegmentType === "arabic_quote" ||
+        forcedSegmentType === "quran"
       ? "ar"
       : classification.language;
 
@@ -1599,10 +1738,12 @@ function buildSentenceObject(text, block, blockIndex, forcedSegmentType = null) 
       ? "urdu_body"
       : classification.segmentType);
 
-  const cleaned = normalizeUrduTextForPronunciation(text, resolvedLanguage);
+  const baseText =
+    resolvedLanguage === "ur" ? applyUrduGluedWordRepairs(text) : text;
+  const cleaned = normalizeUrduTextForPronunciation(baseText, resolvedLanguage);
   const words = cleaned.split(/\s+/).filter(Boolean);
 
-  const canonicalCorrected = canonicalizeTextForLanguage(text, resolvedLanguage);
+  const canonicalCorrected = canonicalizeTextForLanguage(baseText, resolvedLanguage);
   // Preserve block-level raw PDF layer separation when available
   const rawBlockStr = String(block?.originalExtractedText || "").trim();
   const corrBlockStr = String(block?.ocrCorrectedText || block?.originalText || "").trim();
@@ -3593,7 +3734,130 @@ function buildProportionalRtlWordItems(words, minX, maxX, normY, normH) {
 }
 
 /**
- * Coalesce RTL PDF.js text items along a line safely and compute per-word bounding boxes
+ * Helper: Subdivide a bounding box `[minX, maxX, normY, normH]` across an array of LTR words
+ * proportionally by character length from left to right so English words have accurate PDF coordinates.
+ */
+function buildProportionalLtrWordItems(words, minX, maxX, normY, normH) {
+  if (!words || words.length === 0) return [];
+  if (words.length === 1) {
+    return [
+      {
+        str: words[0],
+        normX: minX,
+        normY,
+        normW: Math.max(12, maxX - minX),
+        normH,
+      },
+    ];
+  }
+  const spanW = Math.max(16, maxX - minX);
+  const weights = words.map((w) => Math.max(1, w.length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  let leftCursor = minX;
+
+  return words.map((w, i) => {
+    const rawW = Math.round((weights[i] / totalWeight) * spanW);
+    const wordW = Math.max(10, i === words.length - 1 ? maxX - leftCursor : rawW);
+    const itemX = Math.min(maxX, leftCursor);
+    leftCursor = Math.min(maxX, itemX + wordW + 1);
+    return {
+      str: w,
+      normX: itemX,
+      normY,
+      normW: Math.max(10, wordW),
+      normH,
+    };
+  });
+}
+
+/**
+ * Bidirectional reading-order sorter for PDF line items:
+ * - For predominantly RTL lines: sorts Right-to-Left (`normX + normW` descending),
+ *   then reverses any contiguous multi-item LTR English run back into Left-to-Right reading order.
+ * - For predominantly LTR lines: sorts Left-to-Right (`normX` ascending),
+ *   then reverses any contiguous multi-item RTL Arabic/Urdu run back into Right-to-Left reading order.
+ */
+export function sortLineItemsByBidiReadingOrder(items, hasRtl) {
+  if (!Array.isArray(items) || items.length <= 1) return items || [];
+  const getStr = (it) => String(it?.str ?? it?.text ?? "");
+  const getX = (it) => Number(it?.normX ?? it?.x ?? 0);
+  const getW = (it) => Number(it?.normW ?? it?.width ?? 0);
+
+  const rtlCharCount = items.reduce(
+    (acc, it) => acc + ((getStr(it).match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length),
+    0
+  );
+  const ltrCharCount = items.reduce(
+    (acc, it) => acc + ((getStr(it).match(/[a-zA-Z]/g) || []).length),
+    0
+  );
+  const rightmostItem = [...items].sort((x, y) => getX(y) + getW(y) - (getX(x) + getW(x)))[0];
+  const rightmostIsRtl = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(
+    getStr(rightmostItem)
+  );
+  const lineIsRtl =
+    Boolean(hasRtl) &&
+    rtlCharCount > 0 &&
+    (rightmostIsRtl || rtlCharCount >= ltrCharCount * 0.4);
+
+  const baseSorted = [...items];
+  if (lineIsRtl) {
+    baseSorted.sort((x, y) => getX(y) + getW(y) - (getX(x) + getW(x)));
+    let i = 0;
+    while (i < baseSorted.length) {
+      const isLtrItem = (it) =>
+        /[a-zA-Z]/.test(getStr(it)) &&
+        !/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(getStr(it));
+      if (isLtrItem(baseSorted[i])) {
+        let j = i + 1;
+        while (
+          j < baseSorted.length &&
+          (isLtrItem(baseSorted[j]) || !getStr(baseSorted[j]).trim())
+        ) {
+          j++;
+        }
+        if (j - i > 1) {
+          const ltrSlice = baseSorted
+            .slice(i, j)
+            .sort((a, b) => getX(a) - getX(b));
+          baseSorted.splice(i, j - i, ...ltrSlice);
+        }
+        i = j;
+      } else {
+        i++;
+      }
+    }
+  } else {
+    baseSorted.sort((x, y) => getX(x) - getX(y));
+    let i = 0;
+    while (i < baseSorted.length) {
+      const isRtlItem = (it) =>
+        /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(getStr(it));
+      if (isRtlItem(baseSorted[i])) {
+        let j = i + 1;
+        while (
+          j < baseSorted.length &&
+          (isRtlItem(baseSorted[j]) || !getStr(baseSorted[j]).trim())
+        ) {
+          j++;
+        }
+        if (j - i > 1) {
+          const rtlSlice = baseSorted
+            .slice(i, j)
+            .sort((a, b) => getX(b) + getW(b) - (getX(a) + getW(a)));
+          baseSorted.splice(i, j - i, ...rtlSlice);
+        }
+        i = j;
+      } else {
+        i++;
+      }
+    }
+  }
+  return baseSorted;
+}
+
+/**
+ * Coalesce RTL/LTR PDF.js text items along a line safely and compute per-word bounding boxes
  * strictly anchored inside each text item's true horizontal span `[item.normX, item.normX + item.normW]`.
  */
 function coalesceRtlLineItems(sortedItems, hasRtl) {
@@ -3630,12 +3894,24 @@ function coalesceRtlLineItems(sortedItems, hasRtl) {
   }
 
   if (!hasRtl) {
-    const text = nonDotItems
-      .map((it) => it.str.trim())
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
-    return { lineText: text, coalescedWordItems: nonDotItems };
+    const ltrWordItems = [];
+    const textParts = [];
+    for (const it of nonDotItems) {
+      const trimmed = it.str.trim();
+      if (!trimmed) continue;
+      textParts.push(trimmed);
+      const itemWords = trimmed.split(/\s+/).filter(Boolean);
+      const subItems = buildProportionalLtrWordItems(
+        itemWords,
+        it.normX,
+        it.normX + it.normW,
+        it.normY,
+        it.normH || 18
+      );
+      ltrWordItems.push(...subItems);
+    }
+    const text = textParts.join(" ").replace(/\s+/g, " ").trim();
+    return { lineText: text, coalescedWordItems: ltrWordItems };
   }
 
   const mergedChunks = [];
@@ -3900,10 +4176,8 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
     const hasRtl = b.items.some((it) =>
       /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(it.str)
     );
-    if (hasRtl && b.items.length > 1) {
-      b.items.sort((x, y) => y.normX + y.normW - (x.normX + x.normW));
-    } else {
-      b.items.sort((x, y) => x.normX - y.normX);
+    if (b.items.length > 1) {
+      b.items = sortLineItemsByBidiReadingOrder(b.items, hasRtl);
     }
 
     const { lineText, coalescedWordItems } = coalesceRtlLineItems(
@@ -3982,9 +4256,29 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
     }
   }
 
-  const bodyLines = allDecodedLines.slice(0, footnoteCutoffIndex);
+  const rawBodyLines = allDecodedLines.slice(0, footnoteCutoffIndex);
   const footnoteLines = allDecodedLines.slice(footnoteCutoffIndex);
   const footnoteQuranMap = extractFootnoteQuranCitations(footnoteLines);
+
+  // Two-Column Layout Detection & Column-First Ordering:
+  // If a page has lines split cleanly into Left (maxX <= 485) and Right (minX >= 515) columns,
+  // order the columns sequentially (Right column then Left column for RTL pages; Left then Right for LTR pages).
+  const leftColLines = rawBodyLines.filter((l) => l.box2d[3] <= 485);
+  const rightColLines = rawBodyLines.filter((l) => l.box2d[1] >= 515);
+  const spanningLines = rawBodyLines.filter((l) => l.box2d[3] > 485 && l.box2d[1] < 515);
+  let bodyLines = rawBodyLines;
+  if (
+    leftColLines.length >= 3 &&
+    rightColLines.length >= 3 &&
+    leftColLines.length + rightColLines.length >= rawBodyLines.length * 0.7
+  ) {
+    const pageIsRtl = rawBodyLines.some((l) => /[\u0600-\u06FF\u0750-\u077F]/.test(l.text));
+    const topSpanning = spanningLines.filter((l) => l.minY < 250);
+    const bottomSpanning = spanningLines.filter((l) => l.minY >= 250);
+    bodyLines = pageIsRtl
+      ? [...topSpanning, ...rightColLines, ...leftColLines, ...bottomSpanning]
+      : [...topSpanning, ...leftColLines, ...rightColLines, ...bottomSpanning];
+  }
 
   const orderedLines = [];
   let singleCharTokenCount = 0;
@@ -4017,7 +4311,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
   const rawUnmodifiedPdfText = orderedLines
     .map((l) => l.rawExtractedText || l.text)
     .join("\n");
-  // Short clean vector pages (e.g. P1 cover title, P3 Bismillah) with valid script & 0 PUA glyphs must NOT fall back to OCR
+  // Short clean vector pages (e.g. P1 cover title, P3 Bismillah, or English title pages) with valid script & 0 PUA glyphs must NOT fall back to OCR
   if (rawText.trim().length < 6) {
     return {
       needsOcr: true,
@@ -4030,7 +4324,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
       anomalies: ["نص الصفحة قصير جداً أو مصور — يتطلب تشغيل OCR"],
     };
   }
-  if (rawText.trim().length < 20 && puaGlyphCount === 0 && /[\u0621-\u06D3]/.test(rawText)) {
+  if (rawText.trim().length < 20 && puaGlyphCount === 0 && /[\u0621-\u06D3a-zA-Z]/.test(rawText)) {
     return {
       needsOcr: false,
       isCorruptedLayer: false,
@@ -4073,7 +4367,7 @@ export function analyzeNativePdfTextLayer(items, viewport, separatorY = null) {
   };
 }
 
-function buildBlocksFromNativeItems(orderedLines, pageViewport = null, footnoteQuranMap = {}) {
+export function buildBlocksFromNativeItems(orderedLines, pageViewport = null, footnoteQuranMap = {}) {
   if (!orderedLines || orderedLines.length === 0) return [];
   const blocks = [];
   let currentLines = [];
@@ -4096,7 +4390,7 @@ function buildBlocksFromNativeItems(orderedLines, pageViewport = null, footnoteQ
   const distinctHeadingGapThreshold = Math.max(22, Math.round(bodyMedianLineGap * 1.32));
 
   const isStructuralHeadingText = (txt) =>
-    /^(?:الباب|الفصل|المبحث|المطلب|مقدمة|المقدمة|تقديم|تقريظ|خاتمة|الخاتمة|المراجع|المصادر|الفهرس|فهرس|تمهيد|شكر\s+وتقدير|تنبيه|فائدة|مثال|قاعدة|مسألة|باب|فصل|مسئلہ|قاعدہ|پہلی\s+فصل|دوسری\s+فصل|تیسری\s+فصل|چوتھی\s+فصل|پانچویں\s+فصل|پہلا\s+باب|دوسرا\s+باب|تیسرا\s+باب|تمہید|مقدمہ|خاتمہ|خلاصہ|تنبیہ|فائدہ|ضابطہ|اعتراض|جواب)\b|^(?:[\(\[]?\s*[٠-٩۰-۹\d]{1,2}\s*[\)\]]|[٠-٩۰-۹\d]{1,2}\s*[۔\-–.])\s*(?:[^\n]{3,95})$/.test(
+    /^(?:الباب|الفصل|المبحث|المطلب|مقدمة|المقدمة|تقديم|تقريظ|خاتمة|الخاتمة|المراجع|المصادر|الفهرس|فهرس|تمهيد|شكر\s+وتقدير|تنبيه|فائدة|مثال|قاعدة|مسألة|باب|فصل|مسئلہ|قاعدہ|پہلی\s+فصل|دوسری\s+فصل|تیسری\s+فصل|چوتھی\s+فصل|پانچویں\s+فصل|پہلا\s+باب|دوسرا\s+باب|تیسرا\s+باب|تمہید|مقدمہ|خاتمہ|خلاصہ|تنبیہ|فائدہ|ضابطہ|اعتراض|جواب)(?:[\s:：\-–—.۔]|$)|^(?:[\(\[]?\s*[٠-٩۰-۹\d]{1,2}\s*[\)\]]|[٠-٩۰-۹\d]{1,2}\s*[۔\-–.])\s*(?:[^\n]{3,95})$/.test(
       String(txt || "").trim()
     );
 
@@ -4473,15 +4767,26 @@ export async function finalizeStructuredBlocks({
         sent.cleanedPronunciationText || sent.originalText
       );
       if (validation.repairedText) {
-        const polished = polishDecodedNastaliqLine(validation.repairedText);
+        const polished =
+          sent.language === "en"
+            ? validation.repairedText
+            : sent.language === "ur"
+            ? applyUrduGluedWordRepairs(polishDecodedNastaliqLine(validation.repairedText))
+            : polishDecodedNastaliqLine(validation.repairedText);
         sent.cleanedPronunciationText = normalizeUrduTextForPronunciation(
           polished,
           sent.language
         );
-        sent.originalText = canonicalizeTextForLanguage(
-          polishDecodedNastaliqLine(sent.originalText || polished),
-          sent.language
-        );
+        const rawOrig =
+          sent.language === "ur"
+            ? applyUrduGluedWordRepairs(
+                polishDecodedNastaliqLine(sent.originalText || polished)
+              )
+            : sent.language === "en"
+            ? String(sent.originalText || polished).trim()
+            : polishDecodedNastaliqLine(sent.originalText || polished);
+        sent.originalText = canonicalizeTextForLanguage(rawOrig, sent.language);
+        sent.ocrCorrectedText = sent.originalText;
         const syncedWords = sent.cleanedPronunciationText
           .split(/\s+/)
           .filter(Boolean);
@@ -4526,7 +4831,8 @@ export async function finalizeStructuredBlocks({
         sentenceBox2d,
         sentenceWordSlice,
         pageNumber,
-        bIdx
+        bIdx,
+        sent.language
       );
 
       const lineBoxes = buildSentenceLineBoxes(wordsWithCoords, sentenceBox2d);
@@ -4623,7 +4929,7 @@ export async function finalizeStructuredBlocks({
       }
 
       if (cand.isBracketedQuran) {
-        if (qMeta?.verified) {
+        if (qMeta?.verified && (qMeta.confidence || 0) >= 0.94) {
           sent.quranMeta = qMeta;
           sent.quranMetadata = qMeta;
           sent.surahNumber = qMeta.surahNumber || sent.surahNumber;
@@ -4632,7 +4938,8 @@ export async function finalizeStructuredBlocks({
           sent.segmentType = "quran";
           sent.hasQuranBrackets = true;
           sent.language = "ar";
-          // Replace undecoded QCF Mushaf glyph placeholder (e.g. P24 [غافر: ٦٥]) with authentic verified Unicode Uthmani text
+          sent.quranVerificationStatus = "verified";
+          // Replace undecoded QCF Mushaf glyph placeholder (e.g. P24 [غافر: ٦٥]) ONLY when cand.isQcfMushaf is true and verified
           if (cand.isQcfMushaf && qMeta.uthmaniText) {
             const authenticDisplay = `﴿${qMeta.uthmaniText}﴾`;
             sent.originalText = authenticDisplay;
@@ -4649,14 +4956,18 @@ export async function finalizeStructuredBlocks({
             }));
           }
         } else {
-          // NEVER downgrade an explicit ﴿...﴾ Quranic verse to TTS arabic_quote!
+          // Strict rule: if verification fails or confidence < 0.94, keep book text unchanged,
+          // mark as unverified, and block specialized Quran recitation for this segment!
           sent.segmentType = "quran";
           sent.hasQuranBrackets = true;
           sent.language = "ar";
+          sent.quranMeta = null;
+          sent.quranMetadata = null;
           sent.quranUnverifiedNotice = true;
+          sent.quranVerificationStatus = "unverified";
         }
-      } else if (qMeta?.verified && (qMeta.confidence || 0) >= 0.87) {
-        // Promote verified unbracketed Quranic verses to Sheikh Saud Al-Shuraim
+      } else if (qMeta?.verified && (qMeta.confidence || 0) >= 0.94) {
+        // Promote verified unbracketed Quranic verses to Sheikh Saud Al-Shuraim ONLY when confidence >= 0.94
         sent.quranMeta = qMeta;
         sent.quranMetadata = qMeta;
         sent.surahNumber = qMeta.surahNumber || 0;
@@ -4664,47 +4975,40 @@ export async function finalizeStructuredBlocks({
         sent.endAyahNumber = qMeta.endAyahNumber || qMeta.ayahNumber || 0;
         sent.segmentType = "quran";
         sent.language = "ar";
+        sent.quranVerificationStatus = "verified";
       }
     }
   }
 
-  const stampedSentences = preSentences.map((s, idx) => {
-    let engineId = "urdu_engine";
-    if (s.segmentType === "quran" && s.quranMeta?.verified) {
-      engineId = "quran_engine";
-    } else if (s.segmentType === "hadith" || s.segmentType === "dua") {
-      engineId = "hadith_engine";
-    } else if (s.language === "ar") {
-      engineId = "arabic_general_engine";
-    } else {
-      engineId = "urdu_engine";
+  const resolveEngineIdForSentence = (s) => {
+    if (s.segmentType === "quran" && s.quranMeta?.verified && (s.quranMeta.confidence || 0) >= 0.94) {
+      return "quran_engine";
     }
-    return {
-      ...s,
-      engineId,
-      sentenceIndex: idx,
-    };
-  });
+    if (s.language === "en") {
+      return "english_engine";
+    }
+    if (s.segmentType === "hadith" || s.segmentType === "dua") {
+      return "hadith_engine";
+    }
+    if (s.language === "ar") {
+      return "arabic_general_engine";
+    }
+    return "urdu_engine";
+  };
+
+  const stampedSentences = preSentences.map((s, idx) => ({
+    ...s,
+    engineId: resolveEngineIdForSentence(s),
+    sentenceIndex: idx,
+  }));
 
   // Apply linguistic clause refinement (merging incomplete syntactic splits & segmenting long unpunctuated paragraphs)
   const refinedSentences = refineSentencesLinguistically(stampedSentences).map(
-    (s, idx) => {
-      let engineId = s.engineId || "urdu_engine";
-      if (s.segmentType === "quran" && s.quranMeta?.verified) {
-        engineId = "quran_engine";
-      } else if (s.segmentType === "hadith" || s.segmentType === "dua") {
-        engineId = "hadith_engine";
-      } else if (s.language === "ar") {
-        engineId = "arabic_general_engine";
-      } else {
-        engineId = "urdu_engine";
-      }
-      return {
-        ...s,
-        engineId,
-        sentenceIndex: idx,
-      };
-    }
+    (s, idx) => ({
+      ...s,
+      engineId: resolveEngineIdForSentence(s),
+      sentenceIndex: idx,
+    })
   );
 
   // Enrich with Topic Detection, Semantic Completeness, Paragraph/Topic Boundaries, and 4-Level Pause Durations
@@ -4737,7 +5041,7 @@ export async function finalizeStructuredBlocks({
   const effectiveWarningMessage =
     ocrWarningMessage || qaReport?.userWarningMessage || "";
 
-  // Build formal connected Reading Stream units for this page
+  // Build formal connected Reading Stream units for this page (Unified 8-Stage Schema)
   const readingStream = allSentences.map((s, idx) => {
     const verificationState =
       s.segmentType === "quran"
@@ -4746,18 +5050,34 @@ export async function finalizeStructuredBlocks({
           : "unverified_quran_blocked"
         : s.segmentType === "hadith"
         ? "verified_hadith"
+        : s.textVerificationStatus === "uncertain"
+        ? "uncertain_text"
         : "verified_text";
     return {
       streamId: `${bookId || "book"}::p${pageNumber}::s${idx}`,
+      bookId: bookId || "book",
       pageNumber,
+      paragraphId: s.paragraphId || `p${pageNumber}_para${s.paragraphIndex ?? s.blockIndex ?? 0}`,
+      lineId: s.lineId || `p${pageNumber}_para${s.paragraphIndex ?? s.blockIndex ?? 0}_s${idx}`,
       paragraphIndex: s.paragraphIndex ?? s.blockIndex ?? 0,
       sentenceIndex: idx,
       segmentType: s.segmentType,
       contentType: s.contentType || s.segmentType,
       language: s.language,
+      detectedLanguage: s.detectedLanguage || s.language,
       engineId: s.engineId,
+      engine: s.engineId,
       originalText: s.originalText,
       ttsInputText: s.ttsInputText || s.cleanedPronunciationText || s.originalText,
+      words: s.words || [],
+      textVerificationStatus: s.textVerificationStatus || "verified",
+      quranVerificationStatus:
+        s.quranVerificationStatus ||
+        (s.segmentType === "quran"
+          ? s.quranMeta?.verified
+            ? "verified"
+            : "unverified"
+          : "not_applicable"),
       verificationState,
       quranMeta: s.quranMeta || null,
       box2d: s.box2d || null,
@@ -4801,7 +5121,8 @@ function assignWordCoordinates(
   box2d,
   sentenceWordItems,
   pageNumber = 1,
-  paragraphIndex = 0
+  paragraphIndex = 0,
+  language = "ar"
 ) {
   if (!words || words.length === 0) return [];
 
@@ -4812,16 +5133,26 @@ function assignWordCoordinates(
     box2d.length >= 4;
 
   if (!hasRealLineItems) {
-    // Subdivide fallback box2d proportionally so user can still tap individual words
+    // Subdivide fallback box2d proportionally (LTR for English, RTL for Arabic/Urdu) so user can tap individual words
     if (Array.isArray(box2d) && box2d.length >= 4) {
       const [ymin, xmin, ymax, xmax] = box2d;
-      const syntheticItems = buildProportionalRtlWordItems(
-        words.map((w) => w.word || w.text || ""),
-        xmin,
-        xmax,
-        ymin,
-        Math.max(18, ymax - ymin)
-      );
+      const wordStrings = words.map((w) => w.word || w.text || "");
+      const syntheticItems =
+        language === "en"
+          ? buildProportionalLtrWordItems(
+              wordStrings,
+              xmin,
+              xmax,
+              ymin,
+              Math.max(18, ymax - ymin)
+            )
+          : buildProportionalRtlWordItems(
+              wordStrings,
+              xmin,
+              xmax,
+              ymin,
+              Math.max(18, ymax - ymin)
+            );
       return words.map((w, idx) => {
         const it = syntheticItems[idx];
         return {
@@ -4904,6 +5235,8 @@ const CLIENT_CANONICAL_QURAN_INDEX = [
   { surahNumber: 4, surahName: "سورة النساء", ayahNumber: 114, globalAyahNumber: 607, uthmaniText: "لَّا خَيْرَ فِي كَثِيرٍ مِّن نَّجْوَاهُمْ إِلَّا مَنْ أَمَرَ بِصَدَقَةٍ أَوْ مَعْرُوفٍ أَوْ إِصْلَاحٍ بَيْنَ النَّاسِ وَمَن يَفْعَلْ ذَٰلِكَ ابْتِغَاءَ مَرْضَاتِ اللَّهِ فَسَوْفَ نُؤْتِيهِ أَجْرًا عَظِيمًا", key: "لا خير في كثير من نجواهم الا من امر بصدقه او معروف او اصلاح بين الناس ومن يفعل ذلك ابتغاء مرضات الله فسوف نوتيه اجرا عظيما" },
   { surahNumber: 50, surahName: "سورة ق", ayahNumber: 16, globalAyahNumber: 4646, uthmaniText: "وَلَقَدْ خَلَقْنَا الْإِنسَانَ وَنَعْلَمُ مَا تُوَسْوِسُ بِهِ نَفْسُهُ وَنَحْنُ أَقْرَبُ إِلَيْهِ مِنْ حَبْلِ الْوَرِيدِ", key: "ولقد خلقنا الانسان ونعلم ما توسوس به نفسه ونحن اقرب اليه من حبل الوريد" },
   { surahNumber: 1, surahName: "سورة الفاتحة", ayahNumber: 1, globalAyahNumber: 1, uthmaniText: "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ", key: "بسم الله الرحمن الرحيم" },
+  { surahNumber: 1, surahName: "سورة الفاتحة", ayahNumber: 2, globalAyahNumber: 2, uthmaniText: "الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ", key: "الحمد لله رب العالمين" },
+  { surahNumber: 1, surahName: "سورة الفاتحة", ayahNumber: 5, globalAyahNumber: 5, uthmaniText: "إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ", key: "اياك نعبد واياك نستعين" },
   { surahNumber: 39, surahName: "سورة الزمر", ayahNumber: 2, globalAyahNumber: 4060, uthmaniText: "فَاعْبُدِ اللَّهَ مُخْلِصًا لَّهُ الدِّينَ", key: "فاعبد الله مخلصا له الدين" },
   { surahNumber: 25, surahName: "سورة الفرقان", ayahNumber: 23, globalAyahNumber: 2878, uthmaniText: "وَقَدِمْنَا إِلَىٰ مَا عَمِلُوا مِنْ عَمَلٍ فَجَعَلْنَاهُ هَبَاءً مَّنثُورًا", key: "وقدمنا الي ما عملوا من عمل فجعلناه هباء منثورا" },
   { surahNumber: 4, surahName: "سورة النساء", ayahNumber: 100, globalAyahNumber: 593, uthmaniText: "وَمَن يُهَاجِرْ فِي سَبِيلِ اللَّهِ يَجِدْ فِي الْأَرْضِ مُرَاغَمًا كَثِيرًا وَسَعَةً وَمَن يَخْرُجْ مِن بَيْتِهِ مُهَاجِرًا إِلَى اللَّهِ وَرَسُولِهِ ثُمَّ يُدْرِكْهُ الْمَوْتُ فَقَدْ وَقَعَ أَجْرُهُ عَلَى اللَّهِ وَكَانَ اللَّهُ غَفُورًا رَّحِيمًا", key: "ومن يخرج من بيته مهاجرا الي الله ورسوله ثم يدركه الموت فقد وقع اجره علي الله" },
@@ -5047,7 +5380,7 @@ export async function verifyQuranVerseClient(
 
   const norm = normalizeForQuickArabicMatch(text)
     .replace(/[\(\)\[\]\{\}]\s*[٠-٩۰-۹\d]+\s*[\(\)\[\]\{\}]/g, " ")
-    .replace(/[﴿﴾«»"'\(\)\[\]\{\}۞٭]/g, " ")
+    .replace(/[﴿﴾«»"'\(\)\[\]\{\}۞٭۔.،؛؟!:—–-]/g, " ")
     .replace(/ؤ/g, "و")
     .replace(/ئ/g, "ي")
     .replace(/\s+/g, " ")
@@ -5057,12 +5390,11 @@ export async function verifyQuranVerseClient(
   if (normNoSpace.length >= 10) {
     for (const item of CLIENT_CANONICAL_QURAN_INDEX) {
       const keyNoSpace = item.key.replace(/\s+/g, "");
-      if (
-        norm.includes(item.key) ||
-        (item.key.includes(norm) && norm.length >= 12) ||
-        normNoSpace.includes(keyNoSpace) ||
-        (keyNoSpace.includes(normNoSpace) && normNoSpace.length >= 12)
-      ) {
+      const isExactOrValidPartial =
+        norm === item.key ||
+        normNoSpace === keyNoSpace ||
+        (item.key.includes(norm) && norm.split(/\s+/).length >= 3 && normNoSpace.length >= 12);
+      if (isExactOrValidPartial) {
         const sPad = String(item.surahNumber).padStart(3, "0");
         const aPad = String(item.ayahNumber).padStart(3, "0");
         const directUrl = `https://everyayah.com/data/${folder}/${sPad}${aPad}.mp3`;
@@ -5101,5 +5433,5 @@ export async function verifyQuranVerseClient(
     }
   }
 
-  return { verified: false };
+  return { verified: false, status: "unverified" };
 }

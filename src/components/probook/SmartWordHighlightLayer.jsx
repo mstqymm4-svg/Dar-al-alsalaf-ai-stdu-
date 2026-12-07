@@ -164,26 +164,34 @@ function SmartWordHighlightLayer({
             {Array.isArray(sent.words) &&
               sent.words.map((wObj, wIdx) => {
                 if (!wObj?.rect) return null;
+                const resolvedWordIdx =
+                  typeof wObj.wordIndex === "number" ? wObj.wordIndex : wIdx;
                 const isCurrentWord =
                   isCurrentSentence &&
                   wordHighlightEnabled &&
-                  wIdx === activeWordIndex;
+                  resolvedWordIdx === activeWordIndex;
+                const isUncertainWord = Boolean(wObj.isUncertain);
 
                 return (
                   <div
-                    key={`word-box-${sIdx}-${wIdx}`}
+                    key={wObj.wordId || `word-box-${sIdx}-${wIdx}`}
+                    data-word-id={wObj.wordId || `w_p${resolvedPageNum}_s${sIdx}_w${resolvedWordIdx}`}
+                    data-word-index={resolvedWordIdx}
+                    data-uncertain={isUncertainWord ? "true" : "false"}
                     onClick={(e) => {
                       if (isAnnotationActive) return;
                       e.stopPropagation();
                       onSelectSentenceOrWord?.(
                         sIdx,
-                        wIdx,
+                        resolvedWordIdx,
                         resolvedPageNum,
                         pageData
                       );
                     }}
                     title={
-                      wObj.word
+                      isUncertainWord
+                        ? `كلمة غير مؤكدة الاستخراج (${wObj.word || ""}) — لم يتم تخمينها`
+                        : wObj.word
                         ? `اقرأ من: ${wObj.word}`
                         : "اضغط للقراءة من هذه الكلمة"
                     }
@@ -199,9 +207,13 @@ function SmartWordHighlightLayer({
                       height: `${wObj.rect.heightPct}%`,
                       backgroundColor: isCurrentWord
                         ? colorCfg.wordBg
+                        : isUncertainWord
+                        ? "rgba(245, 158, 11, 0.12)"
                         : undefined,
                       borderBottom: isCurrentWord
                         ? `3px solid ${colorCfg.wordBorder}`
+                        : isUncertainWord
+                        ? "2px dashed rgba(245, 158, 11, 0.75)"
                         : undefined,
                       boxShadow: isCurrentWord
                         ? `0 2px 6px ${colorCfg.wordBg}`

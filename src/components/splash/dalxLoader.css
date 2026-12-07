@@ -1,572 +1,415 @@
-/* =================================================
-   DAR AL ULOOM — FUTURE PREMIUM LOADER
-   Styles extracted from the splash component.
-================================================= */
+/* ==========================================================================
+   DAR AL TAWHID — GEOMETRIC LOGO ASSEMBLY SPLASH SCREEN
+   --------------------------------------------------------------------------
+   Palette:
+   - Dark Background: #080D11
+   - Deep Blue:       #155E75
+   - Cyan:            #0891B2
+   - Light Cyan:      #A5F3FC
+   --------------------------------------------------------------------------
+   6-Stage Geometric Assembly Timeline (Total ~3.65s):
+   - Stage 1 (0–550ms):     Dark scene, calm blue light nodes & geometric guide lines
+   - Stage 2 (550–1600ms):  Outer "D" frame & original Islamic star lattice assembly
+                            with traveling border light pulse
+   - Stage 3 (1450–2450ms): Inner silver mihrab arch, 4 cyan/blue columns, L-base &
+                            15 geometric squares revealed via precision masks
+   - Stage 4 (2350–2850ms): Crescent emergence in exact position with soft glow
+   - Stage 5 (2850–3300ms): Blueprint guide lines dissolve; 100% original reference
+                            logo locks in with zero discrepancy
+   - Stage 6 (3300–3680ms): Brief steady hold & smooth fade transition to Home
+   ========================================================================== */
 
-.dalx-loader {
+.dalx-geo-splash {
   position: fixed;
   inset: 0;
   z-index: 999999999;
-  width: 100%;
-  height: 100%;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #F8FAFC;
-  color: #0F172A;
+  background-color: #080D11;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: auto;
   opacity: 1;
-  transform: scale(1);
-  transition:
-    opacity 650ms cubic-bezier(.76, 0, .24, 1),
-    transform 650ms cubic-bezier(.76, 0, .24, 1);
+  will-change: opacity;
+  transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.dalx-loader-closing {
+.dalx-geo-splash--exiting {
   opacity: 0;
-  transform: scale(1.025);
-}
-
-/* BACKGROUND */
-.dalx-background {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
   pointer-events: none;
 }
 
-.dalx-atmosphere {
+/* ==========================================================================
+   AMBIENT LIGHTING & ATMOSPHERE (#080D11, #155E75, #0891B2, #A5F3FC)
+   ========================================================================== */
+
+.dalx-geo-splash__bg {
   position: absolute;
-  width: 520px;
-  height: 520px;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      circle at 50% 50%,
+      rgba(21, 94, 117, 0.24) 0%,
+      rgba(8, 145, 178, 0.09) 34%,
+      rgba(8, 13, 17, 0.96) 68%,
+      #080D11 100%
+    );
+  opacity: 0;
+  animation: dalxBgEmerge 450ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dalx-geo-splash__ambient {
+  position: absolute;
   left: 50%;
-  top: 45%;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: rgba(165, 243, 252, 0.20);
-  filter: blur(120px);
-  animation: dalxAtmosphere 5s ease-in-out infinite;
-}
-
-/* FLOATING ORBS */
-.dalx-orb {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(90px);
-}
-
-.dalx-orb-a {
-  width: 280px;
-  height: 280px;
-  top: -100px;
-  left: -80px;
-  background: rgba(8, 145, 178, 0.06);
-  animation: dalxFloatA 9s ease-in-out infinite;
-}
-
-.dalx-orb-b {
-  width: 350px;
-  height: 350px;
-  right: -130px;
-  bottom: -130px;
-  background: rgba(21, 94, 117, 0.06);
-  animation: dalxFloatB 10s ease-in-out infinite;
-}
-
-.dalx-orb-c {
-  width: 180px;
-  height: 180px;
-  right: 20%;
-  top: 8%;
-  background: rgba(165, 243, 252, 0.09);
-  animation: dalxFloatC 7s ease-in-out infinite;
-}
-
-/* LIGHT SWEEP */
-.dalx-sweep {
-  position: absolute;
-  width: 180%;
-  height: 1px;
-  left: -40%;
   top: 50%;
-  background: linear-gradient(90deg, transparent, rgba(8, 145, 178, 0.16), transparent);
-  transform: rotate(-22deg) translateX(-30%);
-  animation: dalxSweep 4s ease-in-out infinite;
-}
-
-/* GRID */
-.dalx-grid {
-  position: absolute;
-  inset: 0;
-  opacity: 0.22;
-  background-image:
-    linear-gradient(rgba(15, 23, 42, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(15, 23, 42, 0.025) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse at center, black 0%, transparent 70%);
-  -webkit-mask-image: radial-gradient(ellipse at center, black 0%, transparent 70%);
-}
-
-/* VIGNETTE */
-.dalx-vignette {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse at center, transparent 35%, rgba(15, 23, 42, 0.025) 100%);
-}
-
-/* HEADER */
-.dalx-header {
-  position: absolute;
-  top: 30px;
-  left: 32px;
-  right: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  opacity: 0;
-  animation: dalxHeader 650ms 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.dalx-brand-mini {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.dalx-brand-dot {
-  width: 6px;
-  height: 6px;
+  z-index: 2;
+  width: clamp(260px, 58vmin, 520px);
+  height: clamp(260px, 58vmin, 520px);
+  transform: translate(-50%, -50%) scale(0.9);
   border-radius: 50%;
-  background: #0891B2;
-  box-shadow: 0 0 0 5px rgba(8, 145, 178, 0.08);
+  pointer-events: none;
+  background: radial-gradient(
+    circle,
+    rgba(8, 145, 178, 0.22) 0%,
+    rgba(21, 94, 117, 0.14) 46%,
+    rgba(8, 13, 17, 0) 74%
+  );
+  filter: blur(44px);
+  opacity: 0;
+  animation: dalxAmbientPulse 3300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.dalx-brand-mini-text {
-  color: #334155;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 2.3px;
-}
+/* ==========================================================================
+   PRECISION 1254×1254 GEOMETRIC STAGE
+   ========================================================================== */
 
-.dalx-version {
-  color: #94A3B8;
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 1.7px;
-}
-
-/* MAIN */
-.dalx-main {
+.dalx-geo-splash__stage {
   position: relative;
   z-index: 10;
-  width: min(90%, 430px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-
-/* LOGO AREA */
-.dalx-logo-area {
-  position: relative;
-  width: 210px;
-  height: 210px;
+  width: clamp(230px, 54vmin, 380px);
+  height: clamp(230px, 54vmin, 380px);
+  aspect-ratio: 1 / 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: dalxStage 1000ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.dalx-logo-glow {
-  position: absolute;
-  width: 145px;
-  height: 145px;
-  border-radius: 50%;
-  background: rgba(165, 243, 252, 0.32);
-  filter: blur(55px);
-  animation: dalxGlow 3.2s ease-in-out infinite;
-}
-
-/* ORBITS */
-.dalx-orbit {
-  position: absolute;
-  border-radius: 50%;
-  border: 1px solid rgba(8, 145, 178, 0.09);
-}
-
-.dalx-orbit-one {
-  width: 185px;
-  height: 185px;
-  animation: dalxOrbit 6s linear infinite;
-}
-
-.dalx-orbit-two {
-  width: 155px;
-  height: 155px;
-  border-color: rgba(21, 94, 117, 0.06);
-  animation: dalxOrbitReverse 8s linear infinite;
-}
-
-.dalx-orbit span {
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #0891B2;
-  box-shadow: 0 0 12px rgba(8, 145, 178, 0.45);
-  top: -2px;
-  left: 50%;
-}
-
-/* LOGO */
-.dalx-logo-container {
-  position: relative;
-  z-index: 5;
-  width: 155px;
-  height: 155px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  animation: dalxLogo 1000ms 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.dalx-logo {
+.dalx-geo-splash__svg {
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  user-select: none;
-  -webkit-user-drag: none;
-  filter: drop-shadow(0 20px 40px rgba(15, 23, 42, 0.12));
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 18px 42px rgba(0, 0, 0, 0.65));
 }
 
-/* BRAND CONTENT */
-.dalx-brand-content {
-  margin-top: 24px;
-  text-align: center;
+/* ==========================================================================
+   STAGE 1: GEOMETRIC CONSTRUCTION LINES & LIGHT NODES (0ms – 550ms)
+   Dissolves cleanly at Stage 5 (2850ms – 3250ms)
+   ========================================================================== */
+
+.dalx-geo-blueprint {
+  opacity: 1;
+  animation: dalxBlueprintDissolve 400ms 2820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dalx-geo-node {
+  fill: #A5F3FC;
   opacity: 0;
-  animation: dalxBrand 750ms 350ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dalxNodeAppear 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--node-delay, 80ms);
 }
 
-.dalx-eyebrow {
-  color: #0891B2;
-  font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 2px;
-  margin-bottom: 10px;
-}
-
-.dalx-title {
-  margin: 0;
-  color: #0F172A;
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: 2px;
-  line-height: 1.1;
-}
-
-.dalx-description {
-  margin: 11px 0 0;
-  color: #64748B;
-  font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 0.15px;
-}
-
-/* LOADING */
-.dalx-loading-area {
-  width: 100%;
-  max-width: 270px;
-  margin-top: 35px;
+.dalx-geo-node-halo {
+  fill: none;
+  stroke: #0891B2;
+  stroke-width: 2;
   opacity: 0;
-  animation: dalxLoading 600ms 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dalxNodeHalo 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--node-delay, 80ms);
 }
 
-.dalx-loading-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 9px;
-  color: #94A3B8;
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.2px;
+.dalx-geo-guide-line {
+  fill: none;
+  stroke: rgba(8, 145, 178, 0.42);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--guide-delay, 120ms);
 }
 
-.dalx-percent {
-  color: #155E75;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.dalx-geo-guide-line--fine {
+  stroke: rgba(165, 243, 252, 0.28);
+  stroke-width: 1.5;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--guide-delay, 180ms);
 }
 
-.dalx-progress {
-  position: relative;
-  width: 100%;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 99px;
-  background: #E2E8F0;
+/* ==========================================================================
+   STAGE 2: OUTER "D" GEOMETRIC FRAME & LATTICE ASSEMBLY (550ms – 1600ms)
+   ========================================================================== */
+
+/* Mask stroke that reveals the original Islamic geometric star-lattice lines */
+.dalx-mask-stroke-lattice {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 205;
+  stroke-linecap: butt;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 900ms 520ms cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
 }
 
-.dalx-progress-fill {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-  border-radius: 99px;
-  background: linear-gradient(90deg, #155E75, #0891B2);
-  transition: width 180ms ease-out;
+/* Mask stroke that reveals the full Outer "D" Arch immediately after lattice trace */
+.dalx-mask-stroke-arch {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 210;
+  stroke-linecap: butt;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 960ms 660ms cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
 }
 
-.dalx-progress-shine {
-  position: absolute;
-  top: 0;
-  width: 50px;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.75), transparent);
-  animation: dalxShine 1.6s ease-in-out infinite;
-}
-
-/* FOOTER */
-.dalx-footer {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 30px;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  color: #94A3B8;
-  font-size: 7px;
-  font-weight: 600;
-  letter-spacing: 1.8px;
+/* Traveling light beam along the exact outer and inner metallic borders of the D-arch */
+.dalx-arch-light-beam {
+  fill: none;
+  stroke: url(#dalxBeamGrad);
+  stroke-width: 5.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 22 100;
+  stroke-dashoffset: 100;
   opacity: 0;
-  animation: dalxFooter 600ms 850ms ease forwards;
+  animation: dalxBorderBeam 1120ms 540ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
 }
 
-.dalx-footer-line {
-  width: 20px;
-  height: 1px;
-  background: #CBD5E1;
+/* ==========================================================================
+   STAGE 3: INNER SILVER MIHRAB ARCH, 4 COLUMNS, L-BASE & 15 SQUARES (1450–2450ms)
+   ========================================================================== */
+
+/* Mask strokes rising from both bases of the silver Mihrab arch up to the apex */
+.dalx-mask-stroke-mihrab {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 105;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 680ms 1420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-/* EXIT */
-.dalx-exit-panel {
-  position: absolute;
-  z-index: 100;
-  left: 0;
-  right: 0;
-  height: 50%;
-  background: #155E75;
-  transition: transform 700ms cubic-bezier(0.76, 0, 0.24, 1);
+/* Subtle luminous edge trace along the silver Mihrab arch as it forms */
+.dalx-mihrab-light-beam {
+  fill: none;
+  stroke: #A5F3FC;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 24 100;
+  stroke-dashoffset: 100;
+  opacity: 0;
+  animation: dalxBorderBeam 740ms 1420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.dalx-exit-top {
-  top: 0;
-  transform: translateY(-100%);
+/* Mask stroke for the Left L-Shaped Blue Pillar */
+.dalx-mask-stroke-lbase {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 150;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 640ms 1560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.dalx-exit-bottom {
-  bottom: 0;
-  transform: translateY(100%);
+/* Mask strokes for the 4 Inner Cyan/Blue Vertical Columns rising from bottom to top */
+.dalx-mask-stroke-col {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 68;
+  stroke-linecap: butt;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--col-delay, 1680ms);
 }
 
-.dalx-loader-closing .dalx-exit-top {
-  transform: translateY(0);
+/* Fine wireframe guide for each of the 15 geometric squares in Stage 1 */
+.dalx-geo-square-guide {
+  fill: none;
+  stroke: rgba(8, 145, 178, 0.34);
+  stroke-width: 1.5;
+  opacity: 0;
+  animation: dalxSquareGuideIn 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--sq-guide-delay, 200ms);
 }
 
-.dalx-loader-closing .dalx-exit-bottom {
-  transform: translateY(0);
+/* Individual precision reveal mask for each of the 15 left geometric squares in Stage 3 */
+.dalx-mask-rect-square {
+  fill: #ffffff;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dalxSquareMaskReveal 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--sq-delay, 1700ms);
 }
 
-/* ANIMATIONS */
-@keyframes dalxStage {
-  0% {
-    opacity: 0;
-    transform: translateY(25px) scale(0.82);
-  }
-  60% {
-    opacity: 1;
-    transform: translateY(-4px) scale(1.025);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+/* ==========================================================================
+   STAGE 4: CRESCENT EMERGENCE IN EXACT POSITION (2350ms – 2850ms)
+   ========================================================================== */
+
+.dalx-mask-stroke-crescent {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 64;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 480ms 2350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes dalxLogo {
-  0% {
-    opacity: 0;
-    transform: scale(0.55) rotate(-5deg);
-    filter: blur(10px);
-  }
-  60% {
-    opacity: 1;
-    transform: scale(1.04) rotate(0);
-    filter: blur(0);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) rotate(0);
-    filter: blur(0);
-  }
+.dalx-crescent-soft-glow {
+  opacity: 0;
+  animation: dalxCrescentHalo 850ms 2350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes dalxGlow {
-  0%, 100% {
-    opacity: 0.22;
-    transform: scale(0.8);
-  }
-  50% {
-    opacity: 0.65;
-    transform: scale(1.12);
-  }
+/* ==========================================================================
+   STAGE 5: UNIFIED ORIGINAL REFERENCE LOGO LOCK-IN (2850ms – 3300ms)
+   ========================================================================== */
+
+.dalx-master-logo-final {
+  opacity: 0;
+  animation: dalxFinalLogoLock 360ms 2800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes dalxOrbit {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+/* ==========================================================================
+   KEYFRAME DEFINITIONS
+   ========================================================================== */
+
+@keyframes dalxBgEmerge {
+  0%   { opacity: 0; }
+  100% { opacity: 1; }
 }
 
-@keyframes dalxOrbitReverse {
-  from { transform: rotate(360deg); }
-  to { transform: rotate(0deg); }
+@keyframes dalxAmbientPulse {
+  0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.86); }
+  20%  { opacity: 0.55; transform: translate(-50%, -50%) scale(0.95); }
+  75%  { opacity: 0.92; transform: translate(-50%, -50%) scale(1.04); }
+  100% { opacity: 0.68; transform: translate(-50%, -50%) scale(1); }
 }
 
-@keyframes dalxBrand {
-  from {
-    opacity: 0;
-    transform: translateY(15px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+@keyframes dalxNodeAppear {
+  0%   { opacity: 0; transform: scale(0.4); }
+  50%  { opacity: 0.95; transform: scale(1.1); }
+  100% { opacity: 0.75; transform: scale(1); }
 }
 
-@keyframes dalxLoading {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+@keyframes dalxNodeHalo {
+  0%   { opacity: 0; transform: scale(0.5); }
+  45%  { opacity: 0.65; transform: scale(1.35); }
+  100% { opacity: 0; transform: scale(1.8); }
 }
 
-@keyframes dalxHeader {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  to {
-    opacity: 0.8;
-    transform: translateY(0);
-  }
+@keyframes dalxTracePath {
+  0%   { stroke-dashoffset: 100; }
+  100% { stroke-dashoffset: 0; }
 }
 
-@keyframes dalxFooter {
-  from {
-    opacity: 0;
-    transform: translateY(7px);
-  }
-  to {
-    opacity: 0.65;
-    transform: translateY(0);
-  }
+@keyframes dalxBorderBeam {
+  0%   { opacity: 0; stroke-dashoffset: 100; }
+  15%  { opacity: 0.95; }
+  85%  { opacity: 0.85; }
+  100% { opacity: 0; stroke-dashoffset: -24; }
 }
 
-@keyframes dalxProgress {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(100%); }
+@keyframes dalxCrescentHalo {
+  0%   { opacity: 0; }
+  45%  { opacity: 0.55; }
+  100% { opacity: 0.18; }
 }
 
-@keyframes dalxShine {
-  0% { left: -60px; }
-  100% { left: 100%; }
+@keyframes dalxBlueprintDissolve {
+  0%   { opacity: 1; }
+  100% { opacity: 0; }
 }
 
-@keyframes dalxAtmosphere {
-  0%, 100% {
-    transform: translate(-50%, -50%) scale(0.8);
-    opacity: 0.35;
-  }
-  50% {
-    transform: translate(-50%, -50%) scale(1.1);
-    opacity: 0.7;
-  }
+@keyframes dalxFinalLogoLock {
+  0%   { opacity: 0; }
+  100% { opacity: 1; }
 }
 
-@keyframes dalxFloatA {
-  0%, 100% { transform: translate(0, 0); }
-  50% { transform: translate(50px, 40px); }
+@keyframes dalxSquareGuideIn {
+  0%   { opacity: 0; }
+  100% { opacity: 1; }
 }
 
-@keyframes dalxFloatB {
-  0%, 100% { transform: translate(0, 0); }
-  50% { transform: translate(-45px, -35px); }
+@keyframes dalxSquareMaskReveal {
+  0%   { opacity: 0; transform: scale(0.75); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
-@keyframes dalxFloatC {
-  0%, 100% { transform: translate(0, 0); }
-  50% { transform: translate(-25px, 35px); }
-}
+/* ==========================================================================
+   RESPONSIVE BREAKPOINTS (MOBILE, TABLET, PORTRAIT & LANDSCAPE)
+   ========================================================================== */
 
-@keyframes dalxSweep {
-  0% {
-    opacity: 0;
-    transform: rotate(-22deg) translateX(-40%);
-  }
-  35% { opacity: 1; }
-  70% { opacity: 0.35; }
-  100% {
-    opacity: 0;
-    transform: rotate(-22deg) translateX(40%);
-  }
-}
-
-/* MOBILE */
 @media (max-width: 480px) {
-  .dalx-header {
-    top: 24px;
-    left: 22px;
-    right: 22px;
-  }
-  .dalx-logo-area {
-    width: 190px;
-    height: 190px;
-  }
-  .dalx-logo-container {
-    width: 145px;
-    height: 145px;
-  }
-  .dalx-orbit-one {
-    width: 170px;
-    height: 170px;
-  }
-  .dalx-orbit-two {
-    width: 145px;
-    height: 145px;
-  }
-  .dalx-title {
-    font-size: 27px;
-  }
-  .dalx-description {
-    font-size: 11px;
-  }
-  .dalx-loading-area {
-    max-width: 240px;
+  .dalx-geo-splash__stage {
+    width: clamp(210px, 64vmin, 290px);
+    height: clamp(210px, 64vmin, 290px);
   }
 }
 
-/* REDUCED MOTION */
+@media (max-height: 480px) and (orientation: landscape) {
+  .dalx-geo-splash__stage {
+    width: clamp(170px, 56vh, 240px);
+    height: clamp(170px, 56vh, 240px);
+  }
+}
+
+/* ==========================================================================
+   ACCESSIBILITY: PREFERS-REDUCED-MOTION
+   ========================================================================== */
+
 @media (prefers-reduced-motion: reduce) {
-  .dalx-loader *,
-  .dalx-background * {
+  .dalx-geo-blueprint,
+  .dalx-arch-light-beam,
+  .dalx-mihrab-light-beam {
+    display: none !important;
+  }
+
+  .dalx-mask-stroke-lattice,
+  .dalx-mask-stroke-arch,
+  .dalx-mask-stroke-mihrab,
+  .dalx-mask-stroke-lbase,
+  .dalx-mask-stroke-col,
+  .dalx-mask-stroke-crescent {
+    stroke-dashoffset: 0 !important;
     animation: none !important;
-    transition: none !important;
+  }
+
+  .dalx-mask-rect-square,
+  .dalx-master-logo-final {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
   }
 }

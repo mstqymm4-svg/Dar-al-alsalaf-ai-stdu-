@@ -1,134 +1,265 @@
-import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
 import {
-  BookOpen, Globe, Smartphone, Sparkles,
-  Users, Languages, ShieldCheck, Library, WifiOff, Star, Download } from
-"lucide-react";
+  BookOpen,
+  Video,
+  Heart,
+  Download,
+  Sparkles,
+  Target,
+  Compass,
+  ShieldCheck,
+  Info,
+  MessageCircle,
+  Layers,
+  Globe,
+} from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { getSetting } from "@/lib/settingsStore";
+import { DEFAULT_PROFILE_COVER } from "@/lib/activeUser";
+import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
+import pkg from "../../package.json";
 
 export default function About() {
   const t = useT();
+  const isRtl = (t.dir || "rtl") === "rtl";
+
   const rawName = (getSetting("app_name") || "").trim();
-  const rawSub = (getSetting("app_subtitle") || "").trim();
   const appName =
-    t.langCode === "ar" && rawName && rawName !== "." && rawName !== "المكتبة الدينية" && rawName.toUpperCase() !== "DAR AL ULOOM"
+    isRtl &&
+    rawName &&
+    rawName !== "." &&
+    rawName !== "المكتبة الدينية" &&
+    rawName.toUpperCase() !== "DAR AL ULOOM"
       ? rawName
-      : (t.brandName || t.appName || "DAR AL TAWHID");
-  const appSubtitle =
-    t.langCode === "ar" && rawSub && rawSub !== "." && rawSub !== "نور العلم والمعرفة"
-      ? rawSub
-      : t.appSubtitle;
-  const logoUrl = getSetting("logo_url");
+      : t.brandName || t.appName || "DAR AL TAWHID";
 
-  const features = [
-  { icon: BookOpen, title: t.feat1Title, desc: t.feat1Desc, color: "text-primary" },
-  { icon: Globe, title: t.feat2Title, desc: t.feat2Desc, color: "text-accent" },
-  { icon: Smartphone, title: t.feat3Title, desc: t.feat3Desc, color: "text-primary" },
-  { icon: WifiOff, title: t.featOfflineTitle, desc: t.featOfflineDesc, color: "text-accent" },
-  { icon: Languages, title: t.featLangsTitle, desc: t.featLangsDesc, color: "text-primary" },
-  { icon: Download, title: t.featDownloadTitle, desc: t.featDownloadDesc, color: "text-accent" }];
+  const logoUrl = getSetting("logo_url") || "/assets/app-logo.png";
+  const appVersion = pkg?.version || "1.0.0";
 
-
-  const stats = [
-    { icon: Library, value: "+500", label: t.statBooks || "كتاب" },
-    { icon: BookOpen, value: "+50", label: t.statVideos || "فيديو" },
-    { icon: Globe, value: "6", label: t.statLangs || "لغات" },
-  ];
-
-  const values = [
-    { icon: ShieldCheck, title: t.valueAuthenticity || "الأصالة", desc: t.valueAuthenticityDesc || "محتوى علمي شرعي موثوق على منهج أهل السنة والجماعة" },
-    { icon: Star, title: t.valueQuality || "الجودة", desc: t.valueQualityDesc || "تجربة قراءة وتصفح متقدمة بتصميم مريح وعصري" },
-    { icon: Users, title: t.valueAccess || "سهولة الوصول", desc: t.valueAccessDesc || "إتاحة مجانية للجميع مع دعم العمل دون اتصال بالإنترنت" },
+  const capabilities = [
+    {
+      icon: BookOpen,
+      title: isRtl ? "مكتبة الكتب الإسلامية" : "Islamic Books Library",
+      desc: isRtl
+        ? "مجموعة واسعة من الكتب والمؤلفات الشرعية مع قارئ ذكي يدعم البحث، العلامات المرجعية، وتخصيص الخطوط."
+        : "A curated collection of authentic Islamic books with an intelligent reader supporting search, bookmarks, and typography controls.",
+    },
+    {
+      icon: Video,
+      title: isRtl ? "الدروس والمحاضرات المرئية" : "Educational Videos",
+      desc: isRtl
+        ? "مشغل مرئي متكامل للمحاضرات والدروس العلمية مع إمكانية تدوين الفوائد وحفظ المواضع الزمنية."
+        : "Integrated video player for scholarly lectures and lessons with timestamped notes and bookmarks.",
+    },
+    {
+      icon: Layers,
+      title: isRtl ? "موارد التعلم الرقمي" : "Digital Learning Resources",
+      desc: isRtl
+        ? "فهارس موضوعية وتصنيفات علمية دقيقة تسهّل الوصول إلى العقيدة والفقه والحديث والتفسير."
+        : "Structured categories and tables of contents across Aqeedah, Fiqh, Hadith, Tafsir, and Seerah.",
+    },
+    {
+      icon: Heart,
+      title: isRtl ? "قائمة المفضلة الموحدة" : "Favorites & Collections",
+      desc: isRtl
+        ? "احفظ كتبك ومقاطعك المرئية المفضلة في مكان واحد مع مزامنة سحابية عبر بريدك الموثق."
+        : "Save your favorite books and video lectures in one place with cloud backup across your devices.",
+    },
+    {
+      icon: Download,
+      title: isRtl ? "التحميل والقراءة دون إنترنت" : "Offline Downloads",
+      desc: isRtl
+        ? "حمّل الكتب والمواد العلمية لقراءتها وتصفحها في أي وقت دون الحاجة لاتصال بالإنترنت."
+        : "Download books and study materials for reliable offline reading anytime, anywhere.",
+    },
+    {
+      icon: Globe,
+      title: isRtl ? "دعم متعدد اللغات" : "Multilingual Experience",
+      desc: isRtl
+        ? "واجهة تدعم العربية والإنجليزية بشكل كامل مع تبديل فوري لاتجاه العرض (RTL / LTR)."
+        : "Full bilingual interface supporting Arabic and English with instant RTL and LTR layout switching.",
+    },
   ];
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8" dir={t.dir || "rtl"}>
-      <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
-        {/* Hero */}
-        <div className="relative overflow-hidden rounded-3xl border border-border bg-gradient-to-br from-primary/10 via-card to-accent/10 p-8 sm:p-10 mb-8 shadow-sm">
-          <div className="absolute top-4 left-6 text-6xl opacity-10 select-none">﷽</div>
-          <div className="relative flex flex-col items-center text-center gap-4">
-            {logoUrl && (
-              <img src={logoUrl} alt={appName} className="w-20 h-20 object-contain rounded-2xl shadow-md" />
-            )}
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-3.5 py-1 text-xs font-semibold text-primary border border-primary/20">
-              <Sparkles className="w-3.5 h-3.5" /> {t.aboutEyebrow || "مكتبة إسلامية رقمية مستقلة"}
+    <div
+      dir={t.dir || "rtl"}
+      className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6"
+    >
+      {/* Page Header with Back Button */}
+      <SettingsPageHeader
+        title={
+          t.settingsCardAboutTitle ||
+          (isRtl ? "عن دار التوحيد" : "About DAR AL TAWHID")
+        }
+        subtitle={
+          t.settingsCardAboutDesc ||
+          (isRtl
+            ? "تعرف على المزيد حول التطبيق"
+            : "Learn more about the application")
+        }
+      />
+
+      {/* A. Application Branding with Selective Geometric Header */}
+      <div className="relative overflow-hidden rounded-3xl border border-border bg-card shadow-xs">
+        <div className="relative h-44 sm:h-52 w-full overflow-hidden">
+          <img
+            src={DEFAULT_PROFILE_COVER}
+            alt="DAR AL TAWHID Geometric Header"
+            className="w-full h-full object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/40 to-black/20" />
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-card/95 p-1.5 shadow-lg border border-white/25 mb-3 flex items-center justify-center overflow-hidden">
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={appName}
+                  className="w-full h-full object-contain rounded-xl"
+                />
+              ) : (
+                <BookOpen className="w-8 h-8 text-primary" />
+              )}
             </div>
-            <h1 className="text-3xl sm:text-4xl font-black text-foreground tracking-tight">{t.aboutTitle || "عن التطبيق"}</h1>
-            {appSubtitle && <p className="text-sm sm:text-base text-muted-foreground max-w-xl">{appSubtitle}</p>}
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight drop-shadow-xs">
+              {appName}
+            </h2>
+            <p className="text-xs sm:text-sm text-white/90 mt-1 max-w-lg font-medium">
+              {isRtl
+                ? "منصة رقمية متكاملة لنشر العلم الشرعي الأصيل والكتب الإسلامية والدروس المرئية"
+                : "A dedicated digital platform for authentic Islamic books, scholarly lectures, and structured knowledge"}
+            </p>
           </div>
         </div>
 
-        {/* Intro */}
-        <div className="bg-card border border-border rounded-2xl p-6 sm:p-8 space-y-4 mb-8">
-          <p className="text-foreground leading-relaxed text-base sm:text-lg">
-            {t.aboutP1?.replace("{appName}", appName) || `تطبيق ${appName}.`}
+        {/* B. About the Application */}
+        <div className="p-5 sm:p-6 space-y-3">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary/10 text-primary text-xs font-bold">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{isRtl ? "نبذة عن التطبيق" : "About the Application"}</span>
+          </div>
+          <p className="text-sm sm:text-base text-foreground leading-relaxed">
+            {isRtl
+              ? `تطبيق ${appName} هو مكتبة إسلامية رقمية حديثة تجمع بين أصالة المحتوى الشرعي وأحدث تقنيات القراءة والمشاهدة الرقمية. يوفّر التطبيق لطلبة العلم والقراء بيئة هادئة وموثوقة خالية من الإعلانات للوصول إلى أمهات الكتب والدروس العلمية في مختلف الفنون الشرعية.`
+              : `${appName} is a modern digital Islamic library uniting authentic scholarly works with a refined reading and viewing experience. It provides students of knowledge and general readers with a distraction-free, ad-free environment to explore foundational Islamic texts and lectures.`}
           </p>
-          <p className="text-muted-foreground leading-relaxed">{t.aboutP2}</p>
         </div>
+      </div>
 
-        {/* Stats */}
-        <div className="grid grid-cols-3 gap-3 mb-10">
-          {stats.map((s, i) => (
-            <div key={i} className="bg-card border border-border rounded-2xl p-4 text-center hover:border-primary/40 transition-colors">
-              <s.icon className="w-6 h-6 text-primary mx-auto mb-1.5" />
-              <p className="text-2xl font-black text-foreground">{s.value}</p>
-              <p className="text-xs text-muted-foreground mt-0.5">{s.label}</p>
-            </div>
-          ))}
-        </div>
-
-        {/* Features */}
-        <div className="mb-10">
-          <div className="flex items-center gap-2 mb-4">
-            <Sparkles className="w-4 h-4 text-primary" />
-            <h2 className="text-lg font-bold text-foreground">{t.aboutFeatures || "أبرز المزايا"}</h2>
+      {/* C. Mission & D. Vision */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-2.5">
+          <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+            <Target className="w-5 h-5" />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {features.map((f, i) => (
-              <div key={i} className="bg-card border border-border rounded-2xl p-5 hover:border-primary/40 hover:shadow-sm transition-all">
-                <f.icon className={`w-8 h-8 ${f.color} mb-3`} />
-                <h3 className="font-bold text-sm text-foreground mb-1">{f.title}</h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">{f.desc}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Values */}
-        <div className="mb-10">
-          <div className="flex items-center gap-2 mb-4">
-            <ShieldCheck className="w-4 h-4 text-accent" />
-            <h2 className="text-lg font-bold text-foreground">{t.aboutValues || "قيمنا ومبادئنا"}</h2>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {values.map((v, i) => (
-              <div key={i} className="bg-card border border-border rounded-2xl p-5 text-center hover:border-accent/40 transition-all">
-                <v.icon className="w-8 h-8 text-accent mx-auto mb-3" />
-                <h3 className="font-bold text-sm text-foreground mb-1">{v.title}</h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">{v.desc}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Contact CTA */}
-        <div className="rounded-2xl border border-primary/20 bg-primary/5 p-6 text-center space-y-3">
-          <h3 className="font-bold text-base text-foreground">{t.contactTitle || "تواصل معنا"}</h3>
-          <p className="text-xs sm:text-sm text-muted-foreground max-w-md mx-auto">
-            {t.contactIntro || "نسعد بتواصلكم معنا لأي استفسار أو اقتراح أو ملاحظة. تصل رسالتكم مباشرة إلى بريد تطبيق DAR AL TAWHID."}
+          <h3 className="text-base sm:text-lg font-bold text-foreground">
+            {isRtl ? "رسالتنا" : "Our Mission"}
+          </h3>
+          <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+            {isRtl
+              ? "تيسير الوصول إلى العلم الشرعي الصحيح على منهج الكتاب والسنة، وتقديمه في قالب تقني احترافي يخدم القارئ والباحث في كل مكان مجاناً وبأعلى معايير الجودة."
+              : "To make authentic Islamic knowledge rooted in the Quran and Sunnah easily accessible worldwide through a free, high-craft digital platform tailored for readers and researchers."}
           </p>
-          <div className="pt-2">
-            <Link
-              to="/contact"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground font-bold text-xs sm:text-sm shadow-sm hover:bg-primary/90 transition-colors"
-            >
-              {t.sendMessage || "إرسال رسالة الآن"}
-            </Link>
+        </div>
+
+        <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-2.5">
+          <div className="w-10 h-10 rounded-xl bg-secondary/10 text-secondary flex items-center justify-center">
+            <Compass className="w-5 h-5" />
+          </div>
+          <h3 className="text-base sm:text-lg font-bold text-foreground">
+            {isRtl ? "رؤيتنا" : "Our Vision"}
+          </h3>
+          <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+            {isRtl
+              ? "أن تكون منصة دار التوحيد المرجع الرقمي الأول والمتكامل للمكتبة الإسلامية الموثوقة، مع دعم القراءة الذكية والعمل دون اتصال بالإنترنت بلغات متعددة."
+              : "To become a premier, trusted digital reference for Islamic literature and audio-visual learning, empowering continuous study online and offline across languages."}
+          </p>
+        </div>
+      </div>
+
+      {/* E. Application Features */}
+      <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+        <h3 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
+          <ShieldCheck className="w-5 h-5 text-primary" />
+          <span>{isRtl ? "مزايا وإمكانات التطبيق" : "Application Features"}</span>
+        </h3>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {capabilities.map((cap, idx) => {
+            const IconComponent = cap.icon;
+            return (
+              <div
+                key={idx}
+                className="p-4 rounded-2xl bg-muted/35 border border-border/80 flex items-start gap-3.5"
+              >
+                <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <IconComponent className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-foreground">
+                    {cap.title}
+                  </h4>
+                  <p className="text-xs text-muted-foreground leading-relaxed mt-1">
+                    {cap.desc}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* F. Application Information (Read from actual project configuration) */}
+      <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+        <h3 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
+          <Info className="w-5 h-5 text-primary" />
+          <span>
+            {isRtl ? "معلومات الإصدار والتطبيق" : "Application Information"}
+          </span>
+        </h3>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs sm:text-sm">
+          <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
+            <p className="text-xs text-muted-foreground">
+              {isRtl ? "اسم التطبيق" : "Application Name"}
+            </p>
+            <p className="font-bold text-foreground mt-0.5">{appName}</p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
+            <p className="text-xs text-muted-foreground">
+              {isRtl ? "رقم الإصدار" : "Version Number"}
+            </p>
+            <p className="font-bold font-mono text-foreground mt-0.5" dir="ltr">
+              v{appVersion}
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
+            <p className="text-xs text-muted-foreground">
+              {isRtl ? "البيئة والمنصة" : "Platform Engine"}
+            </p>
+            <p className="font-bold text-foreground mt-0.5">
+              {isRtl ? "ويب وتطبيق أندرويد (PWA)" : "Web & Android (PWA)"}
+            </p>
           </div>
         </div>
-      </motion.div>
+
+        <div className="pt-2 border-t border-border/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">
+            © {new Date().getFullYear()} {appName}.{" "}
+            {isRtl ? "جميع الحقوق محفوظة." : "All rights reserved."}
+          </p>
+          <Link
+            to="/settings/contact"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>
+              {t.settingsCardContactTitle ||
+                (isRtl ? "تواصل مع فريقنا" : "Contact Our Team")}
+            </span>
+          </Link>
+        </div>
+      </div>
     </div>
   );
 }

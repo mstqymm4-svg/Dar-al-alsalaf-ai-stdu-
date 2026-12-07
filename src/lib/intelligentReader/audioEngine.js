@@ -24,6 +24,7 @@ import {
   validateUrduArabicText,
   normalizeUrduTextForPronunciation,
   detectIsUrduScript,
+  detectIsEnglishScript,
   canonicalizeTextForLanguage,
   verifyQuranVerseClient,
 } from "./textProcessor";
@@ -849,44 +850,64 @@ class IntelligentAudioEngine {
         sentence.language || null
       );
 
-      // Automatic per-sentence language classification (respect explicit Arabic Hadith/Dua/Quote tags)
+      // Automatic per-sentence language classification (respect explicit English, Arabic Hadith/Dua/Quote, and Urdu tags)
+      const isEnglish =
+        sentence.language === "en" ||
+        sentence.segmentType === "english_body" ||
+        detectIsEnglishScript(baseNormalized);
       const isUrdu =
-        sentence.segmentType === "hadith" ||
+        !isEnglish &&
+        (sentence.segmentType === "hadith" ||
         sentence.segmentType === "dua" ||
         sentence.segmentType === "arabic_quote"
           ? false
-          : detectIsUrduScript(baseNormalized);
-      const isArabic = !isUrdu;
+          : sentence.language === "ur" || detectIsUrduScript(baseNormalized));
+      const isArabic = !isEnglish && !isUrdu;
+      const targetLang = isEnglish ? "en" : isArabic ? "ar" : "ur";
 
-      // Canonicalize Unicode codepoints for the target language so Arabic TTS never drops Indo-Pak codepoints
-      // and Urdu TTS always receives canonical Pakistani Urdu codepoints.
+      // Canonicalize Unicode codepoints for the target language
       const spokenText = canonicalizeTextForLanguage(
         baseNormalized,
-        isArabic ? "ar" : "ur"
+        targetLang
       );
 
-      const sentenceWordList = (sentence.words || [])
-        .map((w) =>
-          canonicalizeTextForLanguage(
+      const sentenceWordPayload = (sentence.words || [])
+        .map((w, idx) => {
+          const wordStr = canonicalizeTextForLanguage(
             String(w?.word || w?.text || w || "").trim(),
-            isArabic ? "ar" : "ur"
-          )
-        )
+            targetLang
+          );
+          if (!wordStr) return null;
+          return {
+            wordId: w?.wordId || `p${this.pageNumber}_s${this.sentenceIndex}_w${idx}`,
+            wordIndex: typeof w?.wordIndex === "number" ? w.wordIndex : idx,
+            word: wordStr,
+            spokenForm: w?.spokenForm || wordStr,
+            spokenWordCount:
+              Number(w?.spokenWordCount) ||
+              (wordStr.includes("ﷺ") ? 4 : wordStr.includes("ﷻ") ? 2 : 1),
+          };
+        })
         .filter(Boolean);
 
       // Lock automatic optimal male scholarly voices:
-      // - Arabic: ar-SA-HamedNeural ("arabic_hadith_charon")
-      // - Urdu:   ur-PK-AsadNeural  ("pakistani_scholar_charon")
-      const voiceId = isArabic
+      // - English: en-US-AndrewNeural ("english_scholar_neural")
+      // - Arabic:  ar-SA-HamedNeural  ("arabic_hadith_charon")
+      // - Urdu:    ur-PK-AsadNeural   ("pakistani_scholar_charon")
+      const voiceId = isEnglish
+        ? "english_scholar_neural"
+        : isArabic
         ? "arabic_hadith_charon"
         : "pakistani_scholar_charon";
-      const languageCode = isArabic ? "ar-SA" : "ur-PK";
+      const languageCode = isEnglish ? "en-US" : isArabic ? "ar-SA" : "ur-PK";
 
-      // Explicit 4-Engine Separation (Section 11: B. Hadith Engine, C. Arabic General Engine, D. Urdu Engine)
+      // Explicit Engine Separation
       const isHadithOrDua =
         isArabic &&
         (sentence.segmentType === "hadith" || sentence.segmentType === "dua");
-      const activeEngineId = isHadithOrDua
+      const activeEngineId = isEnglish
+        ? "english_engine"
+        : isHadithOrDua
         ? "hadith_engine"
         : isArabic
         ? "arabic_general_engine"
@@ -896,10 +917,15 @@ class IntelligentAudioEngine {
         hadith: "محرك الحديث النبوي • صوت رجالي عربي (ar-SA)",
         dua: "محرك الحديث والدعاء • صوت رجالي عربي (ar-SA)",
         arabic_quote: "محرك النص العربي • صوت رجالي عربي (ar-SA)",
-        heading: isArabic
+        english_body: "محرك اللغة الإنجليزية • صوت رجالي إنجليزي (en-US)",
+        heading: isEnglish
+          ? "محرك اللغة الإنجليزية • عنوان إنجليزي (en-US)"
+          : isArabic
           ? "محرك النص العربي • عنوان عربي (ar-SA)"
           : "محرك اللغة الأردية • عنوان أردي (ur-PK)",
-        urdu_body: isArabic
+        urdu_body: isEnglish
+          ? "محرك اللغة الإنجليزية • صوت رجالي إنجليزي (en-US)"
+          : isArabic
           ? "محرك النص العربي • صوت رجالي عربي (ar-SA)"
           : "محرك اللغة الأردية • صوت رجالي أردي (ur-PK)",
       };
@@ -910,7 +936,9 @@ class IntelligentAudioEngine {
         language: languageCode,
         badgeLabel:
           badgeLabelMap[sentence.segmentType] ||
-          (isArabic
+          (isEnglish
+            ? "محرك اللغة الإنجليزية • صوت رجالي إنجليزي (en-US)"
+            : isArabic
             ? "محرك النص العربي • صوت رجالي عربي (ar-SA)"
             : "محرك اللغة الأردية • صوت رجالي أردي (ur-PK)"),
         provider: "edge-neural-tts",
@@ -954,7 +982,7 @@ class IntelligentAudioEngine {
                 language: languageCode,
                 segmentType: sentence.segmentType,
                 voiceId,
-                words: sentenceWordList,
+                words: sentenceWordPayload,
                 prosody: prosodyPayload,
               }),
             });
@@ -1008,8 +1036,21 @@ class IntelligentAudioEngine {
       }
 
       this.currentWordTimings = Array.isArray(ttsPayload.wordTimings)
-        ? ttsPayload.wordTimings.map((t) => ({ ...t }))
+        ? ttsPayload.wordTimings.map((t, idx) => ({
+            ...t,
+            wordId: sentence.words?.[idx]?.wordId || t.wordId,
+            wordIndex: typeof t.wordIndex === "number" ? t.wordIndex : idx,
+          }))
         : [];
+      if (Array.isArray(sentence.words)) {
+        for (let i = 0; i < sentence.words.length; i++) {
+          const wt = this.currentWordTimings[i];
+          if (wt) {
+            sentence.words[i].startMs = wt.startMs;
+            sentence.words[i].endMs = wt.endMs;
+          }
+        }
+      }
 
       const blobUrl = this._base64ToBlobUrl(
         ttsPayload.audioBase64,
@@ -1513,28 +1554,46 @@ class IntelligentAudioEngine {
       rawCandidate,
       nextSent.language || null
     );
+    const isEnglish =
+      nextSent.language === "en" ||
+      nextSent.segmentType === "english_body" ||
+      detectIsEnglishScript(baseNormalized);
     const isUrdu =
-      nextSent.segmentType === "hadith" ||
+      !isEnglish &&
+      (nextSent.segmentType === "hadith" ||
       nextSent.segmentType === "dua" ||
       nextSent.segmentType === "arabic_quote"
         ? false
-        : detectIsUrduScript(baseNormalized);
-    const isArabic = !isUrdu;
-    const voiceId = isArabic
+        : nextSent.language === "ur" || detectIsUrduScript(baseNormalized));
+    const isArabic = !isEnglish && !isUrdu;
+    const targetLang = isEnglish ? "en" : isArabic ? "ar" : "ur";
+    const voiceId = isEnglish
+      ? "english_scholar_neural"
+      : isArabic
       ? "arabic_hadith_charon"
       : "pakistani_scholar_charon";
-    const langCode = isArabic ? "ar-SA" : "ur-PK";
+    const langCode = isEnglish ? "en-US" : isArabic ? "ar-SA" : "ur-PK";
     const spokenText = canonicalizeTextForLanguage(
       baseNormalized,
-      isArabic ? "ar" : "ur"
+      targetLang
     );
-    const nextWordList = (nextSent.words || [])
-      .map((w) =>
-        canonicalizeTextForLanguage(
+    const nextWordPayload = (nextSent.words || [])
+      .map((w, idx) => {
+        const wordStr = canonicalizeTextForLanguage(
           String(w?.word || w?.text || w || "").trim(),
-          isArabic ? "ar" : "ur"
-        )
-      )
+          targetLang
+        );
+        if (!wordStr) return null;
+        return {
+          wordId: w?.wordId || `w_${idx}`,
+          wordIndex: typeof w?.wordIndex === "number" ? w.wordIndex : idx,
+          word: wordStr,
+          spokenForm: w?.spokenForm || wordStr,
+          spokenWordCount:
+            Number(w?.spokenWordCount) ||
+            (wordStr.includes("ﷺ") ? 4 : wordStr.includes("ﷻ") ? 2 : 1),
+        };
+      })
       .filter(Boolean);
 
     const settings = loadReaderSettings();
@@ -1565,7 +1624,7 @@ class IntelligentAudioEngine {
             language: langCode,
             segmentType: nextSent.segmentType,
             voiceId,
-            words: nextWordList,
+            words: nextWordPayload,
             prosody: prosodyPayload,
           }),
         });
@@ -1650,19 +1709,39 @@ class IntelligentAudioEngine {
     }
   }
 
-  _syncWordIndexFromTime(currentMs) {
+  _syncWordIndexFromTime(currentMs, isSeek = false) {
     if (!this.currentWordTimings || this.currentWordTimings.length === 0) return;
+    const firstTiming = this.currentWordTimings[0];
+    if (firstTiming && currentMs < firstTiming.startMs) {
+      const firstWIdx = typeof firstTiming.wordIndex === "number" ? firstTiming.wordIndex : 0;
+      if (isSeek || this.wordIndex < firstWIdx) {
+        this.wordIndex = firstWIdx;
+        this._emit();
+      }
+      return;
+    }
+
     let foundIdx = this.wordIndex;
     for (let i = 0; i < this.currentWordTimings.length; i++) {
       const t = this.currentWordTimings[i];
       const wIdx = typeof t.wordIndex === "number" ? t.wordIndex : i;
-      if (currentMs >= t.startMs && currentMs <= t.endMs + 40) {
+      if (currentMs >= t.startMs && currentMs <= t.endMs + 35) {
         foundIdx = wIdx;
         break;
       } else if (currentMs > t.endMs) {
         foundIdx = wIdx;
       }
     }
+
+    // Enforce monotonic sequential word progression during normal playback (no backward jitter, no skipping)
+    if (!isSeek) {
+      if (foundIdx < this.wordIndex) {
+        foundIdx = this.wordIndex;
+      } else if (foundIdx > this.wordIndex + 1) {
+        foundIdx = this.wordIndex + 1;
+      }
+    }
+
     if (foundIdx !== this.wordIndex) {
       this.wordIndex = foundIdx;
       this._emit();
@@ -1989,7 +2068,7 @@ class IntelligentAudioEngine {
     );
     this.audioEl.currentTime = nextTime;
     this.currentTimeSec = nextTime;
-    this._syncWordIndexFromTime(nextTime * 1000);
+    this._syncWordIndexFromTime(nextTime * 1000, true);
     this._persistPosition();
     this._emit();
   }
@@ -2005,7 +2084,7 @@ class IntelligentAudioEngine {
     const nextTime = minSec + clamped * Math.max(0.1, maxSec - minSec);
     this.audioEl.currentTime = nextTime;
     this.currentTimeSec = nextTime;
-    this._syncWordIndexFromTime(nextTime * 1000);
+    this._syncWordIndexFromTime(nextTime * 1000, true);
     this._persistPosition();
     this._emit();
   }

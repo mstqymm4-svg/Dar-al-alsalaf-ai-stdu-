@@ -43,15 +43,24 @@ export function setAccountEmail(email) {
 }
 
 // ── Offline downloads registry (per account email) ──
-const DL_KEY = (email) => `dau_downloads_${email}`;
+const DL_KEY = (email) => `dau_downloads_${email || "guest@local"}`;
 
 export function getDownloadedBookIds(email) {
-  if (!email) return [];
-  try { return JSON.parse(localStorage.getItem(DL_KEY(email)) || "[]"); } catch { return []; }
+  try {
+    const key = DL_KEY(email);
+    const list = JSON.parse(localStorage.getItem(key) || "[]");
+    if (Array.isArray(list) && list.length > 0) return list;
+    if (email && email !== "guest@local") {
+      return JSON.parse(localStorage.getItem(DL_KEY("guest@local")) || "[]");
+    }
+    return [];
+  } catch {
+    return [];
+  }
 }
 
 export function addDownloadedBookId(email, bookId) {
-  if (!email || !bookId) return;
+  if (!bookId) return;
   try {
     const ids = getDownloadedBookIds(email);
     if (!ids.includes(bookId)) {
@@ -61,10 +70,9 @@ export function addDownloadedBookId(email, bookId) {
 }
 
 // ── Video favorites (per account email, falls back to legacy key) ──
-const VF_KEY = (email) => `video_favorites_${email}`;
+const VF_KEY = (email) => `video_favorites_${email || "guest@local"}`;
 
 export function getVideoFavIds(email) {
-  if (!email) return [];
   try {
     const raw = localStorage.getItem(VF_KEY(email));
     if (raw !== null) return JSON.parse(raw);
@@ -73,7 +81,6 @@ export function getVideoFavIds(email) {
 }
 
 export function setVideoFavIds(email, ids) {
-  if (!email) return;
   try { localStorage.setItem(VF_KEY(email), JSON.stringify(ids)); } catch {}
 }
 
@@ -102,20 +109,68 @@ export function setAvatarUrl(email, url) {
   } catch {}
 }
 
+// ── Profile cover image (per account email, defaults to the geometric visual identity) ──
+export const DEFAULT_PROFILE_COVER = "/assets/aistudio/1796475533623_13db7e7c.jpg";
+const COVER_KEY = (email) => `dau_cover_${email || "local"}`;
+
+export function getCoverUrl(email) {
+  try {
+    if (email && email !== "guest@local") {
+      const byEmail = localStorage.getItem(COVER_KEY(email));
+      if (byEmail) return byEmail;
+    }
+    return localStorage.getItem("dau_cover_local") || DEFAULT_PROFILE_COVER;
+  } catch {
+    return DEFAULT_PROFILE_COVER;
+  }
+}
+
+export function setCoverUrl(email, url) {
+  if (!url) return;
+  try {
+    if (email && email !== "guest@local") {
+      localStorage.setItem(COVER_KEY(email), url);
+    }
+    localStorage.setItem("dau_cover_local", url);
+  } catch {}
+}
+
+export function resetCoverUrl(email) {
+  try {
+    if (email && email !== "guest@local") {
+      localStorage.removeItem(COVER_KEY(email));
+    }
+    localStorage.removeItem("dau_cover_local");
+  } catch {}
+  return DEFAULT_PROFILE_COVER;
+}
+
 // ── Watched videos history (per account email) ──
-const WATCHED_KEY = (email) => `dau_watched_${email}`;
+const WATCHED_KEY = (email) => `dau_watched_${email || "guest@local"}`;
 
 export function getWatchedVideoIds(email) {
-  if (!email) return [];
-  try { return JSON.parse(localStorage.getItem(WATCHED_KEY(email))) || []; } catch { return []; }
+  try {
+    const raw = localStorage.getItem(WATCHED_KEY(email));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+    if (email && email !== "guest@local") {
+      return JSON.parse(localStorage.getItem(WATCHED_KEY("guest@local")) || "[]");
+    }
+    return [];
+  } catch {
+    return [];
+  }
 }
 
 export function markVideoWatched(email, videoId) {
-  if (!email || !videoId) return;
+  if (!videoId) return;
   try {
     const ids = getWatchedVideoIds(email);
     if (!ids.includes(videoId)) {
       localStorage.setItem(WATCHED_KEY(email), JSON.stringify([...ids, videoId]));
     }
+    localStorage.setItem(`dau_watched_ts_${videoId}`, String(Date.now()));
   } catch {}
 }

@@ -21,7 +21,13 @@ const KEY_PREFIXES = [
   "video_pos_",
   "email_verified_",
 ];
-const EXACT_KEYS = ["dau_account_email", "dau_reader_theme", "video_favorites"];
+const EXACT_KEYS = [
+  "dau_account_email",
+  "dau_user_full_name",
+  "dau_full_name",
+  "dau_reader_theme",
+  "video_favorites",
+];
 
 const LAST_SYNC_KEY = "dau_last_cloud_sync";
 

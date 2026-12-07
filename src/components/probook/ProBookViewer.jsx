@@ -244,10 +244,19 @@ export default function ProBookViewer({
         effectiveBook?.page_count ||
         1;
       setTotalPages(count);
-      const savedPos = loadReadingPosition(
-        bookId,
-        computeFileFingerprint(effectiveBook)
-      );
+      const rememberPos = (() => {
+        try {
+          return localStorage.getItem("dau_remember_reading_pos") !== "0";
+        } catch {
+          return true;
+        }
+      })();
+      const savedPos = rememberPos
+        ? loadReadingPosition(
+            bookId,
+            computeFileFingerprint(effectiveBook)
+          )
+        : null;
       const targetStartPage =
         initialPage && Number(initialPage) > 1
           ? Number(initialPage)

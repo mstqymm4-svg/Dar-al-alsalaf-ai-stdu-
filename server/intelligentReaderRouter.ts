@@ -884,21 +884,25 @@ async function buildAyahPayload(
     : entry.rawTokens?.length || entry.tokens.length;
   let wordTimings: Array<{ wordIndex: number; startMs: number; endMs: number; confidence: string }> | undefined;
 
-  if (partialSpan?.isPartial && partialSpan.totalWords > 0) {
+  const totalAyahWords = partialSpan?.totalWords || entry.rawTokens?.length || entry.tokens.length || 1;
+  const startWord0 = partialSpan?.isPartial ? partialSpan.startWord0 : 0;
+  const endWord0 = partialSpan?.isPartial ? partialSpan.endWord0 : Math.max(0, totalAyahWords - 1);
+
+  if (totalAyahWords > 0) {
     const qSegData = await getQuranComAyahSegments(entry.surahNumber, entry.ayahNumber, reciter);
     if (qSegData && qSegData.segments.length > 0 && qSegData.maxWordNum > 0) {
-      const N = partialSpan.totalWords;
+      const N = totalAyahWords;
       const M = qSegData.maxWordNum;
       const mappedStart1 =
         M === N
-          ? partialSpan.startWord0 + 1
-          : Math.max(1, Math.min(M, Math.floor((partialSpan.startWord0 / N) * M) + 1));
+          ? startWord0 + 1
+          : Math.max(1, Math.min(M, Math.floor((startWord0 / N) * M) + 1));
       const mappedEnd1 =
         M === N
-          ? partialSpan.endWord0 + 1
+          ? endWord0 + 1
           : Math.max(
               mappedStart1,
-              Math.min(M, Math.ceil(((partialSpan.endWord0 + 1) / N) * M))
+              Math.min(M, Math.ceil(((endWord0 + 1) / N) * M))
             );
 
       const segByWord = new Map<number, { startMs: number; endMs: number }>();
@@ -922,27 +926,30 @@ async function buildAyahPayload(
 
       if (sliceSegs.length > 0) {
         directUrl = qSegData.audioUrl;
-        isPartialClip = true;
-        clipStartMs =
-          partialSpan.startWord0 === 0
-            ? 0
-            : Math.max(0, sliceSegs[0].startMs - 55);
-        clipEndMs =
-          partialSpan.endWord0 >= N - 1
-            ? 0
-            : sliceSegs[sliceSegs.length - 1].endMs + 115;
+        if (partialSpan?.isPartial) {
+          isPartialClip = true;
+          clipStartMs =
+            startWord0 === 0
+              ? 0
+              : Math.max(0, sliceSegs[0].startMs - 55);
+          clipEndMs =
+            endWord0 >= N - 1
+              ? 0
+              : sliceSegs[sliceSegs.length - 1].endMs + 115;
+        }
 
         const targetTokenSlice = (entry.rawTokens || []).slice(
-          partialSpan.startWord0,
-          partialSpan.endWord0 + 1
+          startWord0,
+          endWord0 + 1
         );
         if (targetTokenSlice.length > 0) {
-          wordTimings = targetTokenSlice.map((_, i) => {
+          wordTimings = targetTokenSlice.map((wText, i) => {
             const segIdx = Math.min(
               sliceSegs.length - 1,
               Math.floor((i / targetTokenSlice.length) * sliceSegs.length)
             );
             return {
+              word: wText,
               wordIndex: i,
               startMs: sliceSegs[segIdx].startMs,
               endMs: sliceSegs[segIdx].endMs,
@@ -1038,6 +1045,18 @@ async function verifySingleQuranVerse(params: {
     rawText.includes("﴾");
   const isQcfMushaf = Boolean(params.isQcfMushaf);
 
+  // Guard against commentary/Tafsir transitions or non-Quranic text (even if brackets were present around mixed text)
+  const hasInlineTafsirMarker =
+    /(?:^|\s)(?:أي|يعني|ومعناه|تفسيره|والمراد\s+بقوله|المعنى|الشرح)\s*[:：]/.test(rawNoTash);
+  if (hasInlineTafsirMarker) {
+    return {
+      verified: false,
+      status: "unverified",
+      confidence: 0,
+      reason: "Segment contains attached Tafsir/commentary markers; must be separated before Quran verification.",
+    };
+  }
+
   // Guard unbracketed quotes so author duas, Hadiths, TOC & bibliography items are NEVER misclassified as Quran
   if (!hasBrackets && !isQcfMushaf) {
     const isExcludedNonQuran =
@@ -1052,6 +1071,7 @@ async function verifySingleQuranVerse(params: {
     if (isExcludedNonQuran) {
       return {
         verified: false,
+        status: "unverified",
         confidence: 0,
         reason: "Excluded non-Quranic quote (Hadith, Dua, TOC, or Bibliography).",
       };
@@ -1094,6 +1114,7 @@ async function verifySingleQuranVerse(params: {
 
     let bestHintSlice: FullQuranEntry[] | null = null;
     let bestHintScore = -1;
+    let bestHintContainment = 0;
 
     for (const st of startCandidates) {
       const ends = [st];
@@ -1114,11 +1135,7 @@ async function verifySingleQuranVerse(params: {
         }
         if (slice.length === 0) continue;
 
-        if (!normInputNS || normInputNS.length < 8) {
-          if (bestHintSlice === null) {
-            bestHintSlice = slice;
-            bestHintScore = 0.92;
-          }
+        if (!normInputNS || normInputNS.length < 6) {
           continue;
         }
 
@@ -1129,6 +1146,7 @@ async function verifySingleQuranVerse(params: {
         const sc = m.score * 0.88 + lenDiffBonus * 0.12;
         if (sc > bestHintScore) {
           bestHintScore = sc;
+          bestHintContainment = m.containment;
           bestHintSlice = slice;
         }
       }
@@ -1138,23 +1156,30 @@ async function verifySingleQuranVerse(params: {
       ? bestHintSlice.reduce((acc, e) => acc + e.normNoSpace.length, 0)
       : 0;
     const hintCoversFullInput =
-      bestHintJoinedLen === 0 || normInputNS.length <= bestHintJoinedLen * 1.22;
-    const hintThreshold =
-      normInputNS.length < 18 ? (hasBrackets ? 0.45 : 0.65) : 0.86;
-    if (bestHintSlice && bestHintScore >= hintThreshold && hintCoversFullInput) {
+      bestHintJoinedLen > 0 && normInputNS.length <= bestHintJoinedLen * 1.08;
+    if (
+      bestHintSlice &&
+      hintCoversFullInput &&
+      (bestHintScore >= 0.94 || (bestHintContainment >= 0.94 && normInputNS.length >= 6))
+    ) {
       return await buildVerifiedResponseFromEntries(
         bestHintSlice,
         reciter,
         everyAyahFolder,
-        Math.min(1.0, Math.max(0.9, bestHintScore)),
+        Math.min(1.0, Math.max(0.95, bestHintScore, bestHintContainment)),
         normInputNS
       );
     }
   }
 
-  const minAllowedInput = hasBrackets ? 5 : 8;
+  const minAllowedInput = hasBrackets ? 6 : 12;
   if (!normInputNS || normInputNS.length < minAllowedInput) {
-    return { verified: false, confidence: 0, reason: "Text too short for strict Quran verification" };
+    return {
+      verified: false,
+      status: "unverified",
+      confidence: 0,
+      reason: "Text too short for strict Quran verification",
+    };
   }
 
   // 2. Full 6,236-Ayah Local Inverted-Token + Character-4gram Search
@@ -1164,14 +1189,13 @@ async function verifySingleQuranVerse(params: {
   for (const tk of inputTokens) {
     const list = store.wordIndex.get(tk);
     if (!list) continue;
-    // Rare words weigh much higher than common words ("الله", "الذين", "من")
     const weight = list.length <= 5 ? 6 : list.length <= 30 ? 3.5 : list.length <= 150 ? 1.5 : 0.4;
     for (const ayIdx of list) {
       candidateScores.set(ayIdx, (candidateScores.get(ayIdx) || 0) + weight);
     }
   }
 
-  // 4-gram fallback for PDFs with split Arabic words (e.g. "السيِ ئات", "ذ لِك")
+  // 4-gram fallback for PDFs with split Arabic words
   if (normInputNS.length >= 8) {
     const step = normInputNS.length > 90 ? 4 : 2;
     for (let k = 0; k <= normInputNS.length - 4; k += step) {
@@ -1185,7 +1209,6 @@ async function verifySingleQuranVerse(params: {
     }
   }
 
-  // Rank top 40 candidate Ayah positions (+ prioritize sHint surah if given)
   const rankedStartIndices = [...candidateScores.entries()]
     .map(([idx, rawSc]) => {
       const bonus = sHint > 0 && store.ayahs[idx]?.surahNumber === sHint ? 4.0 : 0;
@@ -1195,8 +1218,7 @@ async function verifySingleQuranVerse(params: {
     .slice(0, 40)
     .map((x) => x.idx);
 
-  // Also include exact `normNoSpace` containment scan when short/partial verse wasn't caught cleanly by tokens
-  const exactScanMinLen = hasBrackets ? 5 : 12;
+  const exactScanMinLen = hasBrackets ? 6 : 12;
   if (rankedStartIndices.length === 0 && normInputNS.length >= exactScanMinLen) {
     for (let i = 0; i < store.ayahs.length; i++) {
       const aNS = store.ayahs[i].normNoSpace;
@@ -1210,12 +1232,12 @@ async function verifySingleQuranVerse(params: {
   let bestSlice: FullQuranEntry[] | null = null;
   let bestCombinedScore = 0;
   let bestContainment = 0;
+  let bestInputFullyContainedInVerse = false;
 
   for (const startIdx of rankedStartIndices) {
     const startEntry = store.ayahs[startIdx];
     if (!startEntry) continue;
 
-    // Try single ayah AND multi-ayah spans (1..6 consecutive ayahs in the same Surah)
     let accumNS = "";
     const span: FullQuranEntry[] = [];
     for (let k = 0; k < 6; k++) {
@@ -1226,7 +1248,11 @@ async function verifySingleQuranVerse(params: {
 
       const m = scoreNoSpaceMatch(normInputNS, accumNS);
 
-      // True minimal multi-ayah span check: e.g. end of ayah N + start/all of ayah N+1 (like 39:2-3 or 76:11-12)
+      // Check whether the candidate text is 100% contained inside the verse(s) without extra commentary words
+      const inputFullyInsideVerse =
+        accumNS.includes(normInputNS) ||
+        (normInputNS.length <= accumNS.length * 1.06 && m.containment >= 0.94);
+
       let isMinimalMultiAyahContainment = false;
       if (k > 0 && accumNS.includes(normInputNS)) {
         const firstTail = span[0].normNoSpace.slice(-Math.min(6, span[0].normNoSpace.length));
@@ -1243,7 +1269,11 @@ async function verifySingleQuranVerse(params: {
         }
       }
 
-      // Penalize adding extra ayahs that go well beyond normInputNS length (unless truly minimal contiguous span)
+      // Heavy penalty if normInputNS is longer than the verse (indicating extra Tafsir/commentary words attached!)
+      const extraInputPenalty =
+        normInputNS.length > accumNS.length * 1.06
+          ? Math.min(0.6, (normInputNS.length - accumNS.length) / Math.max(15, normInputNS.length))
+          : 0;
       const overshootPenalty = isMinimalMultiAyahContainment
         ? 0
         : k > 0 && accumNS.length > normInputNS.length * 1.25
@@ -1252,83 +1282,40 @@ async function verifySingleQuranVerse(params: {
       const multiAyahBonus = isMinimalMultiAyahContainment ? 0.06 : 0;
       const finalScore = isMinimalMultiAyahContainment
         ? Math.max(m.score, 0.975)
-        : m.score - overshootPenalty + multiAyahBonus;
+        : m.score - overshootPenalty - extraInputPenalty + multiAyahBonus;
 
       if (finalScore > bestCombinedScore) {
         bestCombinedScore = finalScore;
         bestContainment = m.containment;
+        bestInputFullyContainedInVerse = inputFullyInsideVerse;
         bestSlice = [...span];
       }
 
-      // Stop extending span once accumulated text is well past the input text length (after checking at least 2 consecutive ayahs for cross-ayah excerpts like 65:2-3)
       if (k >= 1 && accumNS.length >= normInputNS.length * 1.35 && !accumNS.includes(normInputNS)) break;
       if (isMinimalMultiAyahContainment) break;
     }
   }
 
-  // Strict precision gate:
-  // - Inside explicit Quran brackets ﴿...﴾: accept >= 0.60 (handles OCR noise / short excerpts / cross-page fragments / multi-ayah spans)
-  // - Unbracketed Arabic quote candidate: require very strict >= 0.86 AND at least 18 chars so Hadiths NEVER match falsely!
-  const threshold = hasBrackets ? 0.60 : 0.86;
-  const minChars = hasBrackets ? 5 : 18;
+  // Strict Deterministic Verification Gate (>= 0.94):
+  // - Never accept fuzzy similarity < 0.94 or segments with extra commentary words!
+  const threshold = 0.94;
+  const minChars = hasBrackets ? 6 : 15;
 
   if (
     bestSlice &&
     normInputNS.length >= minChars &&
-    (bestCombinedScore >= threshold || (hasBrackets && bestContainment >= 0.84 && normInputNS.length >= 5))
+    bestInputFullyContainedInVerse &&
+    (bestCombinedScore >= threshold || (bestContainment >= 0.94 && normInputNS.length >= minChars))
   ) {
-    const conf = Math.min(0.999, Math.max(bestCombinedScore, bestContainment * 0.96));
+    const conf = Math.min(0.999, Math.max(bestCombinedScore, bestContainment * 0.98));
     return await buildVerifiedResponseFromEntries(bestSlice, reciter, everyAyahFolder, conf, normInputNS);
-  }
-
-  // 3. Final live fallback via AlQuran.cloud search API ONLY when offline index didn't resolve & input has >= 3 words
-  try {
-    const searchWords = normInput
-      .split(" ")
-      .filter((w) => w.length >= 3)
-      .slice(0, 5)
-      .join(" ");
-    if (searchWords.length >= 8) {
-      const searchUrl = `https://api.alquran.cloud/v1/search/${encodeURIComponent(searchWords)}/all/quran-simple-clean`;
-      const sRes = await fetch(searchUrl, { signal: AbortSignal.timeout(4500) });
-      if (sRes.ok) {
-        const sData: any = await sRes.json();
-        const matches = sData?.data?.matches || [];
-        for (const m of matches) {
-          const normMatch = normalizeArabicForQuranMatch(m.text || "");
-          const normMatchNS = normalizeQuranOrthographicNoSpace(normMatch);
-          const sc = scoreNoSpaceMatch(normInputNS, normMatchNS);
-          if (sc.score >= 0.74 || (hasBrackets && sc.containment >= 0.85)) {
-            const sNum = Number(m.surah?.number);
-            const aNum = Number(m.numberInSurah);
-            const gNum = Number(m.number);
-            if (sNum && aNum) {
-              const rawTokens = normMatch.split(" ").filter(Boolean);
-              const entry: FullQuranEntry = {
-                surahNumber: sNum,
-                surahNameAr: m.surah?.name || `سورة ${sNum}`,
-                ayahNumber: aNum,
-                globalAyahNumber: gNum || 0,
-                text: m.text,
-                norm: normMatch,
-                normNoSpace: normMatchNS,
-                tokens: rawTokens.filter((w) => w.length >= 2),
-                rawTokens,
-              };
-              return await buildVerifiedResponseFromEntries([entry], reciter, everyAyahFolder, 0.93, normInputNS);
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // Ignore network search failure
   }
 
   return {
     verified: false,
+    status: "unverified",
     confidence: Number(bestCombinedScore.toFixed(3)),
-    reason: "Ayah not verified with 100% certainty; refusing to guess recording.",
+    reason: "Ayah not verified with >= 94% exact deterministic certainty; refusing to substitute or guess recording.",
   };
 }
 
@@ -1840,17 +1827,32 @@ export function resolveSegmentProsodyConfig(
  *   segment-aware prosody (`hadith`, `dua`, `arabic_quote`, `heading`, `urdu_body`), and captures
  *   hardware `WordBoundary` metadata events 1-to-1 with client `targetWords`.
  */
+interface TargetVisualWordToken {
+  wordId?: string;
+  wordIndex: number;
+  word: string;
+  spokenForm?: string;
+  spokenWordCount: number;
+}
+
 async function synthesizeEdgeNeuralTts(
   cleanText: string,
-  isArabicSegment: boolean,
+  resolvedLang: "ar" | "ur" | "en",
   voiceId: string,
-  targetWords: string[],
+  targetWordTokens: TargetVisualWordToken[],
   options: { segmentType?: string; prosody?: TtsProsodyOptions } = {}
 ): Promise<{
   audioBase64: string;
   mimeType: string;
   durationMs: number;
-  wordTimings: Array<{ word: string; wordIndex: number; startMs: number; endMs: number; confidence: string }>;
+  wordTimings: Array<{
+    wordId?: string;
+    word: string;
+    wordIndex: number;
+    startMs: number;
+    endMs: number;
+    confidence: string;
+  }>;
   neuralVoice: string;
   appliedProsody: { preset: string; rate: string; pitch: string };
 }> {
@@ -1865,9 +1867,19 @@ async function synthesizeEdgeNeuralTts(
     arabic_turath_fenrir: { voice: "ar-EG-ShakirNeural", rate: "-4%", pitch: "-1Hz" },
     arabic_fasih_orus: { voice: "ar-SA-HamedNeural", rate: "-8%", pitch: "-3Hz" },
     "arabic-reciter": { voice: "ar-SA-HamedNeural", rate: "-5%", pitch: "-1Hz" },
+    english_scholar_neural: { voice: "en-US-AndrewNeural", rate: "-2%", pitch: "+0Hz" },
+    english_narrator_guy: { voice: "en-US-GuyNeural", rate: "-2%", pitch: "+0Hz" },
+    english_engine: { voice: "en-US-AndrewNeural", rate: "-2%", pitch: "+0Hz" },
   };
 
-  const baseCfg = isArabicSegment
+  const isArabicSegment = resolvedLang === "ar";
+  const isEnglishSegment = resolvedLang === "en";
+
+  const baseCfg = isEnglishSegment
+    ? edgeVoiceMap[voiceId]?.voice?.startsWith("en-")
+      ? edgeVoiceMap[voiceId]
+      : { voice: "en-US-AndrewNeural", rate: "-2%", pitch: "+0Hz" }
+    : isArabicSegment
     ? edgeVoiceMap[voiceId]?.voice?.startsWith("ar-")
       ? edgeVoiceMap[voiceId]
       : { voice: "ar-SA-HamedNeural", rate: "-5%", pitch: "-1Hz" }
@@ -1875,13 +1887,17 @@ async function synthesizeEdgeNeuralTts(
     ? edgeVoiceMap[voiceId]
     : { voice: "ur-PK-AsadNeural", rate: "-4%", pitch: "-1Hz" };
 
-  const segmentType = options.segmentType || (isArabicSegment ? "arabic_quote" : "urdu_body");
+  const segmentType =
+    options.segmentType ||
+    (isEnglishSegment ? "english_body" : isArabicSegment ? "arabic_quote" : "urdu_body");
   const selectedCfg = resolveSegmentProsodyConfig(baseCfg, segmentType, options.prosody);
 
-  // Canonicalize script codepoints & diacritics for the target voice engine (Standard Arabic vs Standard Urdu)
-  const scriptCanonicalText = canonicalizeShaddaOrderServer(
-    canonicalizeTextForLanguageServer(cleanText, isArabicSegment)
-  );
+  // Canonicalize script codepoints & diacritics for the target voice engine
+  const scriptCanonicalText = isEnglishSegment
+    ? String(cleanText || "").normalize("NFC").trim()
+    : canonicalizeShaddaOrderServer(
+        canonicalizeTextForLanguageServer(cleanText, isArabicSegment)
+      );
 
   // Escape XML special characters so SSML inside MsEdgeTTS never fails on quotes or symbols
   const ssmlSafeText = scriptCanonicalText
@@ -1891,8 +1907,22 @@ async function synthesizeEdgeNeuralTts(
     .replace(/"/g, " ")
     .replace(/'/g, " ")
     .replace(/[«»﴿﴾“”]/g, " ")
-    .replace(/ﷺ/g, isArabicSegment ? "صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ" : "صلی اللہ علیہ وسلم")
-    .replace(/ﷻ/g, isArabicSegment ? "جَلَّ جَلَالُهُ" : "جل جلالہ")
+    .replace(
+      /ﷺ/g,
+      isEnglishSegment
+        ? "peace be upon him"
+        : isArabicSegment
+        ? "صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ"
+        : "صلی اللہ علیہ وسلم"
+    )
+    .replace(
+      /ﷻ/g,
+      isEnglishSegment
+        ? "exalted is His Majesty"
+        : isArabicSegment
+        ? "جَلَّ جَلَالُهُ"
+        : "جل جلالہ"
+    )
     .replace(/\s+/g, " ")
     .trim();
 
@@ -1957,8 +1987,9 @@ async function synthesizeEdgeNeuralTts(
       rawBoundaries.length > 0 ? rawBoundaries[rawBoundaries.length - 1].endMs + 120 : 0;
     const durationMs = Math.max(500, streamDurationMs || lastBoundaryEndMs);
 
-    // Map hardware WordBoundary timestamps 1-to-1 onto `targetWords` (client sentence.words)
+    // Map hardware WordBoundary timestamps 1-to-1 onto `targetWordTokens` (client sentence.words)
     const wordTimings: Array<{
+      wordId?: string;
       word: string;
       wordIndex: number;
       startMs: number;
@@ -1966,15 +1997,20 @@ async function synthesizeEdgeNeuralTts(
       confidence: string;
     }> = [];
 
-    if (rawBoundaries.length > 0 && targetWords.length > 0) {
-      const spokenCounts = targetWords.map((w) =>
-        w.includes("ﷺ") ? 4 : w.includes("ﷻ") ? 2 : 1
+    if (rawBoundaries.length > 0 && targetWordTokens.length > 0) {
+      const spokenCounts = targetWordTokens.map((t) =>
+        Math.max(
+          1,
+          Number(t.spokenWordCount) ||
+            (t.word.includes("ﷺ") ? 4 : t.word.includes("ﷻ") ? 2 : 1)
+        )
       );
       const totalExpectedSpoken = spokenCounts.reduce((a, b) => a + b, 0);
 
       if (Math.abs(rawBoundaries.length - totalExpectedSpoken) <= 2) {
         let bCursor = 0;
-        for (let i = 0; i < targetWords.length; i++) {
+        for (let i = 0; i < targetWordTokens.length; i++) {
+          const tok = targetWordTokens[i];
           const spanCount = spokenCounts[i];
           const startBIdx = Math.min(rawBoundaries.length - 1, bCursor);
           const endBIdx = Math.min(
@@ -1984,7 +2020,7 @@ async function synthesizeEdgeNeuralTts(
           const sMs = rawBoundaries[startBIdx].startMs;
           const nextStartBIdx = Math.min(rawBoundaries.length - 1, endBIdx + 1);
           const eMs =
-            i < targetWords.length - 1 && nextStartBIdx > endBIdx
+            i < targetWordTokens.length - 1 && nextStartBIdx > endBIdx
               ? Math.max(
                   rawBoundaries[endBIdx].endMs,
                   rawBoundaries[nextStartBIdx].startMs - 10
@@ -1992,7 +2028,8 @@ async function synthesizeEdgeNeuralTts(
               : Math.max(rawBoundaries[endBIdx].endMs, durationMs - 60);
 
           wordTimings.push({
-            word: targetWords[i],
+            wordId: tok.wordId,
+            word: tok.word,
             wordIndex: i,
             startMs: sMs,
             endMs: Math.max(sMs + 45, eMs),
@@ -2007,7 +2044,8 @@ async function synthesizeEdgeNeuralTts(
           rawBoundaries[rawBoundaries.length - 1].endMs
         );
         let accSpoken = 0;
-        for (let i = 0; i < targetWords.length; i++) {
+        for (let i = 0; i < targetWordTokens.length; i++) {
+          const tok = targetWordTokens[i];
           const bIdx = Math.min(
             rawBoundaries.length - 1,
             Math.floor((accSpoken / totalExpectedSpoken) * rawBoundaries.length)
@@ -2025,11 +2063,12 @@ async function synthesizeEdgeNeuralTts(
               ? firstStart
               : Math.max(wordTimings[i - 1].endMs, rawBoundaries[bIdx].startMs);
           const eMs =
-            i === targetWords.length - 1
+            i === targetWordTokens.length - 1
               ? lastEnd
               : Math.max(sMs + 50, rawBoundaries[nextBIdx].endMs);
           wordTimings.push({
-            word: targetWords[i],
+            wordId: tok.wordId,
+            word: tok.word,
             wordIndex: i,
             startMs: sMs,
             endMs: eMs,
@@ -2038,14 +2077,18 @@ async function synthesizeEdgeNeuralTts(
         }
       }
     } else {
-      const weights = targetWords.map((w) => Math.max(1.2, w.length * 0.85));
+      const weights = targetWordTokens.map((t) =>
+        Math.max(1.2, (t.spokenForm || t.word).length * 0.85)
+      );
       const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
       let cursor = 60;
       const activeSpan = Math.max(200, durationMs - 120);
-      for (let i = 0; i < targetWords.length; i++) {
+      for (let i = 0; i < targetWordTokens.length; i++) {
+        const tok = targetWordTokens[i];
         const span = Math.round((weights[i] / totalWeight) * activeSpan);
         wordTimings.push({
-          word: targetWords[i],
+          wordId: tok.wordId,
+          word: tok.word,
           wordIndex: i,
           startMs: cursor,
           endMs: cursor + span,
@@ -2113,7 +2156,7 @@ intelligentReaderRouter.post("/diacritize", express.json({ limit: "1mb" }), asyn
   }
 });
 
-// ─── 4. POST /api/reader/tts — Multi-Provider Urdu (Pakistan) & Arabic Male TTS Engine ───
+// ─── 4. POST /api/reader/tts — Multi-Provider Urdu (Pakistan), Arabic & English Male TTS Engine ───
 intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req, res) => {
   try {
     const {
@@ -2124,7 +2167,9 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
       provider = "edge-neural",
       words: clientWords = null,
       prosody = {},
+      allowUnverifiedTts = false,
     } = req.body || {};
+    void provider;
 
     const rawCleanText = rejoinFragmentedUrduArabicLettersServer(String(text || ""))
       .replace(/\[\d+\]|\(\d+\)|\[[٠-٩۰-۹]+\]|\([٠-٩۰-۹]+\)/g, " ")
@@ -2141,28 +2186,30 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
       });
     }
 
-    // HARD SERVER GUARD: Quranic verses MUST NEVER be read by TTS — exclusively Sheikh Saud Al-Shuraim!
-    if (segmentType === "quran" || /[﴿﴾]/.test(String(text || ""))) {
+    // HARD SERVER GUARD: Verified Quranic verses MUST NEVER be read by TTS — exclusively Sheikh Saud Al-Shuraim!
+    if ((segmentType === "quran" || /[﴿﴾]/.test(String(text || ""))) && !allowUnverifiedTts) {
       return res.status(422).json({
         ok: false,
         errorCode: "QURAN_REQUIRES_RECITER",
-        error: "الآيات القرآنية تُتلى حصرياً بصوت الشيخ سعود الشريم ولا يجوز تشغيلها عبر محرك النطق الآلي.",
+        error: "الآيات القرآنية الموثقة تُتلى حصرياً بصوت الشيخ سعود الشريم ولا يجوز تشغيلها عبر محرك النطق الآلي.",
       });
     }
 
-    // Automatically detect true script language from the text itself so Urdu is always spoken by ur-PK-AsadNeural
-    // and Arabic is always spoken by ar-SA-HamedNeural
-    const isUrduDetected = detectIsUrduScriptServer(rawCleanText);
-    const isArabicSegment =
-      !isUrduDetected &&
-      (language === "ar" ||
-        language === "ar-SA" ||
-        language === "auto" ||
-        segmentType === "hadith" ||
-        segmentType === "dua" ||
-        segmentType === "arabic_quote" ||
-        segmentType === "quran" ||
-        !isUrduDetected);
+    // Automatically detect true script language from the text itself (`en`, `ur`, or `ar`)
+    const latinCount = (rawCleanText.match(/[a-zA-Z]/g) || []).length;
+    const rtlCount = (rawCleanText.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+    const isEnglishDetected =
+      language === "en" ||
+      language === "en-US" ||
+      segmentType === "english_body" ||
+      (latinCount > 0 && latinCount > rtlCount);
+    const isUrduDetected = !isEnglishDetected && detectIsUrduScriptServer(rawCleanText);
+    const resolvedLang: "ar" | "ur" | "en" = isEnglishDetected
+      ? "en"
+      : isUrduDetected
+      ? "ur"
+      : "ar";
+    const isArabicSegment = resolvedLang === "ar";
 
     const prosodyOpts: TtsProsodyOptions = {
       preset: typeof prosody?.preset === "string" ? prosody.preset : "scholarly",
@@ -2177,40 +2224,81 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
         : undefined,
     };
 
-    const cleanText = isArabicSegment
-      ? prosodyOpts.arabicTashkeel
-        ? proofreadArabicTashkeelForTts(rawCleanText, segmentType)
-        : canonicalizeShaddaOrderServer(canonicalizeTextForLanguageServer(rawCleanText, true))
-      : prosodyOpts.urduProofread
-      ? proofreadUrduLinguisticForTts(rawCleanText)
-      : canonicalizeShaddaOrderServer(canonicalizeTextForLanguageServer(rawCleanText, false));
+    const cleanText =
+      resolvedLang === "en"
+        ? rawCleanText.normalize("NFC").trim()
+        : isArabicSegment
+        ? prosodyOpts.arabicTashkeel
+          ? proofreadArabicTashkeelForTts(rawCleanText, segmentType)
+          : canonicalizeShaddaOrderServer(canonicalizeTextForLanguageServer(rawCleanText, true))
+        : prosodyOpts.urduProofread
+        ? proofreadUrduLinguisticForTts(rawCleanText)
+        : canonicalizeShaddaOrderServer(canonicalizeTextForLanguageServer(rawCleanText, false));
 
-    const words: string[] =
+    const targetWordTokens: TargetVisualWordToken[] =
       Array.isArray(clientWords) && clientWords.length > 0
-        ? clientWords.map((w) => String(w?.word || w || "").trim()).filter(Boolean)
-        : cleanText.split(/\s+/).filter(Boolean);
+        ? clientWords
+            .map((w, idx) => {
+              const wordStr = String(w?.word || w?.text || w || "").trim();
+              if (!wordStr) return null;
+              const spokenForm = String(w?.spokenForm || wordStr).trim();
+              const spokenWordCount = Math.max(
+                1,
+                Number(w?.spokenWordCount) ||
+                  (wordStr.includes("ﷺ") ? 4 : wordStr.includes("ﷻ") ? 2 : spokenForm.split(/\s+/).filter(Boolean).length || 1)
+              );
+              return {
+                wordId: typeof w?.wordId === "string" ? w.wordId : undefined,
+                wordIndex: typeof w?.wordIndex === "number" ? w.wordIndex : idx,
+                word: wordStr,
+                spokenForm,
+                spokenWordCount,
+              };
+            })
+            .filter(Boolean) as TargetVisualWordToken[]
+        : cleanText
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((wStr, idx) => ({
+              wordIndex: idx,
+              word: wStr,
+              spokenForm: wStr,
+              spokenWordCount: wStr.includes("ﷺ") ? 4 : wStr.includes("ﷻ") ? 2 : 1,
+            }));
 
-    const resolvedVoiceId = isArabicSegment
-      ? voiceId.startsWith("arabic_")
+    const resolvedVoiceId =
+      resolvedLang === "en"
+        ? voiceId.startsWith("english_")
+          ? voiceId
+          : "english_scholar_neural"
+        : isArabicSegment
+        ? voiceId.startsWith("arabic_")
+          ? voiceId
+          : "arabic_hadith_charon"
+        : !voiceId.startsWith("arabic_") && !voiceId.startsWith("english_")
         ? voiceId
-        : "arabic_hadith_charon"
-      : !voiceId.startsWith("arabic_")
-      ? voiceId
-      : "pakistani_scholar_charon";
+        : "pakistani_scholar_charon";
 
     const fallbackProsodyCfg = resolveSegmentProsodyConfig(
-      { voice: resolvedVoiceId, rate: isArabicSegment ? "-5%" : "-4%", pitch: "-1Hz" },
+      {
+        voice: resolvedVoiceId,
+        rate: resolvedLang === "en" ? "-2%" : isArabicSegment ? "-5%" : "-4%",
+        pitch: resolvedLang === "en" ? "+0Hz" : "-1Hz",
+      },
       segmentType,
       prosodyOpts
     );
 
-    // 1. Primary Provider: Microsoft Edge Neural Male TTS (ur-PK-AsadNeural / ar-SA-HamedNeural) with Hardware WordBoundaries
+    const localeTag =
+      resolvedLang === "en" ? "en-US" : isArabicSegment ? "ar-SA" : "ur-PK";
+
+    // 1. Primary Provider: Microsoft Edge Neural Male TTS (ur-PK-AsadNeural / ar-SA-HamedNeural / en-US-AndrewNeural) with Hardware WordBoundaries
     try {
       const edgeAudio = await synthesizeEdgeNeuralTts(
         cleanText,
-        isArabicSegment,
+        resolvedLang,
         resolvedVoiceId,
-        words,
+        targetWordTokens,
         { segmentType, prosody: prosodyOpts }
       );
       return res.json({
@@ -2218,7 +2306,7 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
         provider: "edge-neural-tts",
         voiceId: resolvedVoiceId,
         neuralVoice: edgeAudio.neuralVoice,
-        language: isArabicSegment ? "ar-SA" : "ur-PK",
+        language: localeTag,
         mimeType: edgeAudio.mimeType,
         audioBase64: edgeAudio.audioBase64,
         durationMs: edgeAudio.durationMs,
@@ -2229,9 +2317,9 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
       console.warn("[DAR AL TAWHID Edge Neural TTS Fallback]:", edgeErr?.message || edgeErr);
     }
 
-    // 2. Secondary 100% Free Neural Fallback: Free Public TTS Endpoint (zero API keys, zero quota limits)
+    // 2. Secondary 100% Free Neural Fallback: Free Public TTS Endpoint
     try {
-      const tl = isArabicSegment ? "ar" : "ur";
+      const tl = resolvedLang === "en" ? "en" : isArabicSegment ? "ar" : "ur";
       const chunks: string[] = [];
       const wordsArr = cleanText.split(/\s+/).filter(Boolean);
       let current = "";
@@ -2265,16 +2353,18 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
 
       if (mp3Buffers.length > 0) {
         const combined = Buffer.concat(mp3Buffers);
-        // 32kbps MP3 ~ 4000 bytes/sec
         const estDurationMs = Math.max(600, Math.round((combined.length / 4000) * 1000));
-        const weights = words.map((w) => Math.max(1.2, w.length * 0.85));
+        const weights = targetWordTokens.map((t) =>
+          Math.max(1.2, (t.spokenForm || t.word).length * 0.85)
+        );
         const totalW = weights.reduce((a, b) => a + b, 0) || 1;
         let cursor = 50;
         const activeSpan = Math.max(200, estDurationMs - 100);
-        const wordTimings = words.map((w, i) => {
+        const wordTimings = targetWordTokens.map((t, i) => {
           const span = Math.round((weights[i] / totalW) * activeSpan);
           const item = {
-            word: w,
+            wordId: t.wordId,
+            word: t.word,
             wordIndex: i,
             startMs: cursor,
             endMs: cursor + span,
@@ -2288,7 +2378,7 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
           ok: true,
           provider: "free-neural-tts",
           voiceId: resolvedVoiceId,
-          language: isArabicSegment ? "ar-SA" : "ur-PK",
+          language: localeTag,
           mimeType: "audio/mpeg",
           audioBase64: combined.toString("base64"),
           durationMs: estDurationMs,

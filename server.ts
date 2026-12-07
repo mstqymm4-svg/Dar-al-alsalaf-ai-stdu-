@@ -2,6 +2,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager';
 import { intelligentReaderRouter } from './server/intelligentReaderRouter';
@@ -80,15 +81,6 @@ async function startServer() {
   };
   app.post('/verify-otp', handleVerifyOtp);
   app.post('/api/verify-otp', handleVerifyOtp);
-
-  // POST /send-contact-message and /api/send-contact-message: Deliver contact message directly to daraltawhid25@gmail.com
-  const handleSendContactMessage = async (req: express.Request, res: express.Response) => {
-    const { name, email, message, subject } = req.body;
-    const result = await sendContactEmail({ name, email, message, subject });
-    return res.status(result.status).json(result.data);
-  };
-  app.post('/send-contact-message', handleSendContactMessage);
-  app.post('/api/send-contact-message', handleSendContactMessage);
 
   // Health check endpoint
   app.get('/api/health', (_req, res) => {
@@ -368,6 +360,313 @@ async function startServer() {
       }
     }
   };
+
+  // ─── Contact Us Endpoint (Validates, Saves to DB, and Delivers Email) ───────
+  const handleSendContactMessage = async (req: express.Request, res: express.Response) => {
+    const { name, email, message, subject, category } = req.body || {};
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanSubject = typeof subject === 'string' && subject.trim()
+      ? subject.trim()
+      : typeof category === 'string' && category.trim()
+      ? category.trim()
+      : 'General Inquiry';
+    const cleanMessage = typeof message === 'string' ? message.trim() : '';
+
+    if (!cleanName || cleanName.length < 2) {
+      return res.status(400).json({ success: false, error: 'Please enter your full name (at least 2 characters).' });
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+    }
+    if (!cleanMessage || cleanMessage.length < 10) {
+      return res.status(400).json({ success: false, error: 'Message must be at least 10 characters long.' });
+    }
+    if (cleanMessage.length > 2000) {
+      return res.status(400).json({ success: false, error: 'Message must not exceed 2000 characters.' });
+    }
+
+    const recordId = `msg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const createdAt = new Date().toISOString();
+    const newRecord = {
+      id: recordId,
+      name: cleanName,
+      email: cleanEmail,
+      user_email: cleanEmail,
+      subject: cleanSubject,
+      category: typeof category === 'string' ? category.trim() : cleanSubject,
+      message: cleanMessage,
+      status: 'received',
+      ip: getClientIp(req),
+      created_date: createdAt,
+      updated_date: createdAt,
+    };
+
+    if (!Array.isArray(liveCatalogCache.collections.contact_messages)) {
+      liveCatalogCache.collections.contact_messages = [];
+    }
+    liveCatalogCache.collections.contact_messages.unshift(newRecord);
+    writeLiveCatalogStore(liveCatalogCache);
+
+    let emailSent = false;
+    try {
+      const emailResult = await sendContactEmail({
+        name: cleanName,
+        email: cleanEmail,
+        subject: cleanSubject,
+        message: cleanMessage,
+      });
+      emailSent = Boolean(emailResult?.data?.success);
+    } catch (e) {
+      console.warn('[contact] Email notification skipped or failed, message saved in DB:', e);
+    }
+
+    return res.status(200).json({
+      success: true,
+      id: recordId,
+      emailSent,
+      created_date: createdAt,
+      message: 'Your message has been received and saved.',
+    });
+  };
+  app.post('/send-contact-message', handleSendContactMessage);
+  app.post('/api/send-contact-message', handleSendContactMessage);
+
+  // ─── Account Security & Privacy Endpoints ───────────────────────────────────
+  const hashPassword = (password: string, salt?: string) => {
+    const useSalt = salt || crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, useSalt, 64).toString('hex');
+    return `${useSalt}:${derived}`;
+  };
+
+  const verifyPasswordHash = (password: string, storedHash: string): boolean => {
+    if (!storedHash || !storedHash.includes(':')) return false;
+    const [salt, keyHex] = storedHash.split(':');
+    if (!salt || !keyHex) return false;
+    const derivedHex = crypto.scryptSync(password, salt, 64).toString('hex');
+    try {
+      return crypto.timingSafeEqual(Buffer.from(keyHex, 'hex'), Buffer.from(derivedHex, 'hex'));
+    } catch {
+      return false;
+    }
+  };
+
+  app.get('/api/auth/password-status', (req, res) => {
+    const email = String(req.query.email || '').trim().toLowerCase();
+    if (!email) return res.json({ ok: true, hasPassword: false });
+    const users = Array.isArray(liveCatalogCache.collections.users) ? liveCatalogCache.collections.users : [];
+    const userRecord = users.find((u: any) => String(u?.email || '').toLowerCase() === email);
+    return res.json({
+      ok: true,
+      hasPassword: Boolean(userRecord?.password_hash),
+      passwordUpdatedAt: userRecord?.password_updated_at || null,
+    });
+  });
+
+  app.post('/api/auth/change-password', (req, res) => {
+    const { email, currentPassword, newPassword } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ ok: false, error: 'A valid account email is required.' });
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ ok: false, error: 'New password must be at least 8 characters long.' });
+    }
+    if (newPassword.length > 128) {
+      return res.status(400).json({ ok: false, error: 'Password is too long.' });
+    }
+
+    if (!Array.isArray(liveCatalogCache.collections.users)) {
+      liveCatalogCache.collections.users = [];
+    }
+    const users = liveCatalogCache.collections.users;
+    let userRecord = users.find((u: any) => String(u?.email || '').toLowerCase() === cleanEmail);
+
+    if (userRecord?.password_hash) {
+      if (!currentPassword || !verifyPasswordHash(String(currentPassword), String(userRecord.password_hash))) {
+        return res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
+      }
+    }
+
+    const now = new Date().toISOString();
+    const newHash = hashPassword(newPassword);
+    if (userRecord) {
+      userRecord.password_hash = newHash;
+      userRecord.password_updated_at = now;
+      userRecord.updated_date = now;
+    } else {
+      userRecord = {
+        id: `usr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        email: cleanEmail,
+        password_hash: newHash,
+        password_updated_at: now,
+        created_date: now,
+        updated_date: now,
+      };
+      users.push(userRecord);
+    }
+
+    writeLiveCatalogStore(liveCatalogCache);
+    return res.json({
+      ok: true,
+      hasPassword: true,
+      passwordUpdatedAt: now,
+    });
+  });
+
+  const parseUserAgentSummary = (uaString: string): { deviceName: string; platform: string } => {
+    const ua = String(uaString || '');
+    const isAndroid = /Android/i.test(ua);
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
+    const isMac = /Macintosh|Mac OS X/i.test(ua);
+    const isWindows = /Windows/i.test(ua);
+    const isLinux = /Linux/i.test(ua) && !isAndroid;
+
+    const browser = /Edg\//i.test(ua)
+      ? 'Edge'
+      : /Chrome\//i.test(ua)
+      ? 'Chrome'
+      : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
+      ? 'Safari'
+      : /Firefox\//i.test(ua)
+      ? 'Firefox'
+      : 'Web Browser';
+
+    const os = isAndroid
+      ? 'Android'
+      : isIOS
+      ? 'iOS'
+      : isMac
+      ? 'macOS'
+      : isWindows
+      ? 'Windows'
+      : isLinux
+      ? 'Linux'
+      : 'Device';
+
+    return {
+      deviceName: `${browser} on ${os}`,
+      platform: isAndroid || isIOS ? 'mobile' : 'desktop',
+    };
+  };
+
+  app.get('/api/auth/sessions', (req, res) => {
+    const email = String(req.query.email || 'guest@local').trim().toLowerCase();
+    const sessionId = String(req.query.sessionId || 'current_device').trim();
+    const ua = String(req.headers['user-agent'] || '');
+    const ip = getClientIp(req);
+    const { deviceName, platform } = parseUserAgentSummary(ua);
+    const now = new Date().toISOString();
+
+    if (!Array.isArray(liveCatalogCache.collections.user_sessions)) {
+      liveCatalogCache.collections.user_sessions = [];
+    }
+    const sessions = liveCatalogCache.collections.user_sessions;
+    let current = sessions.find(
+      (s: any) => String(s?.email || '').toLowerCase() === email && String(s?.sessionId || '') === sessionId
+    );
+    if (current) {
+      current.lastActive = now;
+      current.deviceName = deviceName;
+      current.platform = platform;
+      current.ip = ip;
+    } else {
+      current = {
+        id: `sess_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        sessionId,
+        email,
+        deviceName,
+        platform,
+        ip,
+        createdAt: now,
+        lastActive: now,
+      };
+      sessions.unshift(current);
+      writeLiveCatalogStore(liveCatalogCache);
+    }
+
+    const userSessions = sessions
+      .filter((s: any) => String(s?.email || '').toLowerCase() === email)
+      .map((s: any) => ({
+        ...s,
+        isCurrent: String(s.sessionId) === sessionId,
+      }));
+
+    return res.json({
+      ok: true,
+      sessions: userSessions,
+    });
+  });
+
+  app.post('/api/auth/revoke-sessions', (req, res) => {
+    const { email, currentSessionId, targetSessionId, revokeAll } = req.body || {};
+    const cleanEmail = String(email || 'guest@local').trim().toLowerCase();
+    if (!Array.isArray(liveCatalogCache.collections.user_sessions)) {
+      liveCatalogCache.collections.user_sessions = [];
+    }
+    const beforeCount = liveCatalogCache.collections.user_sessions.length;
+    liveCatalogCache.collections.user_sessions = liveCatalogCache.collections.user_sessions.filter((s: any) => {
+      if (String(s?.email || '').toLowerCase() !== cleanEmail) return true;
+      if (revokeAll) {
+        return currentSessionId ? String(s?.sessionId) === String(currentSessionId) : false;
+      }
+      if (targetSessionId) {
+        return String(s?.sessionId) !== String(targetSessionId) && String(s?.id) !== String(targetSessionId);
+      }
+      return true;
+    });
+    const removedCount = beforeCount - liveCatalogCache.collections.user_sessions.length;
+    writeLiveCatalogStore(liveCatalogCache);
+    return res.json({
+      ok: true,
+      removedCount,
+    });
+  });
+
+  app.post('/api/auth/delete-account', (req, res) => {
+    const { email, confirmText } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanConfirm = String(confirmText || '').trim().toUpperCase();
+    if (cleanConfirm !== 'DELETE' && cleanConfirm !== 'حذف') {
+      return res.status(400).json({ ok: false, error: 'Please type DELETE to confirm account deletion.' });
+    }
+
+    const targetCollections = [
+      'users',
+      'account_data',
+      'favorites',
+      'book_progress',
+      'book_notes',
+      'book_bookmarks',
+      'book_audio_settings',
+      'video_bookmarks',
+      'video_notes',
+      'user_notifications',
+      'user_sessions',
+    ];
+
+    let deletedRecords = 0;
+    if (cleanEmail) {
+      for (const col of targetCollections) {
+        const arr = liveCatalogCache.collections[col];
+        if (Array.isArray(arr)) {
+          const initialLen = arr.length;
+          liveCatalogCache.collections[col] = arr.filter((item: any) => {
+            const itemEmail = String(item?.email || item?.user_email || item?.created_by || '').trim().toLowerCase();
+            return itemEmail !== cleanEmail;
+          });
+          deletedRecords += initialLen - liveCatalogCache.collections[col].length;
+        }
+      }
+      writeLiveCatalogStore(liveCatalogCache);
+    }
+
+    return res.json({
+      ok: true,
+      deletedRecords,
+      message: 'Account and associated user records have been permanently deleted.',
+    });
+  });
 
   app.get('/api/catalog-store-bundle', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

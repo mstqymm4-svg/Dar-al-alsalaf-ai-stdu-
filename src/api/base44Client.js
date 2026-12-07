@@ -3837,14 +3837,31 @@ export const base44 = {
     },
 
     async updateMe(patch = {}) {
+      if (patch && typeof patch.full_name === "string" && patch.full_name.trim()) {
+        try {
+          localStorage.setItem("dau_user_full_name", patch.full_name.trim());
+          localStorage.setItem("dau_full_name", patch.full_name.trim());
+        } catch {}
+      }
       const current = readCurrentUserProfile();
+      if (!current) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("dau-profile-change"));
+        }
+        return { ...patch, updated_date: new Date().toISOString() };
+      }
       const updated = {
         ...current,
         ...patch,
         updated_date: new Date().toISOString(),
       };
       writeCurrentUserProfile(updated);
-      await UserEntity.update(updated.id, updated).catch(() => {});
+      if (updated.id) {
+        await UserEntity.update(updated.id, updated).catch(() => {});
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("dau-profile-change"));
+      }
 
       if (canAttemptFirestoreWrite() && isVerifiedUser() && auth.currentUser) {
         const docId = sanitizeId(auth.currentUser.uid, "usr");
@@ -3897,6 +3914,7 @@ export const base44 = {
         localStorage.removeItem(USER_PROFILE_KEY);
         localStorage.removeItem("dau_account_email");
         localStorage.removeItem("dau_full_name");
+        localStorage.removeItem("dau_user_full_name");
         localStorage.removeItem("base44_access_token");
         localStorage.removeItem("token");
         Object.keys(localStorage).forEach((k) => {

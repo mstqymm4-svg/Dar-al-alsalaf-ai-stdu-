@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Mail,
-  ShieldCheck,
   CheckCircle2,
   Loader2,
   RefreshCw,
@@ -10,8 +9,6 @@ import {
   ArrowRight,
   ArrowLeft,
   KeyRound,
-  Sparkles,
-  Lock,
   LogOut,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -21,7 +18,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { getAccountEmail, setAccountEmail } from "@/lib/activeUser";
 import { restoreAccountData } from "@/lib/accountSync";
 import { fetchApiJson } from "@/lib/apiBase";
-import { googleSignIn, getAccessToken } from "@/lib/gmailService";
+import { getAccessToken } from "@/lib/gmailService";
 
 export default function VerifyEmail() {
   const navigate = useNavigate();
@@ -33,7 +30,6 @@ export default function VerifyEmail() {
   const [step, setStep] = useState("input"); // 'input' | 'otp' | 'success'
   const [otpDigits, setOtpDigits] = useState(["", "", "", "", "", ""]);
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
@@ -81,43 +77,9 @@ export default function VerifyEmail() {
     }
   };
 
-  const handleGoogleLogin = async () => {
-    setErrorMsg("");
-    setGoogleLoading(true);
-    try {
-      const profile = await base44.auth.signInWithGoogle();
-      if (profile?.email) {
-        setEmail(profile.email);
-        setAccountEmail(profile.email);
-        restoreAccountData({ email: profile.email }).catch(() => {});
-        if (checkUserAuth) await checkUserAuth();
-        toast.success(t.evSuccess || "تم تسجيل الدخول بنجاح ✓");
-        navigate("/");
-      }
-    } catch (err) {
-      const code = String(err?.code || err?.message || "");
-      if (
-        code.includes("popup-closed-by-user") ||
-        code.includes("cancelled") ||
-        code === "POPUP_CLOSED"
-      ) {
-        // User closed popup intentionally
-      } else {
-        const msg =
-          err?.message ||
-          t.sendFailed ||
-          "تعذر تسجيل الدخول عبر Google حالياً. يرجى استخدام رمز التحقق (OTP).";
-        setErrorMsg(msg);
-        toast.error(msg);
-      }
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
   const requestServerOtp = async (targetEmail) => {
-    let token = await getAccessToken().catch(() => null);
-    let res = await fetchApiJson("/api/send-otp", {
+    const token = await getAccessToken().catch(() => null);
+    return fetchApiJson("/api/send-otp", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -125,55 +87,6 @@ export default function VerifyEmail() {
       },
       body: JSON.stringify({ email: targetEmail }),
     });
-
-    if (!res.ok && res.data?.requiresGmailAuth) {
-      const authRes = await googleSignIn();
-      const authedUser = authRes?.user;
-      const authedEmail = (authedUser?.email || "").toLowerCase().trim();
-      token = authRes?.accessToken || null;
-
-      if (token) {
-        res = await fetchApiJson("/api/send-otp", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ email: targetEmail }),
-        });
-      }
-
-      if (
-        authedEmail &&
-        (authedEmail === targetEmail.toLowerCase().trim() || !targetEmail) &&
-        (!res.ok || res.data?.verifiedViaGoogleOAuth)
-      ) {
-        return {
-          ok: true,
-          status: 200,
-          data: {
-            success: true,
-            verifiedViaGoogleOAuth: true,
-            email: authedEmail,
-            displayName: authedUser?.displayName || "",
-          },
-        };
-      }
-
-      if (!token && !authedEmail) {
-        return {
-          ok: false,
-          status: 401,
-          data: {
-            success: false,
-            error:
-              t.googleAuthRequired ||
-              "يرجى إتمام تسجيل الدخول بحساب Google لتوثيق بريدك الإلكتروني.",
-          },
-        };
-      }
-    }
-    return res;
   };
 
   const handleSendOtp = async (e) => {
@@ -203,16 +116,6 @@ export default function VerifyEmail() {
             : data?.error || t.sendFailed || "فشل إرسال رمز التحقق";
         setErrorMsg(errText);
         toast.error(errText);
-        return;
-      }
-
-      if (data.verifiedViaGoogleOAuth) {
-        const verifiedAddr = data.email || targetEmail;
-        await completeSignInSession(verifiedAddr, data.displayName || "");
-        setStep("success");
-        toast.success(
-          t.evSuccess || "تم تسجيل الدخول وتوثيق البريد الإلكتروني بنجاح ✓"
-        );
         return;
       }
 
@@ -401,48 +304,54 @@ export default function VerifyEmail() {
 
   return (
     <div
-      className="min-h-[80vh] flex flex-col items-center justify-center px-4 sm:px-6 py-8 sm:py-12"
+      className="min-h-[78vh] flex flex-col items-center justify-center px-4 sm:px-6 py-8 sm:py-12"
       dir={t.dir}
     >
       <div className="w-full max-w-md">
-        {/* Main Login Card */}
-        <div className="rounded-3xl overflow-hidden shadow-lg bg-card border border-border/80 transition-all">
-          {/* Header */}
-          <div className="px-6 pt-8 pb-6 text-center relative overflow-hidden bg-gradient-to-br from-primary via-primary/90 to-primary/80 text-primary-foreground border-b border-border/40">
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl mx-auto mb-3.5 flex items-center justify-center shadow-md bg-white/15 backdrop-blur-sm border border-white/20 text-primary-foreground">
-              {step === "success" || showActiveLoggedCard ? (
-                <CheckCircle2 className="w-8 h-8" />
-              ) : (
-                <ShieldCheck className="w-8 h-8" />
-              )}
-            </div>
-            <p className="text-[11px] font-bold tracking-widest uppercase text-primary-foreground/80 mb-1">
-              {t.brandName || "DAR AL TAWHID"}
-            </p>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-primary-foreground">
-              {showActiveLoggedCard
-                ? t.alreadyLoggedInTitle || "أنت مسجل الدخول حالياً"
-                : t.loginTitle || "تسجيل الدخول"}
-            </h1>
-            <p className="text-xs sm:text-sm text-primary-foreground/85 mt-1.5 leading-relaxed">
-              {showActiveLoggedCard
-                ? t.alreadyLoggedInSub ||
-                  "حسابك نشط وموثق ومحفوظ تلقائياً عبر جميع أجهزتك."
-                : t.loginSubtitle ||
-                  "سجّل دخولك عبر البريد الإلكتروني لحفظ مفضلاتك ومزامنة قراءاتك على جميع أجهزتك"}
-            </p>
-          </div>
+        <div className="relative rounded-3xl overflow-hidden shadow-xl border border-border/80 p-3.5 sm:p-4 transition-all">
+          {/* Full-Card Background Artwork */}
+          <img
+            src="/assets/aistudio/1796475533623_13db7e7c.jpg"
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
+          />
 
-          {/* Body */}
-          <div className="p-5 sm:p-6">
+          {/* Subtle Theme Tint so the artwork harmonizes cleanly in dark mode */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-black/5 dark:bg-slate-950/35 pointer-events-none"
+          />
+
+          {/* Crisp Inner Hairline Border for Clean Corners */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 rounded-3xl ring-1 ring-inset ring-black/15 dark:ring-white/15 pointer-events-none"
+          />
+
+          {/* High-Contrast Frosted Content Panel — Guarantees Crisp Text Readability */}
+          <div className="relative z-10 rounded-2xl bg-card/94 backdrop-blur-md border border-border/85 shadow-lg p-5 sm:p-6">
+            {/* Title */}
+            {step !== "success" && (
+              <div className="text-center mb-6">
+                <h1 className="text-xl sm:text-2xl font-extrabold text-foreground">
+                  {showActiveLoggedCard
+                    ? t.alreadyLoggedInTitle || "أنت مسجل الدخول حالياً"
+                    : t.loginTitle || "تسجيل الدخول"}
+                </h1>
+                <p className="text-xs sm:text-sm text-foreground/75 mt-1.5 leading-relaxed font-medium">
+                  {showActiveLoggedCard
+                    ? t.alreadyLoggedInSub || "حسابك نشط وموثّق."
+                    : t.loginSubtitle ||
+                      "سجّل دخولك عبر البريد الإلكتروني لحفظ مفضلاتك ومزامنة قراءاتك"}
+                </p>
+              </div>
+            )}
+
             {/* ALREADY LOGGED IN */}
             {showActiveLoggedCard && (
-              <div className="text-center space-y-5 py-1">
-                <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-1.5">
-                  <div className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 text-xs font-bold">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{t.verifiedSuccessBadge || "حساب موثّق"}</span>
-                  </div>
+              <div className="text-center space-y-4">
+                <div className="p-4 rounded-2xl bg-muted/70 border border-border space-y-1">
                   {user?.full_name && (
                     <p className="text-base font-extrabold text-foreground">
                       {user.full_name}
@@ -457,7 +366,7 @@ export default function VerifyEmail() {
                   <button
                     type="button"
                     onClick={() => navigate("/")}
-                    className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <span>
                       {t.continueToAppBtn ||
@@ -504,132 +413,74 @@ export default function VerifyEmail() {
               </div>
             )}
 
-            {/* STEP 1: GOOGLE + EMAIL LOGIN */}
+            {/* STEP 1: EMAIL LOGIN */}
             {!showActiveLoggedCard && step === "input" && (
-              <div className="space-y-4">
-                {/* Official Google Sign-In Button */}
-                <div className="flex justify-center">
+              <form onSubmit={handleSendOtp} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="login-email-input"
+                    className="block text-xs font-bold text-foreground mb-1.5"
+                  >
+                    {t.email || "البريد الإلكتروني"}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="login-email-input"
+                      type="email"
+                      dir="ltr"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        setErrorMsg("");
+                      }}
+                      placeholder="example@gmail.com"
+                      disabled={loading}
+                      className="w-full rounded-xl pl-10 pr-4 py-3.5 text-sm font-medium bg-background border border-border text-foreground placeholder:text-muted-foreground focus:border-primary outline-none transition-all text-left"
+                    />
+                    <Mail className="w-4 h-4 text-primary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
+                {errorMsg && (
+                  <div className="flex items-center gap-2 text-xs font-semibold text-destructive bg-destructive/10 border border-destructive/30 rounded-xl px-3.5 py-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 px-4 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{t.sendingOtp || "جاري إرسال الرمز..."}</span>
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="w-4 h-4" />
+                      <span>{t.evSend || "إرسال رمز التحقق"}</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="pt-2 flex justify-center">
                   <button
                     type="button"
-                    onClick={handleGoogleLogin}
-                    disabled={loading || googleLoading}
-                    className="gsi-material-button !w-full !max-w-none !h-12 !rounded-xl"
+                    onClick={() => navigate("/settings")}
+                    className="text-xs font-bold text-foreground/80 hover:text-primary inline-flex items-center gap-1 transition-colors cursor-pointer py-1.5 px-3 rounded-lg hover:bg-muted/60"
                   >
-                    <div className="gsi-material-button-state" />
-                    <div className="gsi-material-button-content-wrapper !justify-center gap-2.5">
-                      <div className="gsi-material-button-icon !mr-0 flex items-center justify-center">
-                        {googleLoading ? (
-                          <Loader2 className="w-5 h-5 animate-spin text-primary" />
-                        ) : (
-                          <svg
-                            version="1.1"
-                            xmlns="http://www.w3.org/2000/svg"
-                            viewBox="0 0 48 48"
-                            className="w-5 h-5 block"
-                          >
-                            <path
-                              fill="#EA4335"
-                              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                            />
-                            <path
-                              fill="#4285F4"
-                              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                            />
-                            <path
-                              fill="#FBBC05"
-                              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                            />
-                            <path
-                              fill="#34A853"
-                              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                            />
-                          </svg>
-                        )}
-                      </div>
-                      <span className="gsi-material-button-contents !flex-grow-0 font-bold text-sm">
-                        {t.loginWithGoogle || "المتابعة باستخدام Google"}
-                      </span>
-                    </div>
-                  </button>
-                </div>
-
-                {/* Divider */}
-                <div className="relative flex items-center justify-center py-1">
-                  <div className="border-t border-border w-full" />
-                  <span className="bg-card px-3 text-xs text-muted-foreground whitespace-nowrap">
-                    {t.orContinueWith || "أو المتابعة بالبريد الإلكتروني"}
-                  </span>
-                  <div className="border-t border-border w-full" />
-                </div>
-
-                {/* Email OTP Form */}
-                <form onSubmit={handleSendOtp} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-foreground mb-1.5">
-                      {t.email || "البريد الإلكتروني"}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="email"
-                        dir="ltr"
-                        value={email}
-                        onChange={(e) => {
-                          setEmail(e.target.value);
-                          setErrorMsg("");
-                        }}
-                        placeholder="example@gmail.com"
-                        disabled={loading || googleLoading}
-                        className="w-full rounded-xl pl-10 pr-4 py-3.5 text-sm font-medium bg-background border border-border text-foreground placeholder:text-muted-foreground focus:border-primary outline-none transition-all text-left"
-                      />
-                      <Mail className="w-4 h-4 text-primary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    </div>
-                  </div>
-
-                  {errorMsg && (
-                    <div className="flex items-center gap-2 text-xs text-destructive bg-destructive/10 border border-destructive/25 rounded-xl px-3.5 py-2.5">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                      <span>{errorMsg}</span>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={loading || googleLoading}
-                    className="w-full py-3.5 px-4 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-                  >
-                    {loading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{t.sendingOtp || "جاري إرسال الرمز..."}</span>
-                      </>
+                    {isRtl ? (
+                      <ArrowRight className="w-3.5 h-3.5" />
                     ) : (
-                      <>
-                        <KeyRound className="w-4 h-4" />
-                        <span>{t.evSend || "إرسال رمز التحقق"}</span>
-                      </>
+                      <ArrowLeft className="w-3.5 h-3.5" />
                     )}
+                    <span>{t.backToSettings || "العودة للإعدادات"}</span>
                   </button>
-
-                  <div className="pt-3 border-t border-border/70 flex items-center justify-between text-xs text-muted-foreground">
-                    <button
-                      type="button"
-                      onClick={() => navigate("/settings")}
-                      className="hover:text-foreground flex items-center gap-1 transition-colors cursor-pointer py-1"
-                    >
-                      {isRtl ? (
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      ) : (
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      )}
-                      <span>{t.backToSettings || "العودة للإعدادات"}</span>
-                    </button>
-                    <span className="flex items-center gap-1 text-primary font-medium">
-                      <Lock className="w-3.5 h-3.5" />
-                      {t.otpCodeValidity || "صلاحية الرمز: 10 دقائق"}
-                    </span>
-                  </div>
-                </form>
-              </div>
+                </div>
+              </form>
             )}
 
             {/* STEP 2: 6-DIGIT OTP */}
@@ -640,7 +491,7 @@ export default function VerifyEmail() {
                     <p className="text-xs font-bold text-foreground">
                       {t.enterOtp6Digits || "أدخل رمز التحقق (6 أرقام)"}
                     </p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                    <p className="text-[11px] text-foreground/75 mt-0.5 font-medium">
                       {t.otpSentTo || "أُرسل إلى:"}{" "}
                       <span className="text-primary font-bold" dir="ltr">
                         {email}
@@ -653,7 +504,7 @@ export default function VerifyEmail() {
                       setStep("input");
                       setErrorMsg("");
                     }}
-                    className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                    className="text-xs font-bold text-primary hover:underline cursor-pointer px-2 py-1 rounded-lg hover:bg-primary/10"
                   >
                     {t.editEmail || "تعديل"}
                   </button>
@@ -681,7 +532,7 @@ export default function VerifyEmail() {
                 </div>
 
                 {errorMsg && (
-                  <div className="flex items-center gap-2 text-xs text-destructive bg-destructive/10 border border-destructive/25 rounded-xl px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-destructive bg-destructive/10 border border-destructive/30 rounded-xl px-3.5 py-2.5">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{errorMsg}</span>
                   </div>
@@ -691,7 +542,7 @@ export default function VerifyEmail() {
                   <button
                     type="submit"
                     disabled={verifying || otpDigits.join("").length !== 6}
-                    className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                    className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                   >
                     {verifying ? (
                       <>
@@ -699,10 +550,7 @@ export default function VerifyEmail() {
                         <span>{t.verifyingOtp || "جاري التحقق..."}</span>
                       </>
                     ) : (
-                      <>
-                        <Sparkles className="w-4 h-4" />
-                        <span>{t.verifyCodeBtn || "تأكيد الرمز"}</span>
-                      </>
+                      <span>{t.verifyCodeBtn || "تأكيد الرمز"}</span>
                     )}
                   </button>
 
@@ -710,7 +558,7 @@ export default function VerifyEmail() {
                     type="button"
                     onClick={handleResendOtp}
                     disabled={countdown > 0 || loading}
-                    className={`w-full py-3 px-4 min-h-[44px] rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-all ${
+                    className={`w-full py-3 px-4 min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
                       countdown > 0
                         ? "bg-muted text-muted-foreground cursor-not-allowed"
                         : "bg-primary/10 text-primary hover:bg-primary/15 border border-primary/25 cursor-pointer"
@@ -730,7 +578,7 @@ export default function VerifyEmail() {
                 </div>
 
                 {remainingAttempts < 5 && remainingAttempts > 0 && (
-                  <p className="text-[11px] text-center text-amber-600 dark:text-amber-400 font-medium">
+                  <p className="text-[11px] text-center text-amber-600 dark:text-amber-400 font-bold">
                     {(
                       t.attemptsRemaining || "المحاولات المتاحة: {n} من 5"
                     ).replace("{n}", remainingAttempts)}
@@ -747,35 +595,22 @@ export default function VerifyEmail() {
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold text-foreground">
-                    {t.otpSuccessTitle || "تم تأكيد البريد وربطه بنجاح!"}
+                    {t.otpSuccessTitle || "تم تسجيل الدخول بنجاح!"}
                   </h3>
                   <p
-                    className="text-xs text-muted-foreground mt-1 break-all"
+                    className="text-xs text-foreground/75 font-semibold mt-1 break-all"
                     dir="ltr"
                   >
                     {email}
                   </p>
-                  <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-2">
-                    {t.otpSuccessBadgeDesc ||
-                      "حسابك الآن يحمل شارة الحماية المعتمدة في DAR AL TAWHID"}
-                  </p>
                 </div>
-                <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => navigate("/")}
-                    className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-sm cursor-pointer"
-                  >
-                    {t.backToHome || "العودة للرئيسية"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate("/settings")}
-                    className="w-full py-3 px-5 min-h-[44px] rounded-xl font-bold text-xs text-foreground bg-muted hover:bg-muted/80 border border-border transition-all cursor-pointer"
-                  >
-                    {t.backToSettings || "العودة للإعدادات"}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/")}
+                  className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md cursor-pointer"
+                >
+                  {t.backToHome || "العودة للرئيسية"}
+                </button>
               </div>
             )}
           </div>

@@ -16,11 +16,12 @@
 
 import {
   canonicalizeTextForLanguage,
+  detectIsEnglishScript,
   detectIsUrduScript,
   normalizeUrduTextForPronunciation,
 } from "./textProcessor";
 
-// ─── 1. Dialect & Locale Configurations (Arabic & Urdu) ────────────────────────
+// ─── 1. Dialect & Locale Configurations (Arabic, Urdu & English) ──────────────
 export const WEB_SPEECH_DIALECTS = {
   "ar-SA": {
     code: "ar-SA",
@@ -61,6 +62,14 @@ export const WEB_SPEECH_DIALECTS = {
     shortLabel: "الأردية الكلاسيكية (ur-IN)",
     fallbackLangs: ["ur-IN", "ur_IN", "ur-PK", "ur_PK", "ur"],
     preferredVoiceKeywords: ["Salman", "Asad", "Natural", "Online", "India", "Google", "Microsoft"],
+  },
+  "en-US": {
+    code: "en-US",
+    language: "en",
+    label: "English — Scholarly Clear Narration (en-US • Andrew/Guy)",
+    shortLabel: "English (en-US)",
+    fallbackLangs: ["en-US", "en_US", "en-GB", "en_GB", "en"],
+    preferredVoiceKeywords: ["Andrew", "Guy", "Christopher", "Daniel", "David", "Natural", "Online", "Google", "Microsoft"],
   },
 };
 
@@ -401,7 +410,9 @@ class WebSpeechService {
 
     const cfg =
       WEB_SPEECH_DIALECTS[dialectCode] ||
-      (String(dialectCode).startsWith("ur")
+      (String(dialectCode).startsWith("en")
+        ? WEB_SPEECH_DIALECTS["en-US"]
+        : String(dialectCode).startsWith("ur")
         ? WEB_SPEECH_DIALECTS["ur-PK"]
         : WEB_SPEECH_DIALECTS["ar-SA"]);
 
@@ -436,7 +447,7 @@ class WebSpeechService {
       if (/Natural|Neural|Online|Premium|Enhanced/i.test(nameStr)) {
         score += 15;
       }
-      if (/Male|Hamed|Asad|Salman|Shakir|Maged|Tarik|Naayf/i.test(nameStr)) {
+      if (/Male|Hamed|Asad|Salman|Shakir|Maged|Tarik|Naayf|Andrew|Guy|Daniel/i.test(nameStr)) {
         score += 12;
       }
 
@@ -453,13 +464,16 @@ class WebSpeechService {
     const voices = this.getVoices();
     const arabicVoices = voices.filter((v) => /^ar/i.test(v.lang || ""));
     const urduVoices = voices.filter((v) => /^ur/i.test(v.lang || ""));
+    const englishVoices = voices.filter((v) => /^en/i.test(v.lang || ""));
     return {
       isSupported: this.isSupported(),
       totalVoices: voices.length,
       arabicCount: arabicVoices.length,
       urduCount: urduVoices.length,
+      englishCount: englishVoices.length,
       bestArabicVoice: this.selectBestVoiceForDialect("ar-SA")?.name || null,
       bestUrduVoice: this.selectBestVoiceForDialect("ur-PK")?.name || null,
+      bestEnglishVoice: this.selectBestVoiceForDialect("en-US")?.name || null,
     };
   }
 
@@ -482,11 +496,17 @@ class WebSpeechService {
     pitchDeltaHz = 0,
   }) {
     const raw = String(text || "").trim();
+    const isEnglish =
+      language === "en" ||
+      String(language || "").startsWith("en") ||
+      segmentType === "english_body" ||
+      (language === null && detectIsEnglishScript(raw));
     const isUrdu =
-      language === "ur" ||
-      String(language || "").startsWith("ur") ||
-      (language === null && detectIsUrduScript(raw));
-    const isArabic = !isUrdu;
+      !isEnglish &&
+      (language === "ur" ||
+        String(language || "").startsWith("ur") ||
+        (language === null && detectIsUrduScript(raw)));
+    const isArabic = !isEnglish && !isUrdu;
 
     const preset =
       WEB_SPEECH_ARTICULATION_PRESETS.find((p) => p.id === presetId) ||
@@ -495,11 +515,15 @@ class WebSpeechService {
     const resolvedDialect =
       dialect && WEB_SPEECH_DIALECTS[dialect]
         ? dialect
+        : isEnglish
+        ? "en-US"
         : isArabic
         ? "ar-SA"
         : "ur-PK";
 
-    const spokenText = isArabic
+    const spokenText = isEnglish
+      ? raw.replace(/\s+/g, " ").trim()
+      : isArabic
       ? applyArabicTashkeelAndMakharij(raw, {
           strictTashkeel: arabicTashkeelEnabled && preset.strictTashkeel,
         })
@@ -535,7 +559,7 @@ class WebSpeechService {
     const wordList =
       Array.isArray(words) && words.length > 0
         ? words.map((w, idx) => ({
-            word: String(w?.word || w?.text || w || "").trim(),
+            word: String(w?.spokenForm || w?.word || w?.text || w || "").trim(),
             wordIndex: typeof w?.wordIndex === "number" ? w.wordIndex : idx,
           }))
         : spokenText
@@ -572,6 +596,7 @@ class WebSpeechService {
       spokenText,
       isArabic,
       isUrdu,
+      isEnglish,
       dialect: resolvedDialect,
       presetId: preset.id,
       voice: selectedVoice,
@@ -620,14 +645,25 @@ class WebSpeechService {
 
       const rawText =
         startAtWordIndex > 0 && activeWords.length > 0
-          ? activeWords.map((w) => w.word || w.text || "").join(" ")
-          : sentence?.cleanedPronunciationText || sentence?.originalText || "";
+          ? activeWords.map((w) => w.spokenForm || w.word || w.text || "").join(" ")
+          : sentence?.ttsInputText ||
+            sentence?.cleanedPronunciationText ||
+            sentence?.originalText ||
+            "";
 
       if (!rawText || !rawText.trim()) return false;
 
-      const baseNormalized = normalizeUrduTextForPronunciation(rawText);
-      const isUrdu = detectIsUrduScript(baseNormalized);
-      const dialect = isUrdu
+      const isEnglish =
+        sentence?.language === "en" ||
+        sentence?.segmentType === "english_body" ||
+        detectIsEnglishScript(rawText);
+      const baseNormalized = isEnglish
+        ? rawText
+        : normalizeUrduTextForPronunciation(rawText);
+      const isUrdu = !isEnglish && (sentence?.language === "ur" || detectIsUrduScript(baseNormalized));
+      const dialect = isEnglish
+        ? "en-US"
+        : isUrdu
         ? settings?.webSpeechUrduDialect || "ur-PK"
         : settings?.webSpeechArabicDialect || "ar-SA";
 
@@ -635,11 +671,14 @@ class WebSpeechService {
         text: rawText,
         words: activeWords.map((w, idx) => ({
           word: w.word || w.text || "",
-          wordIndex: startAtWordIndex + idx,
+          spokenForm: w.spokenForm || w.word || w.text || "",
+          wordIndex: typeof w?.wordIndex === "number" ? w.wordIndex : startAtWordIndex + idx,
         })),
-        language: isUrdu ? "ur" : "ar",
+        language: isEnglish ? "en" : isUrdu ? "ur" : "ar",
         dialect,
-        segmentType: sentence?.segmentType || (isUrdu ? "urdu_body" : "arabic_quote"),
+        segmentType:
+          sentence?.segmentType ||
+          (isEnglish ? "english_body" : isUrdu ? "urdu_body" : "arabic_quote"),
         presetId: settings?.webSpeechArticulationPreset || "tajweed_articulatory",
         basePlaybackRate: playbackRate,
         baseVolume: volume,

@@ -1,1908 +1,1034 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { base44 } from "@/api/base44Client";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  X, ChevronUp, ChevronDown, Heart, Tv,
-  Play, Pause, Volume2, VolumeX,
-  FastForward, Rewind, Download, CheckCircle2, Loader2,
-  MessageSquare,
-  Plus, Trash2, RefreshCw, AlertCircle
-} from "lucide-react";
-import { toast } from "sonner";
-import {
-  extractVideoId,
-  isDirectVideoUrl,
-  loadYouTubeIframeAPI,
-  resolveYoutubeDirectStreamUrl,
-} from "@/lib/youtubeMeta";
-import {
-  isVideoDownloadedOffline,
-  getOfflineVideoBlobUrl,
-  downloadVideoForOffline,
-  removeOfflineVideo,
-} from "@/lib/offlineDB";
-import {
-  saveLastActiveShortId,
-  getFollowedChannels,
-  toggleFollowedChannel,
-} from "@/lib/videoDiscovery";
-import { getActiveUser } from "@/lib/activeUser";
+import { getAccountEmail, markVideoWatched } from "@/lib/activeUser";
+import { saveLastActiveShortId } from "@/lib/videoDiscovery";
 import { useT } from "@/lib/i18n";
-import { catLabel } from "@/lib/i18n-terms";
+import {
+  PLAYBACK_STATES,
+  isErrorState,
+  getErrorDescription,
+  beginExclusivePlaybackSession,
+  isSessionActive,
+  registerSessionTimer,
+  terminatePlaybackSession,
+  releaseNativeVideoElement,
+  destroyYouTubePlayerInstance,
+  resolveInitialVideoSource,
+  resolveServerStreamFallback,
+  createCommandLock,
+  preloadSingleNextVideoPoster,
+  extractVideoId,
+  loadYouTubeIframeAPI,
+} from "@/lib/videoPlaybackCore";
+import {
+  ArrowRight,
+  ArrowLeft,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+  ChevronUp,
+  ChevronDown,
+  AlertTriangle,
+  RefreshCw,
+  Clock,
+  Layers,
+  Tv,
+} from "lucide-react";
 
-function fmt(s) {
-  if (!s || isNaN(s) || s < 0) return "0:00";
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60);
-  return `${m}:${String(sec).padStart(2, "0")}`;
+function formatShortTime(sec) {
+  if (!sec || isNaN(sec) || sec < 0) return "0:00";
+  const total = Math.floor(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
 }
-
-const SPEEDS = [1, 1.25, 1.5, 2];
 
 export default function ShortsPlayerModal({
   initialVideo,
   shortsList = [],
   channels = [],
-  favSet = new Set(),
-  onToggleFav,
-  onSelectChannel,
   onClose,
 }) {
-  const startIndex = useMemo(() => {
-    const idx = shortsList.findIndex((v) => v.id === initialVideo?.id);
-    return idx >= 0 ? idx : 0;
-  }, [shortsList, initialVideo?.id]);
-
   const t = useT();
-  const [currentIndex, setCurrentIndex] = useState(startIndex);
-  const [user, setUser] = useState(null);
-  const qc = useQueryClient();
+  const isRtl = t.dir === "rtl";
 
-  // Playback state for the active Short
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [userPaused, setUserPaused] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
-  const [volume, setVolume] = useState(100);
-  const [speed, setSpeed] = useState(1);
-  const [loopShort, setLoopShort] = useState(true);
-  const [autoAdvance, setAutoAdvance] = useState(false);
+  // Build deduplicated ordered list of valid shorts
+  const orderedList = useMemo(() => {
+    const list =
+      Array.isArray(shortsList) && shortsList.length > 0
+        ? shortsList
+        : initialVideo
+        ? [initialVideo]
+        : [];
+    const seen = new Set();
+    return list.filter((v) => {
+      if (!v) return false;
+      const key = v.id || v.youtube_url;
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [shortsList, initialVideo]);
+
+  const initialIdx = useMemo(() => {
+    if (!initialVideo) return 0;
+    const found = orderedList.findIndex(
+      (v) =>
+        (v.id && v.id === initialVideo.id) ||
+        (v.youtube_url && v.youtube_url === initialVideo.youtube_url)
+    );
+    return found >= 0 ? found : 0;
+  }, [orderedList, initialVideo]);
+
+  const [currentIndex, setCurrentIndex] = useState(initialIdx);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [slideDirection, setSlideDirection] = useState(null); // "up" | "down" | null
+
+  // Isolated Vertical Shorts Playback State Machine
+  const [playbackState, setPlaybackState] = useState(PLAYBACK_STATES.LOADING);
+  const [hasFirstFrame, setHasFirstFrame] = useState(false);
+  const [playerMode, setPlayerMode] = useState("native"); // "native" | "youtube"
+  const [nativeSrc, setNativeSrc] = useState("");
+  const [canFallbackToYoutube, setCanFallbackToYoutube] = useState(false);
+  const [muted, setMuted] = useState(false);
+
+  // Progress & dragging
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [isBuffering, setIsBuffering] = useState(true);
-  const [isSlideReady, setIsSlideReady] = useState(false);
-  const [playbackError, setPlaybackError] = useState(false);
-  const [showCenterFeedback, setShowCenterFeedback] = useState(null);
-  const [doubleTapRipple, setDoubleTapRipple] = useState(null);
-  const [heartBurst, setHeartBurst] = useState(false);
-  const [expandedDesc, setExpandedDesc] = useState(false);
   const [isDraggingProgress, setIsDraggingProgress] = useState(false);
-  const [dragPct, setDragPct] = useState(null);
+  const [dragProgressPct, setDragProgressPct] = useState(0);
 
-  // Interactive drawers & menus tied to currentVideo.id
-  const [showNotesDrawer, setShowNotesDrawer] = useState(false);
-  const [noteInput, setNoteInput] = useState("");
-  const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [followedSet, setFollowedSet] = useState(() => getFollowedChannels("guest"));
+  // UI state
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  const [playPauseFeedback, setPlayPauseFeedback] = useState(null); // "play" | "pause" | null
 
-  // Offline & stream fallback state for active Short
-  const [isOfflineSaved, setIsOfflineSaved] = useState(false);
-  const [offlineBlobUrl, setOfflineBlobUrl] = useState(null);
-  const [checkingOffline, setCheckingOffline] = useState(true);
-  const [downloadingOffline, setDownloadingOffline] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState(0);
-  const [serverFallbackStreamUrl, setServerFallbackStreamUrl] = useState(null);
-
-  // Monotonic generation token to guarantee single active player & cancel stale loads
-  const loadGenRef = useRef(0);
-
-  // Player DOM & engine references (Strictly ONE active playback instance at any moment)
-  const viewportRef = useRef(null);
-  const deckRef = useRef(null);
-  const ytHostRef = useRef(null);
+  // Refs (decoupled from playback effect dependencies to prevent re-mounts)
+  const sessionRef = useRef(null);
+  const ytContainerRef = useRef(null);
   const ytPlayerRef = useRef(null);
-  const ytLoadedVideoIdRef = useRef(null);
   const nativeVideoRef = useRef(null);
-  const progressRef = useRef(null);
-  const pollRef = useRef(null);
-  const feedbackTimerRef = useRef(null);
-  const tapTimerRef = useRef(null);
-  const lastTapRef = useRef({ time: 0, x: 0, y: 0 });
-  const swipeTransitionTimerRef = useRef(null);
-  const isAnimatingSwipeRef = useRef(false);
-
-  // High-FPS touch drag state
-  const dragStateRef = useRef({
+  const progressBarRef = useRef(null);
+  const pollIntervalRef = useRef(null);
+  const isDraggingProgressRef = useRef(false);
+  const commandLockRef = useRef(createCommandLock(140));
+  const swipeLockRef = useRef(false);
+  const touchGestureRef = useRef({
     active: false,
     startY: 0,
     startX: 0,
     startTime: 0,
     deltaY: 0,
-    lockedAxis: null, // 'y' | 'x' | null
   });
 
+  const currentVideo = orderedList[currentIndex] || initialVideo;
+
   useEffect(() => {
-    getActiveUser()
-      .then((u) => {
-        setUser(u);
-        setFollowedSet(getFollowedChannels(u?.email || "guest"));
-      })
-      .catch(() => {});
-  }, []);
-
-  // Keep currentIndex in bounds if shortsList changes
-  useEffect(() => {
-    if (currentIndex >= shortsList.length && shortsList.length > 0) {
-      setCurrentIndex(shortsList.length - 1);
-    }
-  }, [shortsList.length, currentIndex]);
-
-  const currentVideo = shortsList[currentIndex] || initialVideo;
-  const prevVideo = currentIndex > 0 ? shortsList[currentIndex - 1] : null;
-  const nextVideo =
-    currentIndex < shortsList.length - 1 ? shortsList[currentIndex + 1] : null;
-
-  const activeVidId = useMemo(
-    () => extractVideoId(currentVideo?.youtube_url),
-    [currentVideo?.youtube_url]
-  );
-
-  const isDirectFile = useMemo(
-    () =>
-      Boolean(offlineBlobUrl) ||
-      Boolean(serverFallbackStreamUrl) ||
-      isDirectVideoUrl(currentVideo?.youtube_url),
-    [offlineBlobUrl, serverFallbackStreamUrl, currentVideo?.youtube_url]
-  );
-
-  const activeDirectSrc = useMemo(
-    () =>
-      offlineBlobUrl ||
-      serverFallbackStreamUrl ||
-      currentVideo?.youtube_url ||
-      "",
-    [offlineBlobUrl, serverFallbackStreamUrl, currentVideo?.youtube_url]
-  );
-
-  // Persist active Short ID in sessionStorage so returning restores exact position
-  useEffect(() => {
-    if (currentVideo?.id) {
-      saveLastActiveShortId(currentVideo.id);
-    }
-  }, [currentVideo?.id]);
-
-  // Helper to resolve channel object for any video
-  const resolveChannelForVideo = useCallback(
-    (vid) => {
-      if (!vid) return null;
-      return (
-        channels.find(
-          (c) =>
-            (vid.channel_id && c.id === vid.channel_id) ||
-            (vid.channel_name && c.name === vid.channel_name)
-        ) || null
-      );
-    },
-    [channels]
-  );
-
-  const currentChannel = useMemo(
-    () => resolveChannelForVideo(currentVideo),
-    [resolveChannelForVideo, currentVideo]
-  );
-
-  const currentChannelKey = useMemo(
-    () =>
-      currentChannel?.id ||
-      currentVideo?.channel_id ||
-      currentChannel?.name ||
-      currentVideo?.channel_name ||
-      "",
-    [currentChannel, currentVideo]
-  );
-
-  const isChannelFollowed = useMemo(
-    () => Boolean(currentChannelKey && followedSet.has(currentChannelKey)),
-    [currentChannelKey, followedSet]
-  );
-
-  // Bookmarks (Save) & Notes (Comments) queries strictly keyed by currentVideo.id
-  const { data: videoBookmarks = [] } = useQuery({
-    queryKey: ["vbm", currentVideo?.id, user?.email || "guest"],
-    queryFn: () =>
-      base44.entities.VideoBookmark.filter(
-        { video_id: currentVideo.id, user_email: user?.email || "guest" },
-        "timestamp"
-      ),
-    enabled: !!currentVideo?.id,
-  });
-
-  const { data: videoNotes = [] } = useQuery({
-    queryKey: ["vnotes", currentVideo?.id],
-    queryFn: () =>
-      base44.entities.VideoNote.filter(
-        { video_id: currentVideo.id },
-        "-created_date"
-      ),
-    enabled: !!currentVideo?.id,
-  });
-
-  const isVideoBookmarked = videoBookmarks.length > 0;
-
-  // Centralized teardown of active playback engines
-  const teardownActiveEngines = useCallback((destroyYt = true) => {
-    clearInterval(pollRef.current);
-    pollRef.current = null;
-
-    if (nativeVideoRef.current) {
-      try {
-        nativeVideoRef.current.pause();
-        nativeVideoRef.current.removeAttribute("src");
-        nativeVideoRef.current.load();
-      } catch {}
-    }
-
-    if (ytPlayerRef.current) {
-      try {
-        if (typeof ytPlayerRef.current.stopVideo === "function") {
-          ytPlayerRef.current.stopVideo();
-        }
-      } catch {}
-      if (destroyYt) {
-        try {
-          if (typeof ytPlayerRef.current.destroy === "function") {
-            ytPlayerRef.current.destroy();
-          }
-        } catch {}
-        ytPlayerRef.current = null;
-        ytLoadedVideoIdRef.current = null;
-        if (ytHostRef.current) {
-          ytHostRef.current.innerHTML = "";
-        }
-      }
-    }
-  }, []);
-
-  // Cleanup on modal unmount
-  useEffect(() => {
-    return () => {
-      loadGenRef.current += 1;
-      clearTimeout(feedbackTimerRef.current);
-      clearTimeout(tapTimerRef.current);
-      clearTimeout(swipeTransitionTimerRef.current);
-      teardownActiveEngines(true);
-    };
-  }, [teardownActiveEngines]);
-
-  // Step 1: On slide switch (`currentVideo?.id`), reset slide state & check offline storage
-  useEffect(() => {
-    let active = true;
-    let currentBlobUrl = null;
-
-    // Invalidate all previous async operations immediately
-    loadGenRef.current += 1;
-    // Pause/stop previous playback immediately before loading next Short
-    teardownActiveEngines(false);
-
-    setCheckingOffline(true);
-    setServerFallbackStreamUrl(null);
-    setPlaybackError(false);
-    setIsSlideReady(false);
-    setIsBuffering(true);
-    setIsPlaying(true);
-    setUserPaused(false);
-    setCurrentTime(0);
-    setDuration(0);
-    setExpandedDesc(false);
-    setShowNotesDrawer(false);
-    setShowMoreMenu(false);
-
-    const checkOffline = async () => {
-      if (!currentVideo?.id) {
-        if (active) setCheckingOffline(false);
-        return;
-      }
-      try {
-        const saved = await isVideoDownloadedOffline(currentVideo.id);
-        if (!active) return;
-        setIsOfflineSaved(saved);
-        if (saved) {
-          const bRes = await getOfflineVideoBlobUrl(currentVideo.id);
-          const bUrl = typeof bRes === "string" ? bRes : bRes?.blobUrl || null;
-          if (!active) {
-            if (bUrl) URL.revokeObjectURL(bUrl);
-            return;
-          }
-          currentBlobUrl = bUrl;
-          setOfflineBlobUrl(bUrl);
-        } else {
-          setOfflineBlobUrl(null);
-        }
-      } catch {
-        if (active) setOfflineBlobUrl(null);
-      } finally {
-        if (active) setCheckingOffline(false);
-      }
-    };
-
-    checkOffline();
-
-    return () => {
-      active = false;
-      if (currentBlobUrl) {
-        URL.revokeObjectURL(currentBlobUrl);
-      }
-    };
-  }, [currentVideo?.id, teardownActiveEngines]);
-
-  // Intelligent preload of ONLY the next Short (`nextVideo`) once current Short is ready
-  useEffect(() => {
-    if (!isSlideReady || !nextVideo) return;
-    const nextYtId = extractVideoId(nextVideo.youtube_url);
-    if (nextYtId) {
-      const img = new Image();
-      img.src =
-        nextVideo.thumbnail ||
-        `https://img.youtube.com/vi/${nextYtId}/hqdefault.jpg`;
-    }
-  }, [isSlideReady, nextVideo]);
-
-  const triggerCenterFeedback = useCallback((type) => {
-    setShowCenterFeedback(type);
-    clearTimeout(feedbackTimerRef.current);
-    feedbackTimerRef.current = setTimeout(() => {
-      setShowCenterFeedback(null);
-    }, 600);
-  }, []);
-
-  // Poll YouTube player progress
-  const startPoll = useCallback((gen) => {
-    clearInterval(pollRef.current);
-    pollRef.current = setInterval(() => {
-      if (gen !== loadGenRef.current) {
-        clearInterval(pollRef.current);
-        return;
-      }
-      const p = ytPlayerRef.current;
-      if (!p || typeof p.getCurrentTime !== "function") return;
-      try {
-        const t = p.getCurrentTime() || 0;
-        const d = p.getDuration() || 0;
-        if (!isDraggingProgress) {
-          setCurrentTime(t);
-        }
-        if (d > 0) setDuration(d);
-        if (t > 0.05) {
-          setIsSlideReady(true);
-          setIsBuffering(false);
-        }
-      } catch {}
-    }, 150);
+    isDraggingProgressRef.current = isDraggingProgress;
   }, [isDraggingProgress]);
 
-  // Deterministic fallback to server MP4 stream ONLY if a valid stream URL is actually available
-  const activateServerStreamFallback = useCallback(
-    async (gen, ytId) => {
-      if (!ytId || gen !== loadGenRef.current) return;
-      const resolvedUrl = await resolveYoutubeDirectStreamUrl(ytId);
-      if (gen !== loadGenRef.current) return;
-      if (resolvedUrl) {
-        // Destroy YT.Player ONLY after confirming a valid direct stream URL exists
-        teardownActiveEngines(true);
-        setIsBuffering(true);
-        setServerFallbackStreamUrl(resolvedUrl);
-      } else if (!ytPlayerRef.current) {
-        setIsBuffering(false);
-        setPlaybackError(true);
+  // Lock background scroll & ensure vertical orientation is never locked to landscape
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    try {
+      if (window.screen?.orientation?.unlock) {
+        window.screen.orientation.unlock();
       }
+    } catch {}
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  // Remember active short in sessionStorage & record activity
+  useEffect(() => {
+    if (!currentVideo?.id) return;
+    setDescriptionExpanded(false);
+    saveLastActiveShortId(currentVideo.id);
+    markVideoWatched(getAccountEmail(), currentVideo.id);
+
+    base44.entities.Video.update(currentVideo.id, {
+      views_count: (currentVideo.views_count || 0) + 1,
+    }).catch(() => {});
+  }, [currentVideo?.id]);
+
+  // Bounded Preloading: Preload strictly ONLY the immediate next short's poster
+  useEffect(() => {
+    const nextVideo =
+      currentIndex + 1 < orderedList.length
+        ? orderedList[currentIndex + 1]
+        : null;
+    if (nextVideo) {
+      preloadSingleNextVideoPoster(nextVideo);
+    }
+  }, [currentIndex, orderedList]);
+
+  // ─── Progress Polling (Intercepts end of short before YouTube endscreen) ─────
+  const stopPolling = useCallback(() => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+  }, []);
+
+  const startYouTubePolling = useCallback(
+    (session) => {
+      stopPolling();
+      const id = setInterval(() => {
+        if (!isSessionActive(session)) {
+          clearInterval(id);
+          return;
+        }
+        const p = ytPlayerRef.current;
+        if (!p || typeof p.getCurrentTime !== "function") return;
+        try {
+          const tNow = p.getCurrentTime() || 0;
+          const dNow = p.getDuration() || 0;
+
+          // Loop cleanly right before YouTube's end-screen suggestion tray can trigger
+          if (dNow > 1.5 && tNow >= dNow - 0.35) {
+            try {
+              p.seekTo(0, true);
+              p.playVideo();
+              setCurrentTime(0);
+            } catch {}
+            return;
+          }
+
+          if (!isDraggingProgressRef.current) {
+            setCurrentTime(tNow);
+          }
+          if (dNow > 0) setDuration(dNow);
+          if (tNow >= 0.25) setHasFirstFrame(true);
+        } catch {}
+      }, 160);
+      pollIntervalRef.current = id;
+      registerSessionTimer(session, id, "interval");
     },
-    [teardownActiveEngines]
+    [stopPolling]
   );
 
-  // Step 2: Mount/control the active playback engine (Strictly ONE engine at a time)
-  useEffect(() => {
-    if (checkingOffline) return;
+  const mountYouTubeShortEngine = useCallback(
+    async (youtubeId, session, triggerServerFallback = null) => {
+      if (!youtubeId || !isSessionActive(session)) return;
+      setPlayerMode("youtube");
+      setNativeSrc("");
 
-    const gen = ++loadGenRef.current;
-
-    if (isDirectFile) {
-      // Using native <video>; ensure YT.Player is completely destroyed
-      teardownActiveEngines(true);
-      return;
-    }
-
-    if (!activeVidId) {
-      setIsBuffering(false);
-      setPlaybackError(true);
-      return;
-    }
-
-    let cancelled = false;
-    let startupWatchdog = null;
-
-    const applyPlayerSettings = (player) => {
-      try {
-        if (isMuted) {
-          player.mute?.();
-        } else {
-          player.unMute?.();
-          player.setVolume?.(volume);
-        }
-        player.setPlaybackRate?.(speed);
-      } catch {}
-    };
-
-    const mountOrReuseYouTubePlayer = async () => {
       try {
         const YT = await loadYouTubeIframeAPI();
-        if (cancelled || gen !== loadGenRef.current || !ytHostRef.current) return;
+        if (!isSessionActive(session)) return;
 
-        // Watchdog: if YT.Player hasn't transitioned to PLAYING within 3s (e.g. mobile WebView blocked unmuted autoplay),
-        // reveal the player surface and retry playback (with mute fallback if needed) instead of destroying the working player!
-        startupWatchdog = setTimeout(() => {
-          if (cancelled || gen !== loadGenRef.current) return;
-          const p = ytPlayerRef.current;
-          let st = -1;
-          try {
-            st = p && typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
-          } catch {}
-          if (st !== 1 && st !== 2) {
-            setIsSlideReady(true);
-            setIsBuffering(false);
-            try {
-              p?.playVideo?.();
-            } catch {}
-          }
-        }, 3000);
-
-        const existingPlayer = ytPlayerRef.current;
-        if (
-          existingPlayer &&
-          typeof existingPlayer.loadVideoById === "function" &&
-          ytHostRef.current.querySelector("iframe")
-        ) {
-          try {
-            if (ytLoadedVideoIdRef.current !== activeVidId) {
-              ytLoadedVideoIdRef.current = activeVidId;
-              existingPlayer.loadVideoById({
-                videoId: activeVidId,
-                startSeconds: 0,
-              });
-            } else {
-              existingPlayer.seekTo?.(0, true);
-              existingPlayer.playVideo?.();
-            }
-            applyPlayerSettings(existingPlayer);
-            setIsSlideReady(true);
-            setIsBuffering(false);
-            startPoll(gen);
-            return;
-          } catch {
-            teardownActiveEngines(true);
-          }
+        if (!YT || !YT.Player || !ytContainerRef.current) {
+          if (triggerServerFallback) await triggerServerFallback(youtubeId);
+          else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
+          return;
         }
 
-        // Clean container before creating single YT.Player instance
-        teardownActiveEngines(true);
+        ytContainerRef.current.innerHTML = "";
         const mountDiv = document.createElement("div");
         mountDiv.style.width = "100%";
         mountDiv.style.height = "100%";
-        ytHostRef.current.appendChild(mountDiv);
-        ytLoadedVideoIdRef.current = activeVidId;
+        ytContainerRef.current.appendChild(mountDiv);
 
-        ytPlayerRef.current = new YT.Player(mountDiv, {
-          videoId: activeVidId,
+        const bootTimeout = setTimeout(() => {
+          if (isSessionActive(session) && !ytPlayerRef.current) {
+            if (triggerServerFallback) triggerServerFallback(youtubeId);
+            else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
+          }
+        }, 7000);
+        registerSessionTimer(session, bootTimeout, "timeout");
+
+        new YT.Player(mountDiv, {
+          host: "https://www.youtube-nocookie.com",
+          videoId: youtubeId,
           width: "100%",
           height: "100%",
-          host: "https://www.youtube.com",
           playerVars: {
             autoplay: 1,
             controls: 0,
-            modestbranding: 1,
-            rel: 0,
-            showinfo: 0,
-            iv_load_policy: 3,
-            playsinline: 1,
             disablekb: 1,
             fs: 0,
-            hl: "ar",
-            enablejsapi: 1,
+            rel: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            loop: 1,
+            playlist: youtubeId,
+            iv_load_policy: 3,
+            cc_load_policy: 0,
+            origin: window.location.origin,
+            widget_referrer: window.location.origin,
           },
           events: {
             onReady: (e) => {
-              if (cancelled || gen !== loadGenRef.current) return;
-              const d = e.target.getDuration?.() || 0;
+              if (!isSessionActive(session)) {
+                try {
+                  e.target.destroy();
+                } catch {}
+                return;
+              }
+              clearTimeout(bootTimeout);
+              ytPlayerRef.current = e.target;
+
+              try {
+                const iframe = e.target.getIframe?.();
+                if (iframe) {
+                  iframe.style.width = "100%";
+                  iframe.style.height = "100%";
+                  iframe.style.border = "0";
+                  iframe.style.pointerEvents = "none";
+                  iframe.setAttribute("tabindex", "-1");
+                  iframe.setAttribute(
+                    "allow",
+                    "autoplay; encrypted-media; picture-in-picture"
+                  );
+                }
+              } catch {}
+
+              const d = e.target.getDuration() || 0;
               if (d > 0) setDuration(d);
-              setIsSlideReady(true);
-              setIsBuffering(false);
-              applyPlayerSettings(e.target);
+
+              try {
+                if (muted) e.target.mute();
+                else {
+                  e.target.unMute();
+                  e.target.setVolume(100);
+                }
+              } catch {}
+
+              setPlaybackState(PLAYBACK_STATES.READY);
               try {
                 e.target.playVideo();
               } catch {}
-              startPoll(gen);
+              startYouTubePolling(session);
             },
             onStateChange: (e) => {
-              if (cancelled || gen !== loadGenRef.current) return;
-              const S = window.YT?.PlayerState;
-              if (!S) return;
+              if (!isSessionActive(session)) return;
+              const YTState = window.YT?.PlayerState;
+              if (!YTState) return;
 
-              if (e.data === S.PLAYING) {
-                clearTimeout(startupWatchdog);
-                setIsPlaying(true);
-                setUserPaused(false);
-                setIsBuffering(false);
-                setIsSlideReady(true);
-                setPlaybackError(false);
-                const d = e.target.getDuration?.() || 0;
+              if (e.data === YTState.PLAYING) {
+                setPlaybackState(PLAYBACK_STATES.PLAYING);
+                const d = e.target.getDuration() || 0;
                 if (d > 0) setDuration(d);
-                startPoll(gen);
-              } else if (e.data === S.PAUSED) {
-                setIsPlaying(false);
-                setIsBuffering(false);
-                setIsSlideReady(true);
-              } else if (e.data === S.BUFFERING) {
-                setIsBuffering(true);
-              } else if (e.data === S.CUED || e.data === -1) {
-                clearTimeout(startupWatchdog);
-                setIsSlideReady(true);
-                setIsBuffering(false);
+                startYouTubePolling(session);
+              } else if (e.data === YTState.PAUSED) {
+                setPlaybackState(PLAYBACK_STATES.PAUSED);
+                stopPolling();
+              } else if (e.data === YTState.BUFFERING) {
+                setPlaybackState(PLAYBACK_STATES.BUFFERING);
+              } else if (e.data === YTState.ENDED) {
                 try {
+                  e.target.seekTo(0, true);
                   e.target.playVideo();
                 } catch {}
-              } else if (e.data === S.ENDED) {
-                if (loopShort) {
-                  try {
-                    e.target.seekTo(0, true);
-                    e.target.playVideo();
-                  } catch {}
-                } else if (autoAdvance && currentIndex < shortsList.length - 1) {
-                  animateToSlide("next");
-                } else {
-                  try {
-                    e.target.seekTo(0, true);
-                    e.target.playVideo();
-                  } catch {}
-                }
               }
             },
             onError: () => {
-              if (cancelled || gen !== loadGenRef.current) return;
-              clearTimeout(startupWatchdog);
-              activateServerStreamFallback(gen, activeVidId);
+              if (!isSessionActive(session)) return;
+              clearTimeout(bootTimeout);
+              if (triggerServerFallback) triggerServerFallback(youtubeId);
+              else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
             },
           },
         });
       } catch {
-        if (!cancelled && gen === loadGenRef.current) {
-          activateServerStreamFallback(gen, activeVidId);
+        if (isSessionActive(session)) {
+          if (triggerServerFallback) await triggerServerFallback(youtubeId);
+          else setPlaybackState(PLAYBACK_STATES.ERROR_SERVER);
         }
       }
-    };
-
-    mountOrReuseYouTubePlayer();
-
-    return () => {
-      cancelled = true;
-      clearTimeout(startupWatchdog);
-      clearInterval(pollRef.current);
-    };
-  }, [
-    activeVidId,
-    isDirectFile,
-    checkingOffline,
-    currentVideo?.id,
-    activateServerStreamFallback,
-    startPoll,
-    teardownActiveEngines,
-  ]);
-
-  // Apply deck Y translation directly to DOM for 60fps swipe responsiveness
-  const setDeckTransform = useCallback((offsetPx, animate = false) => {
-    const el = deckRef.current;
-    if (!el) return;
-    if (animate) {
-      el.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
-    } else {
-      el.style.transition = "none";
-    }
-    el.style.transform = `translate3d(0, ${offsetPx}px, 0)`;
-  }, []);
-
-  // Animate vertical slide transition (next / prev)
-  const animateToSlide = useCallback(
-    (direction) => {
-      if (isAnimatingSwipeRef.current) return;
-      const canNext = currentIndex < shortsList.length - 1;
-      const canPrev = currentIndex > 0;
-
-      if (direction === "next" && !canNext) {
-        setDeckTransform(0, true);
-        return;
-      }
-      if (direction === "prev" && !canPrev) {
-        setDeckTransform(0, true);
-        return;
-      }
-
-      const vh = viewportRef.current?.clientHeight || window.innerHeight || 700;
-      const targetOffset = direction === "next" ? -vh : vh;
-
-      isAnimatingSwipeRef.current = true;
-      // Immediately pause current video before starting transition
-      try {
-        if (isDirectFile && nativeVideoRef.current) {
-          nativeVideoRef.current.pause();
-        } else if (ytPlayerRef.current?.pauseVideo) {
-          ytPlayerRef.current.pauseVideo();
-        }
-      } catch {}
-
-      setDeckTransform(targetOffset, true);
-
-      clearTimeout(swipeTransitionTimerRef.current);
-      swipeTransitionTimerRef.current = setTimeout(() => {
-        setDeckTransform(0, false);
-        setCurrentIndex((prev) =>
-          direction === "next"
-            ? Math.min(shortsList.length - 1, prev + 1)
-            : Math.max(0, prev - 1)
-        );
-        isAnimatingSwipeRef.current = false;
-      }, 270);
     },
-    [currentIndex, shortsList.length, isDirectFile, setDeckTransform]
+    [muted, startYouTubePolling, stopPolling]
   );
 
-  const goNext = useCallback(() => {
-    if (currentIndex < shortsList.length - 1) {
-      animateToSlide("next");
-    }
-  }, [currentIndex, shortsList.length, animateToSlide]);
+  // ─── Active Short Lifecycle (Strict 7-Step Transition Protocol) ──────────────
+  useEffect(() => {
+    const session = beginExclusivePlaybackSession({
+      playerType: "shorts",
+      videoId: currentVideo?.id || "",
+      onTerminate: () => {
+        stopPolling();
+        destroyYouTubePlayerInstance(ytPlayerRef, ytContainerRef.current);
+        releaseNativeVideoElement(nativeVideoRef.current);
+      },
+    });
+    sessionRef.current = session;
 
-  const goPrev = useCallback(() => {
-    if (currentIndex > 0) {
-      animateToSlide("prev");
-    }
-  }, [currentIndex, animateToSlide]);
+    setPlaybackState(PLAYBACK_STATES.LOADING);
+    setHasFirstFrame(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setCanFallbackToYoutube(false);
 
-  // Toggle Play / Pause for active Short
-  const togglePlay = useCallback(() => {
-    if (isDirectFile) {
-      const v = nativeVideoRef.current;
-      if (!v) return;
-      if (v.paused) {
-        setUserPaused(false);
-        v.play().catch(() => {});
-        setIsPlaying(true);
-        triggerCenterFeedback("play");
+    let fallbackTriggered = false;
+
+    const triggerServerStreamFallback = async (ytId) => {
+      if (fallbackTriggered || !isSessionActive(session)) return;
+      fallbackTriggered = true;
+      stopPolling();
+      destroyYouTubePlayerInstance(ytPlayerRef, ytContainerRef.current);
+
+      setPlaybackState(PLAYBACK_STATES.LOADING);
+      const streamUrl = await resolveServerStreamFallback(ytId, session);
+      if (!isSessionActive(session)) return;
+
+      if (streamUrl) {
+        setNativeSrc(streamUrl);
+        setPlayerMode("native");
       } else {
-        setUserPaused(true);
-        v.pause();
-        setIsPlaying(false);
-        triggerCenterFeedback("pause");
+        const offlineNow =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        setPlaybackState(
+          offlineNow
+            ? PLAYBACK_STATES.ERROR_NETWORK
+            : PLAYBACK_STATES.ERROR_SERVER
+        );
       }
+    };
+
+    const bootShortSession = async () => {
+      const resolved = await resolveInitialVideoSource(currentVideo, session);
+      if (!isSessionActive(session) || resolved.aborted) return;
+
+      if (!resolved.ok) {
+        setPlaybackState(resolved.errorState || PLAYBACK_STATES.ERROR_INVALID_URL);
+        return;
+      }
+
+      if (resolved.mode === "native") {
+        setCanFallbackToYoutube(Boolean(resolved.canFallbackToYoutube && resolved.youtubeId));
+        setNativeSrc(resolved.src);
+        setPlayerMode("native");
+        return;
+      }
+
+      await mountYouTubeShortEngine(resolved.youtubeId, session, triggerServerStreamFallback);
+    };
+
+    bootShortSession();
+
+    return () => {
+      terminatePlaybackSession(session);
+    };
+  }, [currentIndex, currentVideo?.id, currentVideo?.youtube_url, reloadNonce]);
+
+  // ─── Synchronized Player Commands ────────────────────────────────────────────
+  const handleCloseShorts = useCallback(() => {
+    if (sessionRef.current) {
+      terminatePlaybackSession(sessionRef.current);
+    }
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  }, [onClose]);
+
+  const navigateShort = useCallback(
+    (delta) => {
+      if (swipeLockRef.current) return;
+      const nextIdx = currentIndex + delta;
+      if (nextIdx < 0 || nextIdx >= orderedList.length) return;
+
+      swipeLockRef.current = true;
+      setSlideDirection(delta > 0 ? "up" : "down");
+      setCurrentIndex(nextIdx);
+
+      setTimeout(() => {
+        setSlideDirection(null);
+        swipeLockRef.current = false;
+      }, 240);
+    },
+    [currentIndex, orderedList.length]
+  );
+
+  const togglePlay = useCallback(() => {
+    if (!commandLockRef.current()) return;
+
+    if (isErrorState(playbackState)) {
+      setReloadNonce((n) => n + 1);
       return;
     }
 
-    const p = ytPlayerRef.current;
-    if (!p) return;
-    try {
-      const state = typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
-      if (state === 1) {
-        setUserPaused(true);
-        p.pauseVideo();
-        setIsPlaying(false);
-        triggerCenterFeedback("pause");
-      } else {
-        setUserPaused(false);
-        p.playVideo();
-        setIsPlaying(true);
-        triggerCenterFeedback("play");
-      }
-    } catch {}
-  }, [isDirectFile, triggerCenterFeedback]);
-
-  // Toggle Mute / Unmute
-  const toggleMute = useCallback(
-    (e) => {
-      if (e) e.stopPropagation();
-      if (isDirectFile) {
-        const v = nativeVideoRef.current;
-        if (!v) return;
-        const next = !isMuted;
-        v.muted = next;
-        setIsMuted(next);
-        triggerCenterFeedback(next ? "mute" : "unmute");
-        return;
-      }
+    if (playerMode === "youtube") {
       const p = ytPlayerRef.current;
       if (!p) return;
       try {
-        if (isMuted) {
-          p.unMute?.();
-          p.setVolume?.(volume || 100);
-          setIsMuted(false);
-          triggerCenterFeedback("unmute");
+        if (playbackState === PLAYBACK_STATES.PLAYING) {
+          p.pauseVideo();
+          setPlaybackState(PLAYBACK_STATES.PAUSED);
+          setPlayPauseFeedback("pause");
         } else {
-          p.mute?.();
-          setIsMuted(true);
-          triggerCenterFeedback("mute");
+          p.playVideo();
+          setPlaybackState(PLAYBACK_STATES.PLAYING);
+          setPlayPauseFeedback("play");
         }
       } catch {}
-    },
-    [isDirectFile, isMuted, volume, triggerCenterFeedback]
-  );
-
-  // Seek within active Short
-  const seekTo = useCallback(
-    (sec) => {
-      const target = Math.max(0, Math.min(sec, duration || 60));
-      setCurrentTime(target);
-      if (isDirectFile) {
-        if (nativeVideoRef.current) {
-          nativeVideoRef.current.currentTime = target;
-        }
-        return;
-      }
-      try {
-        ytPlayerRef.current?.seekTo?.(target, true);
-      } catch {}
-    },
-    [duration, isDirectFile]
-  );
-
-  const skipBy = useCallback(
-    (delta) => {
-      const cur = isDirectFile
-        ? nativeVideoRef.current?.currentTime ?? currentTime
-        : ytPlayerRef.current?.getCurrentTime?.() ?? currentTime;
-      seekTo(cur + delta);
-      triggerCenterFeedback(delta > 0 ? "forward" : "rewind");
-    },
-    [isDirectFile, currentTime, seekTo, triggerCenterFeedback]
-  );
-
-  const cycleSpeed = useCallback(
-    (e) => {
-      if (e) e.stopPropagation();
-      const idx = SPEEDS.indexOf(speed);
-      const next = SPEEDS[(idx + 1) % SPEEDS.length];
-      setSpeed(next);
-      if (isDirectFile) {
-        if (nativeVideoRef.current) {
-          nativeVideoRef.current.playbackRate = next;
-        }
+    } else if (nativeVideoRef.current) {
+      const v = nativeVideoRef.current;
+      if (!v.paused && !v.ended) {
+        v.pause();
+        setPlaybackState(PLAYBACK_STATES.PAUSED);
+        setPlayPauseFeedback("pause");
       } else {
+        v.play()
+          .then(() => {
+            setPlaybackState(PLAYBACK_STATES.PLAYING);
+            setPlayPauseFeedback("play");
+          })
+          .catch(() => {});
+      }
+    }
+
+    setTimeout(() => setPlayPauseFeedback(null), 420);
+  }, [playerMode, playbackState]);
+
+  const toggleMute = useCallback(
+    (e) => {
+      e?.stopPropagation();
+      const nextMuted = !muted;
+      setMuted(nextMuted);
+
+      if (playerMode === "youtube" && ytPlayerRef.current) {
         try {
-          ytPlayerRef.current?.setPlaybackRate?.(next);
+          if (nextMuted) ytPlayerRef.current.mute();
+          else {
+            ytPlayerRef.current.unMute();
+            ytPlayerRef.current.setVolume(100);
+          }
+        } catch {}
+      } else if (playerMode === "native" && nativeVideoRef.current) {
+        nativeVideoRef.current.muted = nextMuted;
+      }
+    },
+    [muted, playerMode]
+  );
+
+  const seekToRatio = useCallback(
+    (ratio) => {
+      if (!duration || duration <= 0) return;
+      const clampedRatio = Math.max(0, Math.min(1, ratio));
+      const targetTime = clampedRatio * duration;
+      setCurrentTime(targetTime);
+
+      if (playerMode === "youtube" && ytPlayerRef.current?.seekTo) {
+        try {
+          ytPlayerRef.current.seekTo(targetTime, true);
+        } catch {}
+      } else if (playerMode === "native" && nativeVideoRef.current) {
+        try {
+          nativeVideoRef.current.currentTime = targetTime;
         } catch {}
       }
-      toast.success(`${t.playbackSpeed || "سرعة التشغيل"}: ${next}x`);
     },
-    [speed, isDirectFile, t]
+    [duration, playerMode]
   );
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Explicit Active-Video-Bound Button Actions (Every action binds to targetVideo.id)
-  // ───────────────────────────────────────────────────────────────────────────
-
-  // 1. Like / Favorite (Heart)
-  const handleToggleFav = useCallback(
-    (e, targetVideo = currentVideo) => {
-      if (e) e.stopPropagation();
-      if (!targetVideo?.id) return;
-      if (onToggleFav) {
-        onToggleFav(targetVideo);
-      }
-    },
-    [currentVideo, onToggleFav]
-  );
-
-  // 2. Save / Bookmark (Bookmark)
-  const toggleBookmarkMutation = useMutation({
-    mutationFn: async (targetVideo) => {
-      if (!targetVideo?.id) return;
-      const email = user?.email || "guest";
-      const existing = await base44.entities.VideoBookmark.filter({
-        video_id: targetVideo.id,
-        user_email: email,
-      });
-      if (existing.length > 0) {
-        await Promise.all(
-          existing.map((b) => base44.entities.VideoBookmark.delete(b.id))
-        );
-        return { saved: false, videoId: targetVideo.id };
-      } else {
-        await base44.entities.VideoBookmark.create({
-          video_id: targetVideo.id,
-          user_email: email,
-          timestamp: Math.floor(currentTime || 0),
-          label: targetVideo.title || `مقطع محفوظ (${fmt(currentTime)})`,
-        });
-        return { saved: true, videoId: targetVideo.id };
-      }
-    },
-    onSuccess: (res) => {
-      if (!res) return;
-      qc.invalidateQueries({
-        queryKey: ["vbm", res.videoId, user?.email || "guest"],
-      });
-      toast.success(
-        res.saved
-          ? (t.savedToBookmarks || "تم حفظ المقطع في المحفوظات")
-          : (t.removedFromBookmarks || "تمت إزالة المقطع من المحفوظات")
-      );
-    },
-  });
-
-  const handleToggleBookmark = useCallback(
-    (e, targetVideo = currentVideo) => {
-      if (e) e.stopPropagation();
-      if (!targetVideo?.id) return;
-      toggleBookmarkMutation.mutate(targetVideo);
-    },
-    [currentVideo, toggleBookmarkMutation]
-  );
-
-  // 3. Comments / Notes Drawer (MessageSquare)
-  const addNoteMutation = useMutation({
-    mutationFn: async ({ targetVideo, text }) => {
-      if (!targetVideo?.id || !text.trim()) return;
-      return base44.entities.VideoNote.create({
-        video_id: targetVideo.id,
-        user_email: user?.email || "guest",
-        user_name: user?.full_name || "مشاهد",
-        timestamp: Math.floor(currentTime || 0),
-        content: text.trim(),
-      });
-    },
-    onSuccess: (_, vars) => {
-      setNoteInput("");
-      qc.invalidateQueries({ queryKey: ["vnotes", vars.targetVideo?.id] });
-      toast.success(t.commentAdded || "تمت إضافة تعليقك على هذا المقطع");
-    },
-  });
-
-  const deleteNoteMutation = useMutation({
-    mutationFn: async ({ noteId }) => base44.entities.VideoNote.delete(noteId),
-    onSuccess: (_, vars) => {
-      qc.invalidateQueries({ queryKey: ["vnotes", vars.videoId] });
-      toast.success(t.commentDeleted || "تم حذف التعليق");
-    },
-  });
-
-  // 4. Follow Channel
-  const handleToggleFollowChannel = useCallback(
-    (e, targetVideo = currentVideo) => {
-      if (e) e.stopPropagation();
-      const ch = resolveChannelForVideo(targetVideo);
-      const chKey =
-        ch?.id ||
-        targetVideo?.channel_id ||
-        ch?.name ||
-        targetVideo?.channel_name ||
-        "";
-      if (!chKey) {
-        toast.info(t.channelNotSpecified || "القناة غير محددة لهذا المقطع");
-        return;
-      }
-      const { followed, set } = toggleFollowedChannel(
-        user?.email || "guest",
-        chKey
-      );
-      setFollowedSet(new Set(set));
-      const displayName = ch?.name || targetVideo?.channel_name || "";
-      toast.success(
-        followed
-          ? `${t.followedChannelMsg || "تمت متابعة"} ${displayName}`.trim()
-          : `${t.unfollowedChannelMsg || "تم إلغاء متابعة"} ${displayName}`.trim()
-      );
-    },
-    [currentVideo, resolveChannelForVideo, user?.email, t]
-  );
-
-  // 5. Offline Download
-  const handleDownloadOffline = useCallback(
-    async (e, targetVideo = currentVideo) => {
-      if (e) e.stopPropagation();
-      if (!targetVideo?.id || downloadingOffline) return;
-
-      if (isOfflineSaved) {
-        try {
-          await removeOfflineVideo(targetVideo.id);
-          setIsOfflineSaved(false);
-          if (offlineBlobUrl) {
-            URL.revokeObjectURL(offlineBlobUrl);
-            setOfflineBlobUrl(null);
-          }
-          toast.success(t.offlineDeleted || "تم حذف المقطع من التنزيلات بدون إنترنت");
-        } catch {
-          toast.error(t.offlineDeleteError || "تعذر حذف المقطع");
-        }
-        return;
-      }
-
-      setDownloadingOffline(true);
-      setDownloadProgress(5);
-      const toastId = toast.loading(
-        t.downloadingOffline || "جاري تنزيل المقطع للمشاهدة بدون إنترنت..."
-      );
-
-      try {
-        await downloadVideoForOffline(targetVideo, (pct) => {
-          setDownloadProgress(pct);
-        });
-        if (targetVideo.id === currentVideo?.id) {
-          setIsOfflineSaved(true);
-        }
-        toast.success(t.savedOfflineSuccess || "تم حفظ المقطع للمشاهدة بدون إنترنت!", { id: toastId });
-      } catch (err) {
-        toast.error(err?.message || t.downloadVideoFailed || "تعذر تنزيل المقطع حالياً", {
-          id: toastId,
-        });
-      } finally {
-        setDownloadingOffline(false);
-        setDownloadProgress(0);
-      }
-    },
-    [currentVideo, downloadingOffline, isOfflineSaved, offlineBlobUrl, t]
-  );
-
-  // 6. Share
-  const handleShare = useCallback(
-    async (e, targetVideo = currentVideo) => {
-      if (e) e.stopPropagation();
-      if (!targetVideo) return;
-      const shareData = {
-        title: targetVideo.title || "مقطع قصير - دار التوحيد",
-        text: targetVideo.title || "",
-        url: targetVideo.youtube_url || window.location.href,
-      };
-      try {
-        if (navigator.share) {
-          await navigator.share(shareData);
-        } else {
-          await navigator.clipboard.writeText(
-            targetVideo.youtube_url || window.location.href
-          );
-          toast.success("تم نسخ رابط المقطع!");
-        }
-      } catch {}
-    },
-    [currentVideo]
-  );
-
-  // 7. Close Modal cleanly
-  const handleCloseModal = useCallback(() => {
-    loadGenRef.current += 1;
-    teardownActiveEngines(true);
-    onClose?.();
-  }, [teardownActiveEngines, onClose]);
-
-  const handleRetryShort = useCallback(
-    (e) => {
-      if (e) e.stopPropagation();
-      setPlaybackError(false);
-      setServerFallbackStreamUrl(null);
-      setIsSlideReady(false);
-      setIsBuffering(true);
-      setCheckingOffline(true);
-      setTimeout(() => setCheckingOffline(false), 30);
-    },
-    []
-  );
-
-  // Keyboard navigation
-  useEffect(() => {
-    const handleKey = (e) => {
-      if (["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
-      if (e.key === "ArrowDown" || e.key === "PageDown") {
-        e.preventDefault();
-        goNext();
-      } else if (e.key === "ArrowUp" || e.key === "PageUp") {
-        e.preventDefault();
-        goPrev();
-      } else if (e.key === " " || e.code === "Space") {
-        e.preventDefault();
-        togglePlay();
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        skipBy(5);
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        skipBy(-5);
-      } else if (e.key === "m" || e.key === "M") {
-        e.preventDefault();
-        toggleMute();
-      } else if (e.key === "l" || e.key === "L") {
-        e.preventDefault();
-        handleToggleFav(null, currentVideo);
-      } else if (e.key === "Escape") {
-        if (showNotesDrawer) {
-          setShowNotesDrawer(false);
-        } else {
-          handleCloseModal();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [
-    goNext,
-    goPrev,
-    togglePlay,
-    skipBy,
-    toggleMute,
-    handleToggleFav,
-    currentVideo,
-    showNotesDrawer,
-    handleCloseModal,
-  ]);
-
-  // Desktop mouse wheel navigation
-  const wheelCooldownRef = useRef(0);
-  const handleWheel = useCallback(
-    (e) => {
-      if (showNotesDrawer) return;
-      const now = Date.now();
-      if (now - wheelCooldownRef.current < 420) return;
-      if (Math.abs(e.deltaY) < 28) return;
-      wheelCooldownRef.current = now;
-      if (e.deltaY > 0) goNext();
-      else goPrev();
-    },
-    [goNext, goPrev, showNotesDrawer]
-  );
-
-  // Touch swipe handlers on viewport (moves entire deckRef including controls)
+  // ─── Vertical Swipe Navigation ───────────────────────────────────────────────
   const handleTouchStart = (e) => {
-    if (isAnimatingSwipeRef.current || showNotesDrawer) return;
-    const t = e.touches[0];
-    if (!t) return;
-    dragStateRef.current = {
+    if (
+      e.target?.closest("button") ||
+      e.target?.closest('[data-no-swipe="true"]')
+    ) {
+      touchGestureRef.current.active = false;
+      return;
+    }
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    touchGestureRef.current = {
       active: true,
-      startY: t.clientY,
-      startX: t.clientX,
-      startTime: performance.now(),
+      startY: touch.clientY,
+      startX: touch.clientX,
+      startTime: Date.now(),
       deltaY: 0,
-      lockedAxis: null,
     };
-    setDeckTransform(0, false);
   };
 
   const handleTouchMove = (e) => {
-    const st = dragStateRef.current;
-    if (!st.active || isAnimatingSwipeRef.current || showNotesDrawer) return;
-    const t = e.touches[0];
-    if (!t) return;
-
-    const dy = t.clientY - st.startY;
-    const dx = t.clientX - st.startX;
-
-    if (!st.lockedAxis) {
-      if (Math.abs(dy) < 7 && Math.abs(dx) < 7) return;
-      st.lockedAxis = Math.abs(dy) >= Math.abs(dx) ? "y" : "x";
-    }
-
-    if (st.lockedAxis !== "y") return;
-
-    const atTop = currentIndex === 0 && dy > 0;
-    const atBottom = currentIndex === shortsList.length - 1 && dy < 0;
-    const dampedDy = atTop || atBottom ? dy * 0.26 : dy;
-
-    st.deltaY = dampedDy;
-    setDeckTransform(dampedDy, false);
+    if (!touchGestureRef.current.active) return;
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    touchGestureRef.current.deltaY =
+      touchGestureRef.current.startY - touch.clientY;
   };
 
-  const handleTouchEnd = () => {
-    const st = dragStateRef.current;
-    if (!st.active) return;
-    st.active = false;
+  const handleTouchEnd = (e) => {
+    if (!touchGestureRef.current.active) return;
+    touchGestureRef.current.active = false;
 
-    if (st.lockedAxis !== "y") {
-      setDeckTransform(0, true);
-      return;
-    }
+    const touch = e.changedTouches?.[0];
+    if (!touch) return;
 
-    const elapsed = Math.max(1, performance.now() - st.startTime);
-    const velocityY = st.deltaY / elapsed; // px/ms
-    const vh = viewportRef.current?.clientHeight || window.innerHeight || 700;
-    const distanceThreshold = Math.min(95, vh * 0.14);
+    const deltaY = touchGestureRef.current.startY - touch.clientY;
+    const deltaX = Math.abs(touchGestureRef.current.startX - touch.clientX);
+    const elapsed = Math.max(1, Date.now() - touchGestureRef.current.startTime);
+    const velocityY = Math.abs(deltaY) / elapsed;
 
-    const shouldGoNext =
-      (st.deltaY < -distanceThreshold || velocityY < -0.38) &&
-      currentIndex < shortsList.length - 1;
-    const shouldGoPrev =
-      (st.deltaY > distanceThreshold || velocityY > 0.38) && currentIndex > 0;
-
-    if (shouldGoNext) {
-      animateToSlide("next");
-    } else if (shouldGoPrev) {
-      animateToSlide("prev");
-    } else {
-      setDeckTransform(0, true);
-    }
-  };
-
-  // Single tap (play/pause) vs Double tap (skip ±5s or center heart like)
-  const handleSurfaceClick = (e) => {
-    if (showNotesDrawer || showMoreMenu) {
-      setShowMoreMenu(false);
-      return;
-    }
-    if (Math.abs(dragStateRef.current.deltaY) > 10) return;
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const ratioX = x / rect.width;
-
-    const now = Date.now();
-    const timeDiff = now - lastTapRef.current.time;
-
-    if (timeDiff < 260) {
-      clearTimeout(tapTimerRef.current);
-      lastTapRef.current = { time: 0, x: 0, y: 0 };
-
-      if (ratioX > 0.65) {
-        skipBy(-5);
-        setDoubleTapRipple({ side: "right", x, y });
-        setTimeout(() => setDoubleTapRipple(null), 550);
-      } else if (ratioX < 0.35) {
-        skipBy(5);
-        setDoubleTapRipple({ side: "left", x, y });
-        setTimeout(() => setDoubleTapRipple(null), 550);
+    if (Math.abs(deltaY) > deltaX * 1.2 && (Math.abs(deltaY) > 58 || velocityY > 0.45)) {
+      if (deltaY > 0) {
+        navigateShort(1);
       } else {
-        if (!favSet.has(currentVideo?.id)) {
-          handleToggleFav(null, currentVideo);
-        }
-        setHeartBurst(true);
-        setTimeout(() => setHeartBurst(false), 750);
+        navigateShort(-1);
       }
-    } else {
-      lastTapRef.current = { time: now, x, y };
-      clearTimeout(tapTimerRef.current);
-      tapTimerRef.current = setTimeout(() => {
-        if (expandedDesc) {
-          setExpandedDesc(false);
-        } else {
-          togglePlay();
-        }
-      }, 220);
     }
   };
 
-  // Progress bar pointer scrubbing
-  const computePctFromClientX = (clientX) => {
-    if (!progressRef.current) return 0;
-    const rect = progressRef.current.getBoundingClientRect();
-    if (!rect.width) return 0;
-    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  // Keyboard navigation
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        navigateShort(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        navigateShort(-1);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        toggleMute();
+      } else if (e.key === "Escape") {
+        handleCloseShorts();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navigateShort, togglePlay, toggleMute, handleCloseShorts]);
+
+  // ─── Thin Interactive Progress Indicator Handlers ───────────────────────────
+  const computeProgressRatio = (clientX) => {
+    if (!progressBarRef.current) return 0;
+    const rect = progressBarRef.current.getBoundingClientRect();
+    const raw = isRtl
+      ? (rect.right - clientX) / rect.width
+      : (clientX - rect.left) / rect.width;
+    return Math.max(0, Math.min(1, raw));
   };
 
   const handleProgressPointerDown = (e) => {
-    if (!duration) return;
     e.stopPropagation();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
-    const p = computePctFromClientX(e.clientX);
+    if (!duration) return;
     setIsDraggingProgress(true);
-    setDragPct(p * 100);
-    setCurrentTime(p * duration);
+    isDraggingProgressRef.current = true;
+    const ratio = computeProgressRatio(e.clientX);
+    setDragProgressPct(ratio * 100);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   };
 
   const handleProgressPointerMove = (e) => {
-    if (!isDraggingProgress || !duration) return;
-    e.stopPropagation();
-    const p = computePctFromClientX(e.clientX);
-    setDragPct(p * 100);
-    setCurrentTime(p * duration);
+    if (!isDraggingProgressRef.current) return;
+    const ratio = computeProgressRatio(e.clientX);
+    setDragProgressPct(ratio * 100);
   };
 
   const handleProgressPointerUp = (e) => {
-    if (!isDraggingProgress || !duration) return;
     e.stopPropagation();
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {}
-    const p = computePctFromClientX(e.clientX);
+    if (!isDraggingProgressRef.current) return;
+    const ratio = computeProgressRatio(e.clientX);
     setIsDraggingProgress(false);
-    setDragPct(null);
-    seekTo(p * duration);
+    isDraggingProgressRef.current = false;
+    seekToRatio(ratio);
   };
 
-  const isFav = currentVideo ? favSet.has(currentVideo.id) : false;
-  const progressPct =
-    isDraggingProgress && dragPct !== null
-      ? dragPct
-      : duration > 0
-      ? Math.min(100, (currentTime / duration) * 100)
-      : 0;
-
-  const getPoster = (vid) => {
-    if (!vid) return "";
-    if (vid.thumbnail) return vid.thumbnail;
-    const id = extractVideoId(vid.youtube_url);
-    return id ? `https://img.youtube.com/vi/${id}/hqdefault.jpg` : "";
+  const handleRetryShort = (e) => {
+    e?.stopPropagation();
+    setPlaybackState(PLAYBACK_STATES.LOADING);
+    setReloadNonce((n) => n + 1);
   };
 
-  // STRICT SINGLE-SPINNER INVARIANT:
-  // Show our single loading circle ONLY while waiting for first frame (`!isSlideReady` or `checkingOffline`),
-  // OR when playing a direct file (`isDirectFile`) that enters buffering.
-  // While `!isSlideReady`, the opaque poster image (`z-[3]`) completely covers the YouTube iframe so YouTube's internal spinner is NEVER visible at the same time as our spinner.
-  const showSingleLoadingSpinner =
-    !playbackError &&
-    !userPaused &&
-    (checkingOffline || !isSlideReady || (isDirectFile && isBuffering));
+  const isPlaying = playbackState === PLAYBACK_STATES.PLAYING;
+  const isSingleLoaderVisible =
+    (playbackState === PLAYBACK_STATES.LOADING ||
+      playbackState === PLAYBACK_STATES.BUFFERING) &&
+    !isErrorState(playbackState);
 
-  // Helper to render the bottom info preview on adjacent (prev/next) slides during swipe drag
-  const renderAdjacentSlidePreview = (slideVideo) => {
-    if (!slideVideo) return null;
-    const ch = resolveChannelForVideo(slideVideo);
+  const errorDetails = isErrorState(playbackState)
+    ? getErrorDescription(playbackState, isRtl)
+    : null;
+
+  const progressPct = isDraggingProgress
+    ? dragProgressPct
+    : duration > 0
+    ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+    : 0;
+
+  const currentYtId = extractVideoId(currentVideo?.youtube_url);
+  const posterImage =
+    currentVideo?.thumbnail ||
+    (currentYtId ? `https://img.youtube.com/vi/${currentYtId}/hqdefault.jpg` : "");
+
+  // Mask YouTube iframe during LOADING, initial startup (<0.25s), PAUSED, or ENDED
+  // so YouTube's internal pause suggestions and bottom bar are NEVER visible.
+  const shouldMaskYouTubeOverlay =
+    playerMode === "youtube" &&
+    (!hasFirstFrame ||
+      currentTime < 0.25 ||
+      playbackState === PLAYBACK_STATES.PAUSED ||
+      playbackState === PLAYBACK_STATES.ENDED ||
+      playbackState === PLAYBACK_STATES.LOADING);
+
+  const channelObj = useMemo(() => {
+    if (!currentVideo) return null;
     return (
-      <div className="relative w-full h-full bg-zinc-950 overflow-hidden select-none">
-        <img
-          src={getPoster(slideVideo)}
-          alt={slideVideo.title || ""}
-          className="w-full h-full object-cover opacity-85"
-          draggable={false}
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/50" />
-        <div className="absolute bottom-5 right-4 left-16 z-10 text-right pointer-events-none">
-          {(ch || slideVideo.channel_name) && (
-            <div className="inline-flex items-center gap-2 mb-2 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15">
-              <div className="w-5 h-5 rounded-full overflow-hidden bg-amber-500/20 flex items-center justify-center">
-                {ch?.channel_logo ? (
-                  <img
-                    src={ch.channel_logo}
-                    alt=""
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Tv className="w-3 h-3 text-amber-400" />
-                )}
-              </div>
-              <span className="text-white text-xs font-bold">
-                {ch?.name || slideVideo.channel_name}
-              </span>
-            </div>
-          )}
-          <h3 className="text-white font-bold text-sm leading-snug line-clamp-2 font-arabic-heading">
-            {slideVideo.title}
-          </h3>
-        </div>
-      </div>
+      channels.find(
+        (c) =>
+          (currentVideo.channel_id && c.id === currentVideo.channel_id) ||
+          (currentVideo.channel_name && c.name === currentVideo.channel_name)
+      ) || null
     );
-  };
+  }, [channels, currentVideo]);
 
-  return (
+  const channelTitle = channelObj?.name || currentVideo?.channel_name || "";
+
+  const shortsModalTree = (
     <div
-      className="fixed inset-0 z-50 bg-black/95 backdrop-blur-2xl flex items-center justify-center select-none overflow-hidden"
-      dir="rtl"
-      onWheel={handleWheel}
+      data-testid="shorts-player-modal-root"
+      className="fixed inset-0 z-[9999] bg-[#080D11] flex items-center justify-center select-none overflow-hidden"
+      dir={isRtl ? "rtl" : "ltr"}
+      style={{
+        paddingTop: "env(safe-area-inset-top, 0px)",
+        paddingBottom: "env(safe-area-inset-bottom, 0px)",
+      }}
     >
-      {/* Ambient Background Glow from Active Short Thumbnail */}
-      {currentVideo && (
-        <div
-          className="absolute inset-0 opacity-20 blur-3xl scale-125 pointer-events-none transition-all duration-500"
-          style={{
-            backgroundImage: `url(${getPoster(currentVideo)})`,
-            backgroundSize: "cover",
-            backgroundPosition: "center",
-          }}
-        />
+      {/* Desktop Prev/Next Navigation Controls Outside Frame */}
+      {orderedList.length > 1 && (
+        <div className="hidden md:flex flex-col gap-3 fixed end-8 top-1/2 -translate-y-1/2 z-40">
+          <button
+            type="button"
+            onClick={() => navigateShort(-1)}
+            disabled={currentIndex === 0}
+            className="w-11 h-11 rounded-2xl bg-[#11191F] hover:bg-[#155E75] disabled:opacity-30 text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-lg"
+            title={isRtl ? "المقطع السابق" : "Previous Short"}
+          >
+            <ChevronUp className="w-5 h-5 text-[#A5F3FC]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateShort(1)}
+            disabled={currentIndex >= orderedList.length - 1}
+            className="w-11 h-11 rounded-2xl bg-[#11191F] hover:bg-[#155E75] disabled:opacity-30 text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-lg"
+            title={isRtl ? "المقطع التالي" : "Next Short"}
+          >
+            <ChevronDown className="w-5 h-5 text-[#A5F3FC]" />
+          </button>
+        </div>
       )}
 
-      {/* Desktop Left/Right Side Navigation Arrows */}
-      <div className="hidden md:flex flex-col gap-3 fixed left-8 top-1/2 -translate-y-1/2 z-50">
-        <button
-          onClick={goPrev}
-          disabled={currentIndex === 0}
-          className="w-12 h-12 rounded-2xl bg-white/10 hover:bg-amber-500/25 border border-white/15 hover:border-amber-400/50 text-white disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center transition-all shadow-xl backdrop-blur-md hover:scale-105 active:scale-95"
-          title="المقطع السابق (سهم لأعلى)"
-        >
-          <ChevronUp className="w-6 h-6" />
-        </button>
-        <button
-          onClick={goNext}
-          disabled={currentIndex >= shortsList.length - 1}
-          className="w-12 h-12 rounded-2xl bg-white/10 hover:bg-amber-500/25 border border-white/15 hover:border-amber-400/50 text-white disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center transition-all shadow-xl backdrop-blur-md hover:scale-105 active:scale-95"
-          title="المقطع التالي (سهم لأسفل)"
-        >
-          <ChevronDown className="w-6 h-6" />
-        </button>
-      </div>
-
-      {/* Main Vertical 9:16 Viewport Container */}
+      {/* 9:16 Vertical Viewport Container */}
       <div
-        ref={viewportRef}
-        className="relative w-full h-full sm:h-[92vh] sm:max-h-[860px] sm:w-auto sm:aspect-[9/16] sm:rounded-3xl overflow-hidden bg-zinc-950 border-0 sm:border sm:border-white/15 shadow-[0_25px_90px_rgba(0,0,0,0.95)] flex flex-col touch-none"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        className={`relative w-full h-full sm:h-[92vh] sm:max-w-[430px] sm:aspect-[9/16] bg-[#080D11] sm:rounded-3xl sm:border sm:border-[#26343B] overflow-hidden shadow-2xl flex flex-col justify-between transition-transform duration-200 ${
+          slideDirection === "up"
+            ? "-translate-y-1.5"
+            : slideDirection === "down"
+            ? "translate-y-1.5"
+            : "translate-y-0"
+        }`}
       >
-        {/* Top Modal Bar (Close Button) */}
-        <div
-          className="absolute top-0 inset-x-0 z-40 flex items-center justify-between px-3.5 pt-3.5 pb-6 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center gap-2 pointer-events-auto">
-            <button
-              onClick={handleCloseModal}
-              aria-label="إغلاق الريلز"
-              className="w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-md border border-white/15 flex items-center justify-center text-white transition-all active:scale-90 shadow-lg"
+        {/* Video Media Layer — Respects Original Video Dimensions over #080D11 */}
+        <div className="absolute inset-0 bg-[#080D11] flex items-center justify-center overflow-hidden">
+          <div
+            ref={ytContainerRef}
+            className={`w-full h-full flex items-center justify-center pointer-events-none ${
+              playerMode === "youtube" ? "block" : "hidden"
+            }`}
+          />
+
+          {playerMode === "native" && nativeSrc && (
+            <video
+              ref={nativeVideoRef}
+              src={nativeSrc}
+              className="w-full h-full object-contain bg-[#080D11]"
+              playsInline
+              autoPlay
+              loop
+              muted={muted}
+              controls={false}
+              disablePictureInPicture
+              controlsList="nodownload nofullscreen noremoteplayback"
+              onLoadedMetadata={(e) => {
+                const d = e.currentTarget.duration || 0;
+                if (d > 0) setDuration(d);
+                setPlaybackState(PLAYBACK_STATES.READY);
+              }}
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (!isDraggingProgressRef.current) {
+                  setCurrentTime(v.currentTime || 0);
+                }
+                if (v.duration > 0) setDuration(v.duration);
+                if (v.currentTime > 0.1) setHasFirstFrame(true);
+              }}
+              onPlaying={() => {
+                setPlaybackState(PLAYBACK_STATES.PLAYING);
+                setHasFirstFrame(true);
+              }}
+              onPause={() => {
+                if (nativeVideoRef.current && !nativeVideoRef.current.ended) {
+                  setPlaybackState(PLAYBACK_STATES.PAUSED);
+                }
+              }}
+              onWaiting={() => setPlaybackState(PLAYBACK_STATES.BUFFERING)}
+              onError={() => {
+                if (canFallbackToYoutube && currentYtId && sessionRef.current) {
+                  setCanFallbackToYoutube(false);
+                  mountYouTubeShortEngine(currentYtId, sessionRef.current, null);
+                  return;
+                }
+                const offlineNow =
+                  typeof navigator !== "undefined" && navigator.onLine === false;
+                setPlaybackState(
+                  offlineNow
+                    ? PLAYBACK_STATES.ERROR_NETWORK
+                    : PLAYBACK_STATES.ERROR_UNSUPPORTED
+                );
+              }}
+            />
+          )}
+
+          {/* Clean DAR AL TAWHID Shield — Covers YouTube pause/start/end overlays completely */}
+          {((!hasFirstFrame && !isErrorState(playbackState)) ||
+            shouldMaskYouTubeOverlay) && (
+            <div
+              data-testid="shorts-clean-frame-shield"
+              className="absolute inset-0 z-10 bg-[#080D11] flex items-center justify-center pointer-events-none"
             >
-              <X className="w-5 h-5" />
+              {posterImage && (
+                <img
+                  src={posterImage}
+                  alt={currentVideo?.title || ""}
+                  className="w-full h-full object-contain opacity-65"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-[#080D11] via-[#080D11]/30 to-[#080D11]/80" />
+            </div>
+          )}
+        </div>
+
+        {/* Center Tap Area for Play / Pause */}
+        {!isErrorState(playbackState) && (
+          <div
+            onClick={togglePlay}
+            className="absolute inset-0 z-20 cursor-pointer"
+          />
+        )}
+
+        {/* Strictly ONE Loading Spinner inside the Shorts Player */}
+        {isSingleLoaderVisible && (
+          <div
+            data-testid="single-shorts-loading-indicator"
+            className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none"
+          >
+            <div className="w-14 h-14 rounded-full bg-[#11191F]/90 border border-[#26343B] flex items-center justify-center shadow-xl">
+              <div className="w-8 h-8 rounded-full border-2 border-[#A5F3FC]/25 border-t-[#0891B2] animate-spin" />
+            </div>
+          </div>
+        )}
+
+        {/* Play / Pause Tap Feedback Indicator */}
+        {(playPauseFeedback || (!isPlaying && !isSingleLoaderVisible && !errorDetails)) && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none">
+            <div className="w-16 h-16 rounded-full bg-[#11191F]/85 border border-[#26343B] flex items-center justify-center shadow-2xl">
+              {isPlaying ? (
+                <Pause className="w-7 h-7 text-[#A5F3FC] fill-current" />
+              ) : (
+                <Play className="w-7 h-7 text-[#A5F3FC] fill-current translate-x-0.5" />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Error State Overlay with Retry Button */}
+        {errorDetails && (
+          <div className="absolute inset-0 z-40 bg-[#080D11]/95 flex flex-col items-center justify-center p-6 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-[#11191F] border border-[#26343B] flex items-center justify-center mb-3">
+              <AlertTriangle className="w-7 h-7 text-[#A5F3FC]" />
+            </div>
+            <h3 className="text-[#FFFFFF] font-bold text-base mb-1">
+              {errorDetails.title}
+            </h3>
+            <p className="text-[#AAB7BE] text-xs max-w-xs mb-5">
+              {errorDetails.subtitle}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetryShort}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#155E75] hover:bg-[#0891B2] text-[#FFFFFF] font-semibold text-xs transition-colors cursor-pointer shadow-lg"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{isRtl ? "إعادة المحاولة" : "Retry"}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Top Essential Control Bar: Back/Close, Play/Pause, Sound (Mute/Unmute) — Zero Duplicates */}
+        <div
+          data-no-swipe="true"
+          className="relative z-30 p-3.5 bg-gradient-to-b from-[#080D11]/90 via-[#080D11]/45 to-transparent flex items-center justify-between gap-2"
+        >
+          {/* Back / Close Button */}
+          <button
+            type="button"
+            onClick={handleCloseShorts}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] text-xs font-semibold transition-colors cursor-pointer shadow-md"
+            aria-label={isRtl ? "رجوع وإغلاق" : "Back and Close"}
+          >
+            {isRtl ? (
+              <ArrowRight className="w-4 h-4 text-[#A5F3FC]" />
+            ) : (
+              <ArrowLeft className="w-4 h-4 text-[#A5F3FC]" />
+            )}
+            <span>{isRtl ? "رجوع" : "Back"}</span>
+          </button>
+
+          {/* Essential Playback Controls: Play/Pause + Mute/Unmute */}
+          <div className="flex items-center gap-2">
+            {/* Play / Pause Button */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePlay();
+              }}
+              className="w-9 h-9 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-md"
+              title={isPlaying ? (isRtl ? "إيقاف مؤقت" : "Pause") : (isRtl ? "تشغيل" : "Play")}
+            >
+              {isPlaying ? (
+                <Pause className="w-4 h-4 text-[#A5F3FC] fill-current" />
+              ) : (
+                <Play className="w-4 h-4 text-[#A5F3FC] fill-current" />
+              )}
+            </button>
+
+            {/* Sound (Mute / Unmute) Button */}
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="w-9 h-9 rounded-xl bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border border-[#26343B] flex items-center justify-center transition-colors cursor-pointer shadow-md"
+              title={muted ? (isRtl ? "تشغيل الصوت" : "Unmute") : (isRtl ? "كتم الصوت" : "Mute")}
+            >
+              {muted ? (
+                <VolumeX className="w-4 h-4 text-[#A5F3FC]" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-[#A5F3FC]" />
+              )}
             </button>
           </div>
         </div>
 
-        {/* ═════════════════════════════════════════════════════════════════════
-            3-SLIDE VERTICAL VIRTUAL DECK (Prev, Active, Next)
-            Crucial Architecture: Both the video AND its synchronized controls
-            live INSIDE the active slide card so they move together in 1:1
-            lockstep during vertical swipes and are strictly bound to currentVideo.id!
-           ═════════════════════════════════════════════════════════════════════ */}
+        {/* Bottom Overlay: Concise Title, Concise Metadata, and Thin Interactive Progress Indicator */}
         <div
-          ref={deckRef}
-          className="relative w-full h-full will-change-transform"
-          style={{ transform: "translate3d(0, 0px, 0)" }}
+          key={currentVideo?.id || currentIndex}
+          data-no-swipe="true"
+          className="relative z-30 bg-gradient-to-t from-[#080D11] via-[#080D11]/90 to-transparent pt-10 pb-3 px-4 flex flex-col gap-2.5"
         >
-          {/* PREVIOUS SLIDE PREVIEW (Top: -100%) */}
-          {prevVideo && (
-            <div
-              key={`prev-${prevVideo.id}`}
-              className="absolute inset-0 w-full h-full pointer-events-none"
-              style={{ transform: "translate3d(0, -100%, 0)" }}
-            >
-              {renderAdjacentSlidePreview(prevVideo)}
-            </div>
-          )}
-
-          {/* CURRENT ACTIVE SLIDE (Center: 0%) — Video + Synchronized Controls Card */}
-          <div
-            key={`active-slide-${currentVideo?.id || currentIndex}`}
-            data-active-video-id={currentVideo?.id || ""}
-            className="relative w-full h-full bg-black overflow-hidden"
-            onClick={handleSurfaceClick}
-          >
-            {/* 1. Single Active Playback Surface */}
-            {isDirectFile ? (
-              <video
-                key={activeDirectSrc}
-                ref={nativeVideoRef}
-                src={activeDirectSrc}
-                poster={getPoster(currentVideo)}
-                className="w-full h-full object-cover pointer-events-none"
-                playsInline
-                autoPlay
-                muted={isMuted}
-                loop={loopShort}
-                onLoadedMetadata={(e) => {
-                  setDuration(e.currentTarget.duration || 0);
-                  e.currentTarget.playbackRate = speed;
-                }}
-                onLoadedData={() => {
-                  setIsSlideReady(true);
-                  setIsBuffering(false);
-                }}
-                onPlay={() => {
-                  setIsPlaying(true);
-                  setUserPaused(false);
-                  setIsBuffering(false);
-                  setIsSlideReady(true);
-                  setPlaybackError(false);
-                }}
-                onPlaying={() => {
-                  setIsPlaying(true);
-                  setIsBuffering(false);
-                  setIsSlideReady(true);
-                }}
-                onPause={() => {
-                  setIsPlaying(false);
-                  setIsBuffering(false);
-                }}
-                onWaiting={() => setIsBuffering(true)}
-                onTimeUpdate={(e) => {
-                  const t = e.currentTarget.currentTime || 0;
-                  if (!isDraggingProgress) {
-                    setCurrentTime(t);
-                  }
-                  if (t > 0.05 && !isSlideReady) {
-                    setIsSlideReady(true);
-                  }
-                }}
-                onEnded={() => {
-                  if (!loopShort && autoAdvance && currentIndex < shortsList.length - 1) {
-                    animateToSlide("next");
-                  }
-                }}
-                onError={() => {
-                  setIsBuffering(false);
-                  setPlaybackError(true);
-                }}
-              />
-            ) : (
-              <div
-                ref={ytHostRef}
-                className="w-full h-full pointer-events-none scale-[1.03] origin-center"
-              />
-            )}
-
-            {/* 2. Opaque Thumbnail Cover while waiting for first frame so YouTube's internal spinner is NEVER visible beneath our single loading spinner */}
-            {!isSlideReady && !playbackError && (
-              <div className="absolute inset-0 z-[3] bg-zinc-950 pointer-events-none">
-                <img
-                  src={getPoster(currentVideo)}
-                  alt={currentVideo?.title || ""}
-                  className="w-full h-full object-cover opacity-80"
-                  draggable={false}
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/55" />
-              </div>
-            )}
-
-            {/* 3. STRICT SINGLE LOADING INDICATOR */}
-            {showSingleLoadingSpinner && (
-              <div
-                className="absolute inset-0 z-[4] flex items-center justify-center pointer-events-none"
-                data-testid="single-shorts-loading-indicator"
-              >
-                <div className="w-13 h-13 p-3 rounded-full bg-black/60 backdrop-blur-md border border-amber-400/35 flex items-center justify-center shadow-xl">
-                  <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
-                </div>
-              </div>
-            )}
-
-            {/* 4. Error Recovery Overlay */}
-            {playbackError && (
-              <div
-                className="absolute inset-0 z-[15] bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <AlertCircle className="w-11 h-11 text-amber-400 mb-3" />
-                <p className="text-white font-bold text-sm mb-1">
-                  تعذر تشغيل هذا المقطع حالياً
-                </p>
-                <p className="text-white/60 text-xs mb-4">
-                  يمكنك إعادة المحاولة أو الانتقال للمقطع التالي.
-                </p>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    onClick={handleRetryShort}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition-all"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>إعادة المحاولة</span>
-                  </button>
-                  {currentIndex < shortsList.length - 1 && (
-                    <button
-                      onClick={goNext}
-                      className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition-all"
-                    >
-                      <span>المقطع التالي</span>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 5. Persistent Pause Indicator when user paused */}
-            {userPaused && !isPlaying && !playbackError && (
-              <div className="absolute inset-0 z-[5] flex items-center justify-center pointer-events-none">
-                <div className="w-18 h-18 p-4 rounded-full bg-black/55 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-2xl">
-                  <Play className="w-9 h-9 text-white fill-white ml-1" />
-                </div>
-              </div>
-            )}
-
-            {/* 6. Transient Center Action Feedback */}
-            {showCenterFeedback && (
-              <div className="absolute inset-0 z-[6] flex items-center justify-center pointer-events-none">
-                <div className="w-18 h-18 p-4 rounded-full bg-black/65 backdrop-blur-md border border-amber-400/40 flex flex-col items-center justify-center text-white shadow-2xl animate-ping-once">
-                  {showCenterFeedback === "play" && (
-                    <Play className="w-8 h-8 text-amber-400 fill-amber-400 ml-0.5" />
-                  )}
-                  {showCenterFeedback === "pause" && (
-                    <Pause className="w-8 h-8 text-amber-400 fill-amber-400" />
-                  )}
-                  {showCenterFeedback === "mute" && (
-                    <VolumeX className="w-8 h-8 text-rose-400" />
-                  )}
-                  {showCenterFeedback === "unmute" && (
-                    <Volume2 className="w-8 h-8 text-emerald-400" />
-                  )}
-                  {showCenterFeedback === "forward" && (
-                    <>
-                      <FastForward className="w-7 h-7 text-amber-400" />
-                      <span className="text-[10px] font-bold text-amber-300 mt-0.5">
-                        +5s
-                      </span>
-                    </>
-                  )}
-                  {showCenterFeedback === "rewind" && (
-                    <>
-                      <Rewind className="w-7 h-7 text-amber-400" />
-                      <span className="text-[10px] font-bold text-amber-300 mt-0.5">
-                        -5s
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 7. Double-Tap Skip Ripple */}
-            {doubleTapRipple && (
-              <div
-                className={`absolute inset-y-0 z-[6] w-2/5 pointer-events-none flex flex-col items-center justify-center bg-white/10 backdrop-blur-[2px] ${
-                  doubleTapRipple.side === "right"
-                    ? "right-0 rounded-l-full"
-                    : "left-0 rounded-r-full"
-                }`}
-              >
-                <div className="w-12 h-12 rounded-full bg-amber-500/30 border border-amber-400/50 flex flex-col items-center justify-center text-amber-300">
-                  {doubleTapRipple.side === "left" ? (
-                    <>
-                      <FastForward className="w-5 h-5" />
-                      <span className="text-[10px] font-bold">+5s</span>
-                    </>
-                  ) : (
-                    <>
-                      <Rewind className="w-5 h-5" />
-                      <span className="text-[10px] font-bold">-5s</span>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 8. Double-Tap Center Heart Burst */}
-            {heartBurst && (
-              <div className="absolute inset-0 z-[7] flex items-center justify-center pointer-events-none">
-                <Heart className="w-24 h-24 text-rose-500 fill-rose-500 drop-shadow-[0_0_30px_rgba(244,63,94,0.8)] animate-bounce" />
-              </div>
-            )}
-
-            {/* Bottom Gradient for Readability */}
-            <div className="absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/95 via-black/60 to-transparent pointer-events-none z-[8]" />
-
-            {/* ═══════════════════════════════════════════════════════════════
-                SYNCHRONIZED SIDE ACTION RAIL (Lives INSIDE the active slide!
-                Moves with the video and binds explicitly to currentVideo.id)
-               ═══════════════════════════════════════════════════════════════ */}
-            <div
-              key={`controls-${currentVideo?.id}`}
-              data-controls-for-video-id={currentVideo?.id}
-              className="absolute left-3 bottom-16 z-20 flex flex-col items-center gap-3"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Play / Pause */}
-              <button
-                onClick={togglePlay}
-                data-video-id={currentVideo?.id}
-                aria-label={isPlaying ? (t.pauseBtn || "إيقاف مؤقت") : (t.play || "تشغيل")}
-                className="flex flex-col items-center gap-0.5 group"
-              >
-                <div className="w-10 h-10 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white hover:bg-white/20 flex items-center justify-center transition-all active:scale-90 shadow-lg">
-                  {isPlaying ? (
-                    <Pause className="w-4 h-4 fill-current" />
-                  ) : (
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                  )}
-                </div>
-                <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  {isPlaying ? (t.pauseShort || "إيقاف") : (t.play || "تشغيل")}
+          {/* Concise Metadata Badges */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#AAB7BE]">
+              {channelTitle && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#11191F]/90 border border-[#26343B] text-[#FFFFFF] font-medium">
+                  <Tv className="w-3 h-3 text-[#0891B2]" />
+                  <span className="truncate max-w-[140px]">{channelTitle}</span>
                 </span>
-              </button>
+              )}
 
-              {/* Mute / Unmute */}
-              <button
-                onClick={toggleMute}
-                data-video-id={currentVideo?.id}
-                aria-label={isMuted ? "Unmute" : "Mute"}
-                className="flex flex-col items-center gap-0.5 group"
-              >
-                <div
-                  className={`w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center transition-all active:scale-90 shadow-lg ${
-                    isMuted
-                      ? "bg-rose-500/25 border-rose-500/50 text-rose-300"
-                      : "bg-black/55 border-white/15 text-white hover:bg-white/20"
-                  }`}
+              {currentVideo?.category && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#11191F]/90 border border-[#26343B]">
+                  <Layers className="w-3 h-3 text-[#0891B2]" />
+                  <span>{currentVideo.category}</span>
+                </span>
+              )}
+
+              {duration > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#11191F]/90 border border-[#26343B] text-[#A5F3FC] font-mono"
+                  dir="ltr"
                 >
-                  {isMuted ? (
-                    <VolumeX className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
-                  )}
-                </div>
-                <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  {isMuted ? (t.mutedShort || "مكتوم") : (t.soundShort || "الصوت")}
+                  <Clock className="w-3 h-3 text-[#0891B2]" />
+                  <span>
+                    {formatShortTime(currentTime)} / {formatShortTime(duration)}
+                  </span>
                 </span>
-              </button>
-
-              {/* Comments / Notes Drawer (MessageSquare) */}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowNotesDrawer((prev) => !prev);
-                }}
-                data-video-id={currentVideo?.id}
-                aria-label={t.commentsAndNotesTitle || "التعليقات والفوائد"}
-                className="flex flex-col items-center gap-0.5 group"
-              >
-                <div
-                  className={`relative w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center transition-all active:scale-90 shadow-lg ${
-                    showNotesDrawer || videoNotes.length > 0
-                      ? "bg-amber-500/25 border-amber-400/50 text-amber-300"
-                      : "bg-black/55 border-white/15 text-white hover:bg-white/20"
-                  }`}
-                >
-                  <MessageSquare className="w-4 h-4" />
-                  {videoNotes.length > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-zinc-950 font-mono font-extrabold text-[9px] flex items-center justify-center">
-                      {videoNotes.length}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  {t.commentsAndNotesTitle || "تعليقات"}
-                </span>
-              </button>
-
-              {/* Offline Download */}
-              <button
-                onClick={(e) => handleDownloadOffline(e, currentVideo)}
-                disabled={downloadingOffline}
-                data-video-id={currentVideo?.id}
-                aria-label={t.downloadOfflineBtn || "تنزيل بدون إنترنت"}
-                className="flex flex-col items-center gap-0.5 group"
-              >
-                <div
-                  className={`w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center transition-all active:scale-90 shadow-lg ${
-                    isOfflineSaved
-                      ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-300"
-                      : downloadingOffline
-                      ? "bg-amber-500/25 border-amber-400/50 text-amber-300"
-                      : "bg-black/55 border-white/15 text-white hover:bg-white/20"
-                  }`}
-                >
-                  {downloadingOffline ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isOfflineSaved ? (
-                    <CheckCircle2 className="w-4 h-4" />
-                  ) : (
-                    <Download className="w-4 h-4" />
-                  )}
-                </div>
-                <span className="text-[10px] font-bold text-white/85 drop-shadow">
-                  {downloadingOffline
-                    ? `${downloadProgress}%`
-                    : isOfflineSaved
-                    ? (t.offlineSavedShort || "بدون نت")
-                    : (t.downloadOfflineBtn || "تنزيل")}
-                </span>
-              </button>
+              )}
             </div>
 
-            {/* ═══════════════════════════════════════════════════════════════
-                SYNCHRONIZED BOTTOM VIDEO INFO & PROGRESS BAR
-                (Lives INSIDE the active slide card & moves with the video)
-               ═══════════════════════════════════════════════════════════════ */}
-            <div
-              key={`info-${currentVideo?.id}`}
-              className="absolute bottom-7 right-4 left-16 z-20 text-right pointer-events-none"
-            >
-              {/* Channel Pill */}
-              {(currentChannel || currentVideo?.channel_name) && (
-                <div className="inline-flex items-center gap-1.5 mb-2.5 pointer-events-auto">
+            {orderedList.length > 1 && (
+              <span
+                className="px-2 py-0.5 rounded-lg bg-[#11191F]/90 border border-[#26343B] text-[10px] font-mono text-[#AAB7BE]"
+                dir="ltr"
+              >
+                {currentIndex + 1} / {orderedList.length}
+              </span>
+            )}
+          </div>
+
+          {/* Concise Video Title & Optional Description */}
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-[#FFFFFF] leading-snug line-clamp-2">
+              {currentVideo?.title || (isRtl ? "مقطع قصير" : "Short Video")}
+            </h2>
+
+            {currentVideo?.description && (
+              <div className="mt-1">
+                <p
+                  className={`text-xs text-[#AAB7BE] leading-relaxed ${
+                    descriptionExpanded ? "max-h-28 overflow-y-auto" : "line-clamp-1"
+                  }`}
+                >
+                  {currentVideo.description}
+                </p>
+                {currentVideo.description.length > 65 && (
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (currentChannel && onSelectChannel) {
-                        handleCloseModal();
-                        onSelectChannel(currentChannel.id);
-                      }
+                      setDescriptionExpanded((v) => !v);
                     }}
-                    className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1 rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/15 transition-all group"
+                    className="mt-0.5 text-[11px] font-semibold text-[#A5F3FC] hover:underline cursor-pointer"
                   >
-                    <div className="w-6 h-6 rounded-full overflow-hidden border border-amber-400/50 bg-zinc-800 shrink-0 flex items-center justify-center">
-                      {currentChannel?.channel_logo ? (
-                        <img
-                          src={currentChannel.channel_logo}
-                          alt={currentChannel.name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Tv className="w-3.5 h-3.5 text-amber-400" />
-                      )}
-                    </div>
-                    <span className="text-white text-xs font-bold group-hover:text-amber-300 transition-colors truncate max-w-[140px]">
-                      {currentChannel?.name || currentVideo?.channel_name}
-                    </span>
+                    {descriptionExpanded
+                      ? isRtl
+                        ? "عرض أقل"
+                        : "Show less"
+                      : isRtl
+                      ? "المزيد"
+                      : "More"}
                   </button>
-                </div>
-              )}
-
-              {/* Video Title */}
-              <h3 className="text-white font-bold text-sm sm:text-base leading-snug line-clamp-2 drop-shadow-md font-arabic-heading mb-1">
-                {currentVideo?.title}
-              </h3>
-
-              {/* Expandable Description */}
-              {currentVideo?.description && (
-                <div
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setExpandedDesc((prev) => !prev);
-                  }}
-                  className="pointer-events-auto cursor-pointer mt-1"
-                >
-                  <p
-                    className={`text-white/75 text-xs leading-relaxed transition-all ${
-                      expandedDesc
-                        ? "line-clamp-6 bg-black/75 backdrop-blur-md p-2.5 rounded-xl border border-white/10"
-                        : "line-clamp-1"
-                    }`}
-                  >
-                    {currentVideo.description}
-                  </p>
-                </div>
-              )}
-
-              {/* Category & Time Pill */}
-              <div className="flex items-center gap-2 mt-2 flex-wrap">
-                {currentVideo?.category && (
-                  <span className="inline-block px-2.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
-                    {catLabel(currentVideo.category, t.langCode)}
-                  </span>
                 )}
-                {duration > 0 && (
-                  <span className="inline-block px-2 py-0.5 rounded-md bg-black/55 border border-white/10 text-white/75 text-[10px] font-mono">
-                    {fmt(currentTime)} / {fmt(duration)}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Interactive Bottom Progress Scrubber Bar */}
-            <div
-              ref={progressRef}
-              dir="ltr"
-              onClick={(e) => e.stopPropagation()}
-              onPointerDown={handleProgressPointerDown}
-              onPointerMove={handleProgressPointerMove}
-              onPointerUp={handleProgressPointerUp}
-              onPointerCancel={handleProgressPointerUp}
-              className="absolute bottom-0 inset-x-0 h-5 flex items-end pb-1 px-2 z-30 cursor-pointer group/prog touch-none"
-            >
-              <div className="w-full h-1 group-hover/prog:h-2 bg-white/25 rounded-full overflow-hidden transition-all relative">
-                <div
-                  className="h-full bg-gradient-to-r from-amber-500 via-amber-400 to-amber-300 rounded-full"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-            </div>
-
-            {/* ═══════════════════════════════════════════════════════════════
-                INLINE COMMENTS / NOTES DRAWER FOR CURRENT ACTIVE SHORT
-               ═══════════════════════════════════════════════════════════════ */}
-            {showNotesDrawer && (
-              <div
-                className="absolute inset-x-0 bottom-0 z-40 h-[62%] bg-zinc-950/95 backdrop-blur-2xl border-t border-amber-400/30 rounded-t-3xl flex flex-col p-4 shadow-2xl"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between pb-3 border-b border-white/10">
-                  <div className="flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-amber-400" />
-                    <h4 className="text-white font-bold text-xs sm:text-sm">
-                      {t.commentsAndNotesTitle || "التعليقات والفوائد"} ({videoNotes.length})
-                    </h4>
-                  </div>
-                  <button
-                    onClick={() => setShowNotesDrawer(false)}
-                    className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/75"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* Notes List */}
-                <div className="flex-1 overflow-y-auto py-3 space-y-2">
-                  {videoNotes.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center text-center text-white/45 text-xs py-6">
-                      <MessageSquare className="w-8 h-8 mb-2 opacity-30" />
-                      <p>{t.noResults || "لا توجد تعليقات أو فوائد مسجلة على هذا المقطع بعد."}</p>
-                    </div>
-                  ) : (
-                    videoNotes.map((n) => (
-                      <div
-                        key={n.id}
-                        className="flex items-start justify-between gap-2 p-2.5 rounded-2xl bg-white/5 border border-white/10"
-                      >
-                        <div className="space-y-1 text-right">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[11px] font-bold text-amber-300">
-                              {n.user_name || "مشاهد"}
-                            </span>
-                            {typeof n.timestamp === "number" && (
-                              <button
-                                onClick={() => seekTo(n.timestamp)}
-                                className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px]"
-                              >
-                                {fmt(n.timestamp)}
-                              </button>
-                            )}
-                          </div>
-                          <p className="text-xs text-white/85 leading-relaxed">
-                            {n.content}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() =>
-                            deleteNoteMutation.mutate({
-                              noteId: n.id,
-                              videoId: currentVideo?.id,
-                            })
-                          }
-                          className="text-white/35 hover:text-rose-400 p-1 shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                {/* Add Comment / Note Input */}
-                <div className="pt-2 border-t border-white/10 flex items-center gap-2">
-                  <input
-                    value={noteInput}
-                    onChange={(e) => setNoteInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && noteInput.trim()) {
-                        addNoteMutation.mutate({
-                          targetVideo: currentVideo,
-                          text: noteInput,
-                        });
-                      }
-                    }}
-                    placeholder={t.addCommentPlaceholder || "أضف تعليقاً أو فائدة على هذا المقطع..."}
-                    className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400/60"
-                  />
-                  <button
-                    onClick={() => {
-                      if (!noteInput.trim()) return;
-                      addNoteMutation.mutate({
-                        targetVideo: currentVideo,
-                        text: noteInput,
-                      });
-                    }}
-                    disabled={!noteInput.trim() || addNoteMutation.isPending}
-                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center gap-1 shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{t.sendMessage || "إرسال"}</span>
-                  </button>
-                </div>
               </div>
             )}
           </div>
 
-          {/* NEXT SLIDE PREVIEW (Bottom: +100%) */}
-          {nextVideo && (
-            <div
-              key={`next-${nextVideo.id}`}
-              className="absolute inset-0 w-full h-full pointer-events-none"
-              style={{ transform: "translate3d(0, 100%, 0)" }}
-            >
-              {renderAdjacentSlidePreview(nextVideo)}
+          {/* Thin Interactive Progress Indicator */}
+          <div
+            ref={progressBarRef}
+            onPointerDown={handleProgressPointerDown}
+            onPointerMove={handleProgressPointerMove}
+            onPointerUp={handleProgressPointerUp}
+            onPointerCancel={handleProgressPointerUp}
+            className="w-full h-4 flex items-center cursor-pointer group touch-none"
+          >
+            <div className="w-full h-1 group-hover:h-1.5 bg-[#26343B] rounded-full overflow-hidden relative transition-all">
+              <div
+                className="absolute top-0 bottom-0 bg-gradient-to-r from-[#155E75] via-[#0891B2] to-[#A5F3FC] transition-all duration-75"
+                style={{
+                  [isRtl ? "right" : "left"]: 0,
+                  width: `${progressPct}%`,
+                }}
+              />
             </div>
-          )}
+          </div>
         </div>
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(shortsModalTree, document.body);
+  }
+  return shortsModalTree;
 }

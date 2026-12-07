@@ -116,7 +116,7 @@ export function seededShuffle(items, seed = 1337) {
 }
 
 /**
- * Removes duplicate video items by entity ID or canonical YouTube videoId / URL.
+ * Removes invalid, hidden, deleted, or duplicate video items by entity ID or canonical YouTube videoId / URL.
  */
 export function deduplicateVideos(videos) {
   if (!Array.isArray(videos)) return [];
@@ -125,13 +125,17 @@ export function deduplicateVideos(videos) {
   const result = [];
 
   for (const v of videos) {
-    if (!v) continue;
+    if (!v || typeof v !== "object") continue;
+    if (v.visible === false || v.deleted === true || v.is_deleted === true) continue;
+
+    const rawUrl = String(v.youtube_url || v.video_url || "").trim();
+    if (!rawUrl) continue;
+
     const entityId = v.id ? String(v.id) : "";
     if (entityId && seenIds.has(entityId)) continue;
 
-    const ytId = extractVideoId(v.youtube_url || "");
-    const rawUrl = String(v.youtube_url || "").trim();
-    const mediaKey = ytId ? `yt:${ytId}:${v.video_type || "normal"}` : rawUrl ? `url:${rawUrl}` : "";
+    const ytId = extractVideoId(rawUrl);
+    const mediaKey = ytId ? `yt:${ytId}:${v.video_type || "normal"}` : `url:${rawUrl}`;
 
     if (mediaKey && seenMediaKeys.has(mediaKey)) continue;
 
@@ -145,16 +149,20 @@ export function deduplicateVideos(videos) {
 
 /**
  * Builds a randomized discovery feed:
- * - Deduplicates videos
- * - Prioritizes unwatched videos in a randomized session order
- * - Appends watched videos in a randomized session order so no video is lost
+ * - Filters out unavailable/deleted videos and deduplicates
+ * - Prioritizes unwatched videos in a randomized session order (including older and newer videos fairly)
+ * - Appends watched videos in a randomized session order so no video is ever lost
  * - Avoids channel clustering (back-to-back videos from the exact same channel when variety exists)
+ * - Remains 100% deterministic for the given session seed so re-renders never reshuffle the list
  */
 export function buildDiscoveryFeed(videos, { seed = 1337, watchedIds = new Set() } = {}) {
   const unique = deduplicateVideos(videos);
   if (unique.length <= 1) return unique;
 
-  const watchedSet = watchedIds instanceof Set ? watchedIds : new Set(Array.isArray(watchedIds) ? watchedIds : []);
+  const watchedSet =
+    watchedIds instanceof Set
+      ? watchedIds
+      : new Set(Array.isArray(watchedIds) ? watchedIds : []);
 
   const unwatched = [];
   const watched = [];
@@ -168,9 +176,29 @@ export function buildDiscoveryFeed(videos, { seed = 1337, watchedIds = new Set()
   }
 
   const shuffledUnwatched = diversifyChannelClusters(seededShuffle(unwatched, seed >>> 0));
-  const shuffledWatched = diversifyChannelClusters(seededShuffle(watched, (seed ^ 0x9e3779b9) >>> 0));
+  const shuffledWatched = diversifyChannelClusters(
+    seededShuffle(watched, (seed ^ 0x9e3779b9) >>> 0)
+  );
 
   return [...shuffledUnwatched, ...shuffledWatched];
+}
+
+/**
+ * Paginates a discovery feed deterministically without duplicate or dropped videos.
+ */
+export function paginateDiscoveryFeed(feed, page = 1, pageSize = 18) {
+  const safeFeed = Array.isArray(feed) ? feed : [];
+  const safePageSize = Math.max(1, Number(pageSize) || 18);
+  const safePage = Math.max(1, Number(page) || 1);
+  const startIndex = (safePage - 1) * safePageSize;
+  const endIndex = Math.min(safeFeed.length, startIndex + safePageSize);
+  return {
+    items: safeFeed.slice(0, endIndex),
+    pageSlice: safeFeed.slice(startIndex, endIndex),
+    total: safeFeed.length,
+    hasMore: endIndex < safeFeed.length,
+    nextPage: endIndex < safeFeed.length ? safePage + 1 : null,
+  };
 }
 
 /**
@@ -184,7 +212,6 @@ function diversifyChannelClusters(list) {
     const ch1 = arr[i - 1]?.channel_id || arr[i - 1]?.channel_name || "";
     const ch2 = arr[i]?.channel_id || arr[i]?.channel_name || "";
     if (ch0 && ch0 === ch1 && ch1 === ch2) {
-      // Find next item from a different channel to swap in
       for (let k = i + 1; k < Math.min(arr.length, i + 10); k++) {
         const chk = arr[k]?.channel_id || arr[k]?.channel_name || "";
         if (chk !== ch2) {
