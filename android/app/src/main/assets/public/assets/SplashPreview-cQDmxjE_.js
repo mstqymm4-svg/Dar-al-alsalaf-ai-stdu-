@@ -1,4 +1,4 @@
-import { bg as useT, r as reactExports, j as jsxRuntimeExports, bI as DarAlUloomSplash, B as Button } from "./index-Bo-ARtDb.js";
+import { bg as useT, r as reactExports, j as jsxRuntimeExports, bH as DarAlUloomSplash, B as Button } from "./index-OavllUIA.js";
 function SplashPreview() {
   const t = useT();
   const [key, setKey] = reactExports.useState(0);

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
+import { DEV_EXTRA_PHRASES, DEV_DYNAMIC_PATTERNS } from "@/lib/i18n-dev-phrases";
 
 // Curated 6-language phrase dictionary for internal Developer Panel sub-tabs
 // Keys are Arabic UI phrases; values map [en, fr, ur, hi, tr]
-const PHRASES = {
+const BASE_PHRASES = {
   // Common actions & buttons
   "حفظ": ["Save", "Enregistrer", "محفوظ کریں", "सहेजें", "Kaydet"],
   "حفظ التغييرات": ["Save Changes", "Enregistrer", "تبدیلیاں محفوظ کریں", "बदलाव सहेजें", "Değişiklikleri Kaydet"],
@@ -137,7 +138,59 @@ const PHRASES = {
   "تم جلب البيانات تلقائياً": ["Data fetched automatically", "Données récupérées automatiquement", "ڈیٹا خودکار حاصل ہو گیا", "डेटा स्वतः प्राप्त हुआ", "Veriler otomatik alındı"],
 };
 
+const PHRASES = { ...BASE_PHRASES, ...DEV_EXTRA_PHRASES };
 const LANG_INDEX = { en: 0, fr: 1, ur: 2, hi: 3, tr: 4 };
+const PORTAL_SELECTOR = '[role="dialog"], [role="listbox"], [role="menu"], [data-radix-popper-content-wrapper], [data-sonner-toaster]';
+
+function lookupPhrase(trimmed, idx) {
+  if (!trimmed || !/[\u0600-\u06FF]/.test(trimmed)) return null;
+
+  // 1. Exact phrase match
+  if (PHRASES[trimmed]?.[idx]) return PHRASES[trimmed][idx];
+
+  // 2. Dynamic pattern match (numbers, interpolated names, counts)
+  for (const pat of DEV_DYNAMIC_PATTERNS) {
+    const m = trimmed.match(pat.re);
+    if (m) {
+      const out = pat.fn(m, idx);
+      if (out) return out;
+    }
+  }
+
+  // 3. Trailing punctuation / markers (:, *, !, ✓, ...)
+  const trailMatch = trimmed.match(/^(.*?)(\s*[:*!✓…]+|\.\.\.)$/);
+  if (trailMatch) {
+    const base = trailMatch[1].trim();
+    const suffix = trailMatch[2];
+    if (PHRASES[base]?.[idx]) return PHRASES[base][idx] + suffix;
+  }
+
+  // 4. Leading emoji or symbol + space (e.g. "⭐ مميز" or "• النص")
+  const leadSym = trimmed.match(/^([^\u0600-\u06FFA-Za-z0-9\s]+\s+)(.+)$/);
+  if (leadSym) {
+    const sub = lookupPhrase(leadSym[2].trim(), idx);
+    if (sub) return leadSym[1] + sub;
+  }
+
+  // 5. Compound strings separated by " · ", " — ", or " / "
+  for (const sep of [" · ", " — ", " / "]) {
+    if (trimmed.includes(sep)) {
+      const parts = trimmed.split(sep);
+      let changed = false;
+      const mapped = parts.map((p) => {
+        const res = lookupPhrase(p.trim(), idx);
+        if (res) {
+          changed = true;
+          return res;
+        }
+        return p.trim();
+      });
+      if (changed) return mapped.join(sep);
+    }
+  }
+
+  return null;
+}
 
 function translateText(raw, lang) {
   if (!raw || lang === "ar") return raw;
@@ -146,21 +199,11 @@ function translateText(raw, lang) {
   const trimmed = raw.trim();
   if (!trimmed || !/[\u0600-\u06FF]/.test(trimmed)) return raw;
 
-  const exact = PHRASES[trimmed];
-  if (exact && exact[idx]) {
+  const translated = lookupPhrase(trimmed, idx);
+  if (translated) {
     const lead = raw.match(/^\s*/)?.[0] || "";
     const trail = raw.match(/\s*$/)?.[0] || "";
-    return lead + exact[idx] + trail;
-  }
-
-  // Strip trailing colon for label lookup (e.g. "التصنيف:")
-  if (trimmed.endsWith(":")) {
-    const base = trimmed.slice(0, -1).trim();
-    if (PHRASES[base]?.[idx]) {
-      const lead = raw.match(/^\s*/)?.[0] || "";
-      const trail = raw.match(/\s*$/)?.[0] || "";
-      return lead + PHRASES[base][idx] + ":" + trail;
-    }
+    return lead + translated + trail;
   }
   return raw;
 }
@@ -203,7 +246,7 @@ export default function DevAutoTranslate({ lang, children }) {
 
       if (node.nodeType === Node.ELEMENT_NODE) {
         const el = /** @type {HTMLElement} */ (node);
-        for (const attr of ["placeholder", "title"]) {
+        for (const attr of ["placeholder", "title", "aria-label"]) {
           const val = el.getAttribute(attr);
           if (val !== null) {
             let store = originalAttrMap.current.get(el);
@@ -229,19 +272,45 @@ export default function DevAutoTranslate({ lang, children }) {
       }
     };
 
-    processNode(root);
+    const processAll = () => {
+      processNode(root);
+      // Also translate Radix portals (Dialogs, Selects, Popovers) and Sonner toasts mounted in document.body
+      document.querySelectorAll(PORTAL_SELECTOR).forEach((portal) => {
+        if (!root.contains(portal)) {
+          processNode(portal);
+        }
+      });
+    };
+
+    processAll();
 
     if (lang === "ar") return;
 
     let rafId = null;
-    const observer = new MutationObserver(() => {
+    const schedule = () => {
       if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => processNode(root));
+      rafId = requestAnimationFrame(processAll);
+    };
+
+    const observer = new MutationObserver(schedule);
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
+
+    const bodyObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (
+          m.target instanceof Element &&
+          (m.target === document.body || m.target.closest(PORTAL_SELECTOR))
+        ) {
+          schedule();
+          return;
+        }
+      }
     });
-    observer.observe(root, { childList: true, subtree: true });
+    bodyObserver.observe(document.body, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
+      bodyObserver.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [lang]);

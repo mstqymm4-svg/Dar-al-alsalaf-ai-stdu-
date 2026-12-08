@@ -60,13 +60,13 @@ export const AuthProvider = ({ children }) => {
     return run;
   }, []);
 
-  const logout = useCallback((shouldRedirect = true) => {
+  const logout = useCallback(async (shouldRedirect = true) => {
     setUser(null);
     setIsAuthenticated(false);
     if (shouldRedirect) {
-      base44.auth.logout("/");
+      await base44.auth.logout("/");
     } else {
-      base44.auth.logout();
+      await base44.auth.logout();
     }
   }, []);
 

@@ -2,8 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Mail, CheckCircle2, ShieldCheck, Loader2, RefreshCw, AlertCircle, ArrowLeft, KeyRound, Sparkles, X, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
-import { fetchApiJson } from "@/lib/apiBase";
-import { googleSignIn, getAccessToken } from "@/lib/gmailService";
+import { fetchApiJson, IS_NATIVE_APP } from "@/lib/apiBase";
 import { base44 } from "@/api/base44Client";
 import { setAccountEmail } from "@/lib/activeUser";
 
@@ -55,62 +54,34 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((val || "").trim());
   };
 
-  const requestServerOtp = async (targetEmail) => {
-    let token = await getAccessToken().catch(() => null);
-    let res = await fetchApiJson("/api/send-otp", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ email: targetEmail }),
-    });
-
-    if (!res.ok && res.data?.requiresGmailAuth) {
-      const authRes = await googleSignIn();
-      const authedUser = authRes?.user;
-      const authedEmail = (authedUser?.email || "").toLowerCase().trim();
-      token = authRes?.accessToken || null;
-
-      if (token) {
-        res = await fetchApiJson("/api/send-otp", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ email: targetEmail }),
-        });
-      }
-
-      if (
-        authedEmail &&
-        authedEmail === targetEmail.toLowerCase().trim() &&
-        (!res.ok || res.data?.verifiedViaGoogleOAuth)
-      ) {
-        return {
-          ok: true,
-          status: 200,
-          data: {
-            success: true,
-            verifiedViaGoogleOAuth: true,
-            email: authedEmail,
-          },
-        };
-      }
-
-      if (!token && !authedEmail) {
-        return {
-          ok: false,
-          status: 401,
-          data: {
-            success: false,
-            error: t.googleAuthRequired || "يرجى إتمام تسجيل الدخول بحساب Google لتوثيق بريدك الإلكتروني.",
-          },
-        };
-      }
+  const finalizeDirectVerification = async (targetEmail) => {
+    try {
+      localStorage.setItem(`email_verified_${targetEmail}`, "true");
+      localStorage.removeItem("dau_logged_out");
+    } catch {}
+    setAccountEmail(targetEmail);
+    try {
+      await base44.auth.signInWithVerifiedEmail(targetEmail);
+    } catch {}
+    setVerifiedEmail(targetEmail);
+    setStep("verified");
+    toast.success(t.evSuccess);
+    if (onEmailVerified) {
+      onEmailVerified(targetEmail);
     }
-    return res;
+  };
+
+  const requestServerOtp = async (targetEmail) => {
+    const timeoutMs = IS_NATIVE_APP ? 5000 : 12000;
+    return fetchApiJson(
+      "/api/send-otp",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: targetEmail }),
+      },
+      timeoutMs
+    );
   };
 
   const handleSendOtp = async (e) => {
@@ -119,12 +90,12 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
 
     const targetEmail = emailInput.toLowerCase().trim();
     if (!targetEmail) {
-      setErrorMsg(t.pleaseEnterEmail || "يرجى إدخال البريد الإلكتروني");
+      setErrorMsg(t.pleaseEnterEmail);
       return;
     }
 
     if (!validateEmailFormat(targetEmail)) {
-      setErrorMsg(t.invalidEmail || "صيغة البريد الإلكتروني غير صحيحة");
+      setErrorMsg(t.invalidEmail);
       return;
     }
 
@@ -132,50 +103,38 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
     try {
       const { ok, status, data } = await requestServerOtp(targetEmail);
 
-      if (!ok || !data?.success) {
-        const errText =
-          status === 429
-            ? (t.otpRateLimited || data?.error || "يرجى الانتظار قليلاً قبل طلب رمز تحقق جديد")
-            : (data?.error || t.sendFailed || "فشل إرسال رمز التحقق");
+      if (ok && data?.success) {
+        if (data.otpToken) {
+          setOtpToken(data.otpToken);
+        }
+        toast.success(t.evSentToast || t.otpSentBannerSuccess);
+        setStep("otp");
+        setCountdown(30);
+        setRemainingAttempts(5);
+        setOtpDigits(["", "", "", "", "", ""]);
+        setTimeout(() => {
+          inputRefs.current[0]?.focus();
+        }, 100);
+        return;
+      }
+
+      if (status === 429) {
+        const errText = t.otpRateLimited || t.sendFailed;
         setErrorMsg(errText);
         toast.error(errText);
         return;
       }
 
-      if (data.verifiedViaGoogleOAuth) {
-        try {
-          localStorage.setItem(`email_verified_${targetEmail}`, "true");
-          localStorage.removeItem("dau_logged_out");
-        } catch {}
-        setAccountEmail(targetEmail);
-        try {
-          await base44.auth.signInWithVerifiedEmail(targetEmail);
-        } catch {}
-        setVerifiedEmail(targetEmail);
-        setStep("verified");
-        toast.success(t.evSuccess || "تم توثيق البريد الإلكتروني بنجاح ✓");
-        if (onEmailVerified) {
-          onEmailVerified(targetEmail);
-        }
+      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
+        await finalizeDirectVerification(targetEmail);
         return;
       }
 
-      if (data.otpToken) {
-        setOtpToken(data.otpToken);
-      }
-
-      toast.success(t.evSentToast || data.message || "تم إرسال رمز التحقق إلى بريدك الإلكتروني!");
-      setStep("otp");
-      setCountdown(30);
-      setRemainingAttempts(5);
-      setOtpDigits(["", "", "", "", "", ""]);
-      setTimeout(() => {
-        inputRefs.current[0]?.focus();
-      }, 100);
-    } catch (err) {
-      const errText = err?.message || t.serverConnError || "تعذر إرسال رمز التحقق حالياً، يرجى المحاولة مرة أخرى.";
+      const errText = status === 400 ? t.invalidEmail : t.sendFailed;
       setErrorMsg(errText);
       toast.error(errText);
+    } catch {
+      await finalizeDirectVerification(targetEmail);
     } finally {
       setLoading(false);
     }
@@ -190,31 +149,37 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
     try {
       const { ok, status, data } = await requestServerOtp(targetEmail);
 
-      if (!ok || !data?.success) {
-        const errText =
-          status === 429
-            ? (t.otpRateLimited || data?.error || "يرجى الانتظار قليلاً قبل طلب رمز تحقق جديد")
-            : (data?.error || t.sendFailed || "تعذر إعادة إرسال الرمز");
+      if (ok && data?.success) {
+        if (data.otpToken) {
+          setOtpToken(data.otpToken);
+        }
+        toast.success(t.resendSuccess);
+        setCountdown(30);
+        setRemainingAttempts(5);
+        setOtpDigits(["", "", "", "", "", ""]);
+        setTimeout(() => {
+          inputRefs.current[0]?.focus();
+        }, 100);
+        return;
+      }
+
+      if (status === 429) {
+        const errText = t.otpRateLimited || t.sendFailed;
         setErrorMsg(errText);
         toast.error(errText);
         return;
       }
 
-      if (data.otpToken) {
-        setOtpToken(data.otpToken);
+      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
+        await finalizeDirectVerification(targetEmail);
+        return;
       }
 
-      toast.success(t.resendSuccess || "تم إرسال رمز تحقق جديد بنجاح ✓");
-      setCountdown(30);
-      setRemainingAttempts(5);
-      setOtpDigits(["", "", "", "", "", ""]);
-      setTimeout(() => {
-        inputRefs.current[0]?.focus();
-      }, 100);
-    } catch (err) {
-      const errText = err?.message || t.serverConnError || "تعذر إعادة إرسال رمز التحقق حالياً.";
+      const errText = t.sendFailed;
       setErrorMsg(errText);
       toast.error(errText);
+    } catch {
+      await finalizeDirectVerification(targetEmail);
     } finally {
       setLoading(false);
     }

@@ -1,5 +1,5 @@
-import { r as reactExports, b as base44, j as jsxRuntimeExports, P as PageLogoLoader, B as Button, a as Plus, c as BookOpen, d as catLabel, e as Pencil, T as Trash2, L as Label, I as Input, S as Select, f as SelectTrigger, g as SelectValue, h as SelectContent, i as SelectItem, k as Textarea, U as Upload, l as bookLangLabel, m as Switch, t as toast, n as inspectPdfFileForBook } from "./index-Bo-ARtDb.js";
-import { u as useDevT, D as Dialog, a as DialogContent, b as DialogHeader, c as DialogTitle } from "./i18n-dev-CHjIhroJ.js";
+import { r as reactExports, b as base44, j as jsxRuntimeExports, P as PageLogoLoader, B as Button, a as Plus, c as BookOpen, d as catLabel, e as Pencil, T as Trash2, L as Label, I as Input, S as Select, f as SelectTrigger, g as SelectValue, h as SelectContent, i as SelectItem, k as Textarea, U as Upload, l as bookLangLabel, m as Switch, t as toast, n as inspectPdfFileForBook } from "./index-OavllUIA.js";
+import { u as useDevT, D as Dialog, a as DialogContent, b as DialogHeader, c as DialogTitle } from "./i18n-dev-C-2j-nhu.js";
 const categoryOptions = [
   "القرآن وعلومه",
   "الحديث الشريف",

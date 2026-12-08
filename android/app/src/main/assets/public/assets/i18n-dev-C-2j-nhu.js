@@ -1,4 +1,4 @@
-import { bB as Dialog$1, r as reactExports, j as jsxRuntimeExports, bC as DialogPortal$1, bD as DialogContent$1, bE as DialogClose, a8 as X, O as cn, bF as DialogTitle$1, bG as DialogOverlay$1, bH as DialogDescription$1, bg as useT } from "./index-Bo-ARtDb.js";
+import { bA as Dialog$1, r as reactExports, j as jsxRuntimeExports, bB as DialogPortal$1, bC as DialogContent$1, bD as DialogClose, a8 as X, O as cn, bE as DialogTitle$1, bF as DialogOverlay$1, bG as DialogDescription$1, bg as useT } from "./index-OavllUIA.js";
 const Dialog = Dialog$1;
 const DialogPortal = DialogPortal$1;
 const DialogOverlay = reactExports.forwardRef(({ className = "", ...props }, ref) => /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -85,6 +85,7 @@ const DEV_TRANSLATIONS = {
   ar: {
     // DevPanel Lock Screen & Shell
     devCenterTitle: "مركز التحكم",
+    devEnterpriseEdition: "الإصدار الاحترافي",
     devCenterSub: "لوحة المطور المتقدمة — Enterprise Edition",
     devPasswordPlaceholder: "كلمة المرور",
     devUnlockBtn: "دخول إلى مركز التحكم",
@@ -142,7 +143,8 @@ const DEV_TRANSLATIONS = {
     // AAB Modal
     aabModalTitle: "حزمة التطبيق الموقّعة (AAB) وتطابق مفتاح Google Play",
     aabFileName: "اسم الملف:",
-    aabPackageName: "Package Name:",
+    aabPackageName: "معرّف الحزمة:",
+    aabCurrentLabel: "الحالي:",
     aabVersionCode: "رقم الإصدار (Version Code):",
     aabSize: "الحجم:",
     aabCurrentSha1: "بصمة SHA-1 الحالية للملف:",
@@ -253,6 +255,7 @@ const DEV_TRANSLATIONS = {
   },
   en: {
     devCenterTitle: "Control Center",
+    devEnterpriseEdition: "Enterprise Edition",
     devCenterSub: "Advanced Developer Panel — Enterprise Edition",
     devPasswordPlaceholder: "Password",
     devUnlockBtn: "Enter Control Center",
@@ -308,6 +311,7 @@ const DEV_TRANSLATIONS = {
     aabModalTitle: "Signed Android Bundle (AAB) & Google Play Key Match",
     aabFileName: "File Name:",
     aabPackageName: "Package Name:",
+    aabCurrentLabel: "Current:",
     aabVersionCode: "Version Code:",
     aabSize: "Size:",
     aabCurrentSha1: "Current File SHA-1 Fingerprint:",
@@ -416,6 +420,7 @@ const DEV_TRANSLATIONS = {
   },
   fr: {
     devCenterTitle: "Centre de contrôle",
+    devEnterpriseEdition: "Édition Professionnelle",
     devCenterSub: "Panneau développeur avancé — Enterprise Edition",
     devPasswordPlaceholder: "Mot de passe",
     devUnlockBtn: "Accéder au centre de contrôle",
@@ -470,7 +475,8 @@ const DEV_TRANSLATIONS = {
     tab_testing: "Outils de test",
     aabModalTitle: "Bundle Android signé (AAB) et clé Google Play",
     aabFileName: "Nom du fichier :",
-    aabPackageName: "Package Name :",
+    aabPackageName: "Nom du package :",
+    aabCurrentLabel: "Actuel :",
     aabVersionCode: "Code de version :",
     aabSize: "Taille :",
     aabCurrentSha1: "Empreinte SHA-1 actuelle :",
@@ -579,6 +585,7 @@ const DEV_TRANSLATIONS = {
   },
   ur: {
     devCenterTitle: "کنٹرول سینٹر",
+    devEnterpriseEdition: "پروفیشنل ایڈیشن",
     devCenterSub: "جدید ڈویلپر پینل — Enterprise Edition",
     devPasswordPlaceholder: "پاس ورڈ",
     devUnlockBtn: "کنٹرول سینٹر میں داخل ہوں",
@@ -633,7 +640,8 @@ const DEV_TRANSLATIONS = {
     tab_testing: "ٹیسٹنگ ٹولز",
     aabModalTitle: "دستخط شدہ اینڈرائیڈ پیکج (AAB) اور Google Play کلید",
     aabFileName: "فائل کا نام:",
-    aabPackageName: "Package Name:",
+    aabPackageName: "پیکیج نام:",
+    aabCurrentLabel: "موجودہ:",
     aabVersionCode: "ورژن کوڈ:",
     aabSize: "سائز:",
     aabCurrentSha1: "فائل کا موجودہ SHA-1:",
@@ -742,6 +750,7 @@ const DEV_TRANSLATIONS = {
   },
   hi: {
     devCenterTitle: "नियंत्रण केंद्र",
+    devEnterpriseEdition: "एंटरप्राइज़ संस्करण",
     devCenterSub: "उन्नत डेवलपर पैनल — Enterprise Edition",
     devPasswordPlaceholder: "पासवर्ड",
     devUnlockBtn: "नियंत्रण केंद्र में प्रवेश करें",
@@ -796,7 +805,8 @@ const DEV_TRANSLATIONS = {
     tab_testing: "परीक्षण टूल्स",
     aabModalTitle: "हस्ताक्षरित Android बंडल (AAB) और Google Play कुंजी",
     aabFileName: "फ़ाइल का नाम:",
-    aabPackageName: "Package Name:",
+    aabPackageName: "पैकेज नाम:",
+    aabCurrentLabel: "वर्तमान:",
     aabVersionCode: "वर्ज़न कोड:",
     aabSize: "आकार:",
     aabCurrentSha1: "वर्तमान SHA-1 फ़िंगरप्रिंट:",
@@ -905,6 +915,7 @@ const DEV_TRANSLATIONS = {
   },
   tr: {
     devCenterTitle: "Kontrol Merkezi",
+    devEnterpriseEdition: "Kurumsal Sürüm",
     devCenterSub: "Gelişmiş Geliştirici Paneli — Enterprise Edition",
     devPasswordPlaceholder: "Parola",
     devUnlockBtn: "Kontrol Merkezine Gir",
@@ -959,7 +970,8 @@ const DEV_TRANSLATIONS = {
     tab_testing: "Test Araçları",
     aabModalTitle: "İmzalı Android Paketi (AAB) ve Google Play Anahtarı",
     aabFileName: "Dosya Adı:",
-    aabPackageName: "Package Name:",
+    aabPackageName: "Paket Adı:",
+    aabCurrentLabel: "Mevcut:",
     aabVersionCode: "Sürüm Kodu (Version Code):",
     aabSize: "Boyut:",
     aabCurrentSha1: "Mevcut SHA-1 Parmak İzi:",

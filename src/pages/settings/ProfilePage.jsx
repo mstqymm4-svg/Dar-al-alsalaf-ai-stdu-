@@ -37,7 +37,7 @@ import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
 export default function ProfilePage() {
   const t = useT();
   const navigate = useNavigate();
-  const { user: authUser } = useAuth();
+  const { user: authUser, logout } = useAuth();
 
   const coverInputRef = useRef(null);
   const avatarInputRef = useRef(null);
@@ -274,9 +274,13 @@ export default function ProfilePage() {
   };
 
   // ── Sign out ──
-  const handleConfirmSignOut = () => {
+  const handleConfirmSignOut = async () => {
     setConfirmSignOutOpen(false);
-    base44.auth.logout("/");
+    await logout(false);
+    setAccountEmailState("");
+    setFullName("");
+    setNameInput("");
+    toast.success(t.logoutSuccess);
   };
 
   const formattedCreationDate = (() => {

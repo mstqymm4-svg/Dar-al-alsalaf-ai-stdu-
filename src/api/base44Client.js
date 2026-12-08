@@ -4109,14 +4109,10 @@ export const base44 = {
     },
 
     async redirectToLogin() {
-      try {
-        return await this.signInWithGoogle();
-      } catch (err) {
-        if (typeof window !== "undefined") {
-          window.location.href = "/verify-email";
-        }
-        return null;
+      if (typeof window !== "undefined") {
+        window.location.href = "/login";
       }
+      return null;
     },
   },
 

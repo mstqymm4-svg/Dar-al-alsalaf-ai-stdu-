@@ -4,7 +4,7 @@ import {
   LayoutDashboard, BookOpen, Type, Palette, Layers, Sliders,
   Navigation, Image, Users, HardDrive, Archive, Activity, Zap, Settings, ChevronRight, Moon, Sun, Menu, X,
   ImagePlay, GalleryHorizontal, Paintbrush, Share2, Video, WifiOff, Wrench, FlaskConical, MessageCircle, Search,
-  Cloud, CloudUpload, RefreshCw, Download, Copy, Smartphone, Check
+  Cloud, RefreshCw, Download, Copy, Smartphone, Check
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -205,16 +205,7 @@ export default function DevPanel() {
     }
   };
 
-  const handleGoogleAuth = async () => {
-    try {
-      await base44.auth.signInWithGoogle();
-      toast.success(dt.devAdminLoginSuccess);
-      await forceSyncNow();
-    } catch (e) {
-      if (e?.code === "POPUP_CLOSED") return;
-      toast.error(e?.message || dt.devAdminLoginError);
-    }
-  };
+
 
   const handleUnlock = () => {
     if (passwordInput === getPassword()) setUnlocked(true);
@@ -424,7 +415,7 @@ export default function DevPanel() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-black truncate">{dt.devCenterTitle}</p>
-                  <p className="text-[10px] text-muted-foreground">Enterprise Edition</p>
+                  <p className="text-[10px] text-muted-foreground">{dt.devEnterpriseEdition}</p>
                 </div>
               </div>
             </div>
@@ -555,23 +546,12 @@ export default function DevPanel() {
               <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? "animate-spin text-primary" : ""}`} />
               <span className="hidden sm:inline">{dt.devSyncCloudBtn}</span>
             </Button>
-            {fbUser ? (
+            {fbUser && (
               <span className="text-[11px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-lg border border-emerald-500/20 flex items-center gap-1.5 font-medium">
                 <Cloud className="w-3.5 h-3.5 text-emerald-600" />
                 <span className="hidden md:inline">{fbUser.email}</span>
                 <span className="md:hidden">{dt.devCloudConnectedShort}</span>
               </span>
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleGoogleAuth}
-                className="h-8 text-xs gap-1.5 text-primary border border-primary/20 hover:bg-primary/10"
-                title={dt.devLinkGoogleCloudTip}
-              >
-                <CloudUpload className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{dt.devLinkGoogleCloud}</span>
-              </Button>
             )}
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-1">
               <div className={`w-2 h-2 rounded-full ${
@@ -660,8 +640,8 @@ export default function DevPanel() {
                 <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2 text-xs">
                   <div className="font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between">
                     <span>{dt.aabBumpTitle}</span>
-                    <span className="font-mono text-[11px]" dir="ltr">
-                      Current: {aabInfo.versionCode || 5}
+                    <span className="font-mono text-[11px]">
+                      {dt.aabCurrentLabel} {aabInfo.versionCode || 5}
                     </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">

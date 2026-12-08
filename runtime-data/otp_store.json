@@ -1,14 +1,8 @@
 {
   "test@example.com": {
-    "hashedOtp": "795c5e3f8baa8ecf90618f3a30cc97dfaa1c90a76d8fbd28758e80c52d06282a",
-    "expiresAt": 1796358598331,
-    "lastSentAt": 1796357698331,
-    "attempts": 0
-  },
-  "daraltawhid25@gmail.com": {
-    "hashedOtp": "58cd2f4f3a00502ad755c7bc366b15159111f2aa3bf9e0bd3ecadfb59ba30ee3",
-    "expiresAt": 1796359150717,
-    "lastSentAt": 1796358250717,
+    "hashedOtp": "1bba39e0d3fdd3b11c08184dc2ec66ac53639874d9c518ea6c1e6195cc95104b",
+    "expiresAt": 1796750809470,
+    "lastSentAt": 1796749909470,
     "attempts": 0
   }
 }

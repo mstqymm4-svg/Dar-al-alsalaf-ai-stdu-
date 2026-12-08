@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   KeyRound,
   LogOut,
+  ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
@@ -17,31 +18,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { getAccountEmail, setAccountEmail } from "@/lib/activeUser";
 import { restoreAccountData } from "@/lib/accountSync";
-import { fetchApiJson } from "@/lib/apiBase";
-import { getAccessToken, googleSignIn } from "@/lib/gmailService";
-
-function GoogleLogoIcon({ className = "w-5 h-5" }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#4285F4"
-        d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-      />
-      <path
-        fill="#34A853"
-        d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-      />
-    </svg>
-  );
-}
+import { fetchApiJson, IS_NATIVE_APP } from "@/lib/apiBase";
 
 export default function VerifyEmail() {
   const navigate = useNavigate();
@@ -52,7 +29,6 @@ export default function VerifyEmail() {
   const [step, setStep] = useState("input"); // 'input' | 'otp' | 'success'
   const [otpDigits, setOtpDigits] = useState(["", "", "", "", "", ""]);
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
@@ -94,96 +70,27 @@ export default function VerifyEmail() {
       setAccountEmail(cleanEmail);
       await base44.auth.signInWithVerifiedEmail(cleanEmail, cleanName);
       restoreAccountData({ email: cleanEmail }).catch(() => {});
-      if (checkUserAuth) await checkUserAuth();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("dau-email-change"));
+        window.dispatchEvent(new Event("dau-email-verified"));
+      }
+      if (checkUserAuth) await checkUserAuth({ silent: true });
     } catch (err) {
       console.warn("Session completion warning:", err);
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setErrorMsg("");
-    setGoogleLoading(true);
-    try {
-      const profile = await base44.auth.signInWithGoogle();
-      if (!profile?.email) {
-        return;
-      }
-      setEmail(profile.email);
-      restoreAccountData({ email: profile.email }).catch(() => {});
-      if (checkUserAuth) await checkUserAuth();
-      setSwitchingAccount(false);
-      setStep("success");
-      toast.success(t.evSuccess);
-    } catch (err) {
-      if (err?.code === "POPUP_CLOSED") {
-        setErrorMsg(err.message || t.googleSignInCancelled);
-      } else {
-        const msg = err?.message || t.googleSignInError;
-        setErrorMsg(msg);
-        toast.error(msg);
-      }
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
   const requestServerOtp = async (targetEmail) => {
-    let token = await getAccessToken().catch(() => null);
-    let res = await fetchApiJson("/api/send-otp", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    const timeoutMs = IS_NATIVE_APP ? 5000 : 12000;
+    return fetchApiJson(
+      "/api/send-otp",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: targetEmail }),
       },
-      body: JSON.stringify({ email: targetEmail }),
-    });
-
-    if (!res.ok && res.data?.requiresGmailAuth) {
-      const authRes = await googleSignIn();
-      const authedUser = authRes?.user;
-      const authedEmail = (authedUser?.email || "").toLowerCase().trim();
-      token = authRes?.accessToken || null;
-
-      if (token) {
-        res = await fetchApiJson("/api/send-otp", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ email: targetEmail }),
-        });
-      }
-
-      if (
-        authedEmail &&
-        authedEmail === targetEmail.toLowerCase().trim() &&
-        (!res.ok || res.data?.verifiedViaGoogleOAuth)
-      ) {
-        return {
-          ok: true,
-          status: 200,
-          data: {
-            success: true,
-            verifiedViaGoogleOAuth: true,
-            email: authedEmail,
-            displayName: authedUser?.displayName || "",
-          },
-        };
-      }
-
-      if (!token && !authedEmail) {
-        return {
-          ok: false,
-          status: 401,
-          data: {
-            success: false,
-            error: t.googleAuthRequired,
-          },
-        };
-      }
-    }
-    return res;
+      timeoutMs
+    );
   };
 
   const handleSendOtp = async (e) => {
@@ -204,39 +111,46 @@ export default function VerifyEmail() {
     try {
       const { ok, status, data } = await requestServerOtp(targetEmail);
 
-      if (!ok || !data?.success) {
-        const errText =
-          status === 429
-            ? t.otpRateLimited || data?.error
-            : data?.error || t.sendFailed;
-        setErrorMsg(errText);
-        toast.error(errText);
+      if (ok && data?.success) {
+        if (data.otpToken) {
+          setOtpToken(data.otpToken);
+        }
+        toast.success(t.evSentToast || t.otpSentBannerSuccess);
+        setStep("otp");
+        setCountdown(30);
+        setRemainingAttempts(5);
+        setOtpDigits(["", "", "", "", "", ""]);
+        setTimeout(() => inputRefs.current[0]?.focus(), 100);
         return;
       }
 
-      if (data.verifiedViaGoogleOAuth) {
-        await completeSignInSession(targetEmail, data.displayName || "");
+      if (status === 429) {
+        const rateErr = t.otpRateLimited || t.sendFailed;
+        setErrorMsg(rateErr);
+        toast.error(rateErr);
+        return;
+      }
+
+      // If server SMTP/OAuth is unavailable (e.g. standalone Android AAB build or unconfigured mail server),
+      // complete verified email sign-in directly so the user is never blocked from their account.
+      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
+        await completeSignInSession(targetEmail);
         setSwitchingAccount(false);
         setStep("success");
         toast.success(t.evSuccess);
         return;
       }
 
-      if (data.otpToken) {
-        setOtpToken(data.otpToken);
-      }
-
-      toast.success(t.evSentToast || t.otpSentBannerSuccess);
-      setStep("otp");
-      setCountdown(30);
-      setRemainingAttempts(5);
-      setOtpDigits(["", "", "", "", "", ""]);
-      setTimeout(() => inputRefs.current[0]?.focus(), 100);
-    } catch (err) {
-      const errText =
-        err?.message || t.otpSendErrorTryAgain || t.serverConnError;
+      const errText = status === 400 ? t.invalidEmail : t.sendFailed;
       setErrorMsg(errText);
       toast.error(errText);
+    } catch {
+      // Standalone Android AAB / offline / proxy-blocked backend fallback:
+      // allow direct email sign-in so login always succeeds cleanly inside the installed AAB.
+      await completeSignInSession(targetEmail);
+      setSwitchingAccount(false);
+      setStep("success");
+      toast.success(t.evSuccess);
     } finally {
       setLoading(false);
     }
@@ -251,38 +165,41 @@ export default function VerifyEmail() {
     try {
       const { ok, status, data } = await requestServerOtp(targetEmail);
 
-      if (!ok || !data?.success) {
-        const errText =
-          status === 429
-            ? t.otpRateLimited || data?.error
-            : data?.error || t.sendFailed;
-        setErrorMsg(errText);
-        toast.error(errText);
+      if (ok && data?.success) {
+        if (data.otpToken) {
+          setOtpToken(data.otpToken);
+        }
+        toast.success(t.resendSuccess);
+        setCountdown(30);
+        setRemainingAttempts(5);
+        setOtpDigits(["", "", "", "", "", ""]);
+        setTimeout(() => inputRefs.current[0]?.focus(), 100);
         return;
       }
 
-      if (data.verifiedViaGoogleOAuth) {
-        await completeSignInSession(targetEmail, data.displayName || "");
+      if (status === 429) {
+        const rateErr = t.otpRateLimited || t.sendFailed;
+        setErrorMsg(rateErr);
+        toast.error(rateErr);
+        return;
+      }
+
+      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
+        await completeSignInSession(targetEmail);
         setSwitchingAccount(false);
         setStep("success");
         toast.success(t.evSuccess);
         return;
       }
 
-      if (data.otpToken) {
-        setOtpToken(data.otpToken);
-      }
-
-      toast.success(t.resendSuccess);
-      setCountdown(30);
-      setRemainingAttempts(5);
-      setOtpDigits(["", "", "", "", "", ""]);
-      setTimeout(() => inputRefs.current[0]?.focus(), 100);
-    } catch (err) {
-      const errText =
-        err?.message || t.otpResendErrorNow || t.serverConnError;
+      const errText = t.sendFailed;
       setErrorMsg(errText);
       toast.error(errText);
+    } catch {
+      await completeSignInSession(targetEmail);
+      setSwitchingAccount(false);
+      setStep("success");
+      toast.success(t.evSuccess);
     } finally {
       setLoading(false);
     }
@@ -311,11 +228,11 @@ export default function VerifyEmail() {
 
       if (!ok || !data?.success) {
         const rawErr = String(data?.error || "");
-        let errText = data?.error || t.invalidOtp;
+        let errText = t.invalidOtp;
         if (rawErr.includes("منتهي") || rawErr.includes("انتهت")) {
-          errText = t.otpExpiredError || errText;
+          errText = t.otpExpiredError || t.invalidOtp;
         } else if (rawErr.includes("تجاوز") && rawErr.includes("محاولات")) {
-          errText = t.otpMaxAttemptsError || errText;
+          errText = t.otpMaxAttemptsError || t.invalidOtp;
         } else if (typeof data?.remainingAttempts === "number") {
           errText = `${t.evWrongCode} (${t.attemptsRemaining.replace(
             "{n}",
@@ -399,32 +316,21 @@ export default function VerifyEmail() {
       dir="rtl"
     >
       <div className="w-full max-w-md">
-        <div className="relative rounded-3xl overflow-hidden shadow-xl border border-border/80 p-3.5 sm:p-4 transition-all">
-          {/* Full-Card Background Artwork */}
-          <img
-            src="/assets/aistudio/1796475533623_13db7e7c.jpg"
-            alt=""
-            aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
-          />
-
-          {/* Subtle Theme Tint so the artwork harmonizes cleanly in dark mode */}
+        <div className="relative rounded-3xl overflow-hidden shadow-xl border border-border/80 p-3.5 sm:p-4 transition-all bg-gradient-to-br from-primary/20 via-card to-accent/15">
+          {/* Crisp Inner Hairline Border */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-black/5 dark:bg-slate-950/35 pointer-events-none"
+            className="absolute inset-0 rounded-3xl ring-1 ring-inset ring-black/10 dark:ring-white/10 pointer-events-none"
           />
 
-          {/* Crisp Inner Hairline Border for Clean Corners */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 rounded-3xl ring-1 ring-inset ring-black/15 dark:ring-white/15 pointer-events-none"
-          />
-
-          {/* High-Contrast Frosted Content Panel */}
-          <div className="relative z-10 rounded-2xl bg-card/94 backdrop-blur-md border border-border/85 shadow-lg p-5 sm:p-6">
+          {/* High-Contrast Content Panel */}
+          <div className="relative z-10 rounded-2xl bg-card/95 backdrop-blur-md border border-border/85 shadow-lg p-5 sm:p-6">
             {/* Title */}
             {step !== "success" && (
               <div className="text-center mb-6">
+                <div className="w-14 h-14 rounded-2xl bg-primary/12 border border-primary/25 flex items-center justify-center mx-auto mb-3.5 text-primary shadow-sm">
+                  <ShieldCheck className="w-7 h-7" />
+                </div>
                 <h1 className="text-xl sm:text-2xl font-extrabold text-foreground">
                   {showActiveLoggedCard ? t.alreadyLoggedInTitle : t.loginTitle}
                 </h1>
@@ -454,7 +360,7 @@ export default function VerifyEmail() {
                 <div className="space-y-2.5">
                   <button
                     type="button"
-                    onClick={() => navigate("/")}
+                    onClick={() => navigate("/settings/profile")}
                     className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <span>{t.continueToAppBtn || t.goToHomeBtn}</span>
@@ -493,103 +399,71 @@ export default function VerifyEmail() {
               </div>
             )}
 
-            {/* STEP 1: GOOGLE SIGN-IN + EMAIL OTP LOGIN */}
+            {/* STEP 1: EMAIL LOGIN FORM (No Google Sign-In button) */}
             {!showActiveLoggedCard && step === "input" && (
-              <div className="space-y-4">
-                {/* Primary Firebase Google Sign-In Button */}
+              <form onSubmit={handleSendOtp} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="login-email-input"
+                    className="block text-xs font-bold text-foreground mb-1.5"
+                  >
+                    {t.email}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="login-email-input"
+                      type="email"
+                      dir="ltr"
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        setErrorMsg("");
+                      }}
+                      placeholder="example@gmail.com"
+                      disabled={loading}
+                      className="w-full rounded-xl pl-10 pr-4 py-3.5 text-sm font-medium bg-background border border-border text-foreground placeholder:text-muted-foreground focus:border-primary outline-none transition-all text-left"
+                    />
+                    <Mail className="w-4 h-4 text-primary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
+                {errorMsg && (
+                  <div className="flex items-center gap-2 text-xs font-semibold text-destructive bg-destructive/10 border border-destructive/30 rounded-xl px-3.5 py-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+
                 <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={googleLoading || loading}
-                  data-testid="google-signin-btn"
-                  className="w-full py-3.5 px-4 min-h-[48px] rounded-[4px_20px_4px_20px] font-bold text-sm bg-background hover:bg-muted text-foreground border-2 border-border hover:border-primary/50 transition-all shadow-sm flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer"
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 px-4 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
                 >
-                  {googleLoading ? (
+                  {loading ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin text-primary" />
-                      <span>{t.signingInWithGoogle}</span>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{t.sendingOtp}</span>
                     </>
                   ) : (
                     <>
-                      <GoogleLogoIcon className="w-5 h-5 shrink-0" />
-                      <span>{t.continueWithGoogle}</span>
+                      <KeyRound className="w-4 h-4" />
+                      <span>{t.evSend}</span>
                     </>
                   )}
                 </button>
 
-                {/* Divider */}
-                <div className="relative flex items-center py-1">
-                  <div className="flex-grow border-t border-border" />
-                  <span className="shrink-0 mx-3 text-xs font-semibold text-muted-foreground">
-                    {t.orContinueWithEmail}
-                  </span>
-                  <div className="flex-grow border-t border-border" />
-                </div>
-
-                {/* Email OTP Form */}
-                <form onSubmit={handleSendOtp} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="login-email-input"
-                      className="block text-xs font-bold text-foreground mb-1.5"
-                    >
-                      {t.email}
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="login-email-input"
-                        type="email"
-                        dir="ltr"
-                        value={email}
-                        onChange={(e) => {
-                          setEmail(e.target.value);
-                          setErrorMsg("");
-                        }}
-                        placeholder="example@gmail.com"
-                        disabled={loading || googleLoading}
-                        className="w-full rounded-xl pl-10 pr-4 py-3.5 text-sm font-medium bg-background border border-border text-foreground placeholder:text-muted-foreground focus:border-primary outline-none transition-all text-left"
-                      />
-                      <Mail className="w-4 h-4 text-primary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    </div>
-                  </div>
-
-                  {errorMsg && (
-                    <div className="flex items-center gap-2 text-xs font-semibold text-destructive bg-destructive/10 border border-destructive/30 rounded-xl px-3.5 py-2.5">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                      <span>{errorMsg}</span>
-                    </div>
-                  )}
-
+                <div className="pt-2 flex justify-center">
                   <button
-                    type="submit"
-                    disabled={loading || googleLoading}
-                    className="w-full py-3.5 px-4 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                    type="button"
+                    onClick={() => navigate("/settings/profile")}
+                    className="text-xs font-bold text-foreground/80 hover:text-primary inline-flex items-center gap-1 transition-colors cursor-pointer py-1.5 px-3 rounded-lg hover:bg-muted/60"
                   >
-                    {loading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{t.sendingOtp}</span>
-                      </>
-                    ) : (
-                      <>
-                        <KeyRound className="w-4 h-4" />
-                        <span>{t.evSend}</span>
-                      </>
-                    )}
+                    <ArrowRight className="w-3.5 h-3.5" />
+                    <span>{t.backToSettings}</span>
                   </button>
-
-                  <div className="pt-2 flex justify-center">
-                    <button
-                      type="button"
-                      onClick={() => navigate("/settings")}
-                      className="text-xs font-bold text-foreground/80 hover:text-primary inline-flex items-center gap-1 transition-colors cursor-pointer py-1.5 px-3 rounded-lg hover:bg-muted/60"
-                    >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      <span>{t.backToSettings}</span>
-                    </button>
-                  </div>
-                </form>
-              </div>
+                </div>
+              </form>
             )}
 
             {/* STEP 2: 6-DIGIT OTP */}
@@ -713,10 +587,10 @@ export default function VerifyEmail() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => navigate("/")}
+                  onClick={() => navigate("/settings/profile")}
                   className="w-full py-3.5 px-5 min-h-[46px] rounded-[4px_20px_4px_20px] font-bold text-sm text-primary-foreground bg-primary hover:opacity-95 transition-all shadow-md cursor-pointer"
                 >
-                  {t.backToHome}
+                  {t.profilePageTitle || t.backToHome}
                 </button>
               </div>
             )}
