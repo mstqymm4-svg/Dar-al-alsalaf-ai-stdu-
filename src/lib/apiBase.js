@@ -1,21 +1,15 @@
 // Base URL of the backend that serves /api/send-otp, /api/verify-otp,
-// /api/tts/*, /send-otp, /verify-otp, etc.
+// /api/tts/*, /api/catalog-store/*, /api/reader/*, etc.
 //
-// - In the standard web app (dev or deployed on the same origin), this is ""
-//   and requests stay relative, e.g. "/api/send-otp".
-// - Inside a Capacitor / Android APK/AAB build (where window.location.origin
+// - In standard web browsers and Android TWA (Trusted Web Activity), requests
+//   strictly stay same-origin ("") or use explicit VITE_API_BASE_URL.
+//   Production/TWA traffic must NEVER fall back to development endpoints.
+// - Inside a Capacitor / Android WebView build (where window.location.origin
 //   is "https://localhost", "http://localhost", or "capacitor://localhost"),
-//   relative fetch("/api/send-otp") would hit the local WebView asset server
-//   and fail. Pointing it at the hosted backend makes email OTP and server TTS
-//   work inside the installed Android app.
+//   requests target the configured production backend URL.
 
 const DEFAULT_REMOTE_API =
   "https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app";
-
-const FALLBACK_REMOTE_APIS = [
-  DEFAULT_REMOTE_API,
-  "https://ais-dev-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app",
-];
 
 function detectCapacitorNative() {
   if (typeof window === "undefined") return false;
@@ -41,7 +35,7 @@ const rawEnvBase =
     (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_BACKEND_URL)) ||
   "";
 
-// Ignore relative placeholder values like "/" so native Android AAB builds always use DEFAULT_REMOTE_API
+// Ignore relative placeholder values like "/" so native Android builds always use DEFAULT_REMOTE_API
 const envBase = /^https?:\/\//i.test(String(rawEnvBase).trim())
   ? String(rawEnvBase).trim().replace(/\/+$/, "")
   : "";
@@ -61,16 +55,50 @@ export function apiUrl(path) {
 
 export function getApiCandidateUrls(path) {
   const cleanPath = !path ? "" : path.startsWith("/") ? path : `/${path}`;
-  const bases = IS_NATIVE_APP
-    ? Array.from(new Set([API_BASE, ...FALLBACK_REMOTE_APIS].filter(Boolean)))
-    : Array.from(new Set([API_BASE || "", ...FALLBACK_REMOTE_APIS]));
-  return bases.map((b) => `${String(b || "").replace(/\/+$/, "")}${cleanPath}`);
+  if (IS_NATIVE_APP) {
+    const bases = Array.from(new Set([API_BASE, DEFAULT_REMOTE_API].filter(Boolean)));
+    return bases.map((b) => `${String(b).replace(/\/+$/, "")}${cleanPath}`);
+  }
+  // Web & Android TWA: strictly same-origin (or explicit envBase), never cross-origin dev fallback
+  const webBase = API_BASE || "";
+  return [`${webBase.replace(/\/+$/, "")}${cleanPath}`];
+}
+
+export function getSessionToken() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem("dau_session_token") || "";
+    }
+  } catch {}
+  return "";
+}
+
+export function getDeviceSessionId() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem("dau_device_session_id") || "";
+    }
+  } catch {}
+  return "";
+}
+
+export function getAuthHeaders(extraHeaders = {}) {
+  const headers = { ...extraHeaders };
+  const token = getSessionToken();
+  if (token) {
+    headers["X-Session-Token"] = token;
+  }
+  const deviceSessionId = getDeviceSessionId();
+  if (deviceSessionId) {
+    headers["X-Device-Session-Id"] = deviceSessionId;
+  }
+  return headers;
 }
 
 /**
- * Resilient JSON fetch for OTP and auth endpoints that uses same-origin on web
- * (preventing duplicate cross-origin POST retries and premature timeouts)
- * and fast fallback on native Android AAB/APK WebViews.
+ * Resilient JSON fetch for API endpoints.
+ * Uses strict same-origin on Web/TWA to avoid dev/prod cross-contamination
+ * and fast timeout handling on mobile networks.
  */
 export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
   let cleanPath = path.startsWith("/") ? path : `/${path}`;
@@ -78,26 +106,23 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
   else if (cleanPath === "/verify-otp") cleanPath = "/api/verify-otp";
   else if (cleanPath === "/send-contact-message") cleanPath = "/api/send-contact-message";
 
-  const candidateBases = IS_NATIVE_APP
-    ? Array.from(new Set([API_BASE, ...FALLBACK_REMOTE_APIS].filter(Boolean)))
-    : Array.from(new Set([API_BASE || "", ...FALLBACK_REMOTE_APIS]));
-
+  const candidateUrls = getApiCandidateUrls(cleanPath);
   const effectiveTimeoutMs = IS_NATIVE_APP ? Math.max(timeoutMs, 15000) : Math.max(timeoutMs, 12000);
 
   let lastError = null;
-  for (const base of candidateBases) {
-    const url = `${String(base || "").replace(/\/+$/, "")}${cleanPath}`;
+  for (const url of candidateUrls) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), effectiveTimeoutMs) : null;
     try {
+      const mergedHeaders = getAuthHeaders(options.headers || {});
       const res = await fetch(url, {
         ...options,
+        headers: mergedHeaders,
         signal: controller ? controller.signal : undefined,
       });
       if (timer) clearTimeout(timer);
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       if (!contentType.includes("application/json")) {
-        // Likely an HTML auth proxy redirect or 404 from localhost WebView
         lastError = new Error(`NON_JSON_RESPONSE_${res.status}`);
         continue;
       }

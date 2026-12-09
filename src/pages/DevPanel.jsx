@@ -16,7 +16,7 @@ import { setThemeMode, getThemeState } from "@/lib/themeEngine";
 import { auth, base44 } from "@/api/base44Client";
 import { onAuthStateChanged } from "firebase/auth";
 import { forceSyncNow } from "@/lib/contentSyncEngine";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
 import { useDevT } from "@/lib/i18n-dev";
 import DevAutoTranslate from "@/components/dev/DevAutoTranslate";
 
@@ -145,7 +145,7 @@ export default function DevPanel() {
       const nextCode = Number(targetVersionCode || customVersionCode) || ((Number(aabInfo?.versionCode) || 4) + 1);
       const res = await fetch(apiUrl("/api/update-aab-version"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           versionCode: nextCode,
           versionName: `1.${nextCode}`,
@@ -207,7 +207,27 @@ export default function DevPanel() {
 
 
 
-  const handleUnlock = () => {
+  const handleUnlock = async () => {
+    try {
+      const res = await fetch(apiUrl("/api/dev/unlock"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data?.sessionToken) {
+        try {
+          localStorage.setItem("dau_session_token", data.sessionToken);
+        } catch {}
+        setUnlocked(true);
+        return;
+      }
+      if (res.status === 401 || res.status === 429) {
+        toast.error(data?.error || dt.devWrongPassword);
+        return;
+      }
+    } catch {}
+    // Offline fallback only when server is unreachable
     if (passwordInput === getPassword()) setUnlocked(true);
     else toast.error(dt.devWrongPassword);
   };
@@ -311,7 +331,7 @@ export default function DevPanel() {
       });
       const res = await fetch(apiUrl("/api/resign-aab"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           keystoreBase64: base64,
           keystorePassword: keystorePass.trim(),

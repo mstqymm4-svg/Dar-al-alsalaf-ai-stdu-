@@ -167,8 +167,13 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
       const querySuffix = cleanTitle ? `?title=${encodeURIComponent(cleanTitle)}` : "";
       const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
       for (const diskUrl of candidateUrls) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
         try {
-          const localResp = await fetch(diskUrl);
+          const localResp = await fetch(diskUrl, {
+            signal: controller ? controller.signal : undefined,
+          });
+          if (timer) clearTimeout(timer);
           if (localResp.ok) {
             const ct = (localResp.headers.get("content-type") || "").toLowerCase();
             if (ct.includes("text/html")) continue;
@@ -184,44 +189,20 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
               break;
             }
           }
-        } catch {}
+        } catch {
+          if (timer) clearTimeout(timer);
+        }
       }
     }
 
     if (!loadingTask) {
-      try {
-        const cloudBuffer = await fetchFirestorePdfBuffer(url, undefined, _metadata);
-        loadedRawBuffer = cloudBuffer.slice(0);
-        loadingTask = pdfjsLib.getDocument({
-          data: cloudBuffer,
-          ...fontOpts,
-        });
-        source = "cloud-firestore";
-      } catch (cloudErr) {
-        const titleStr = String(_metadata?.title || "");
-        const idStr = String(_metadata?.bookId || "");
-        const isWaswasaSample =
-          url.includes("waswasa") ||
-          idStr.includes("waswasa") ||
-          idStr.includes("sample-urdu") ||
-          titleStr.includes("وسوسہ") ||
-          titleStr.includes("وسوسه");
-        if (isWaswasaSample) {
-          const genBuf = await generateWaswasaPdfArrayBuffer();
-          if (genBuf && genBuf.byteLength > 0) {
-            loadedRawBuffer = genBuf.slice(0);
-            loadingTask = pdfjsLib.getDocument({
-              data: genBuf,
-              ...fontOpts,
-            });
-            source = "cache";
-          } else {
-            throw cloudErr;
-          }
-        } else {
-          throw cloudErr;
-        }
-      }
+      const cloudBuffer = await fetchFirestorePdfBuffer(url, undefined, _metadata);
+      loadedRawBuffer = cloudBuffer.slice(0);
+      loadingTask = pdfjsLib.getDocument({
+        data: cloudBuffer,
+        ...fontOpts,
+      });
+      source = "cloud-firestore";
     }
   }
 

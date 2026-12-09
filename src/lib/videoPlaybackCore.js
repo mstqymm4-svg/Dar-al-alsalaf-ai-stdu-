@@ -337,26 +337,11 @@ export async function resolveInitialVideoSource(video, session) {
     };
   }
 
-  // 4. YouTube video ID: Attempt direct MP4 stream resolution first so the custom HTML5 player
-  //    runs with 100% native control and zero YouTube iframe overlays whenever available.
+  // 4. YouTube video ID: Start YouTube IFrame immediately (0ms pre-flight) so Android Chrome/TWA
+  //    preserves User Gesture Activation for instant unmuted playback.
+  //    Server MP4 stream resolution (/api/youtube-stream) stays available via resolveServerStreamFallback
+  //    if YouTube embed is blocked or restricted.
   if (validation.youtubeId) {
-    try {
-      const directStreamUrl = await resolveYoutubeDirectStreamUrl(validation.youtubeId);
-      if (!isSessionActive(session)) return { aborted: true };
-      if (directStreamUrl) {
-        return {
-          ok: true,
-          mode: "native",
-          src: directStreamUrl,
-          youtubeId: validation.youtubeId,
-          isOffline: false,
-          canFallbackToYoutube: true,
-        };
-      }
-    } catch {}
-
-    if (!isSessionActive(session)) return { aborted: true };
-
     return {
       ok: true,
       mode: "youtube",

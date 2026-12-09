@@ -332,7 +332,14 @@ interface QuranComAyahSegmentsData {
   maxWordNum: number;
 }
 
-const _quranComSegmentsCache = new Map<string, QuranComAyahSegmentsData | null>();
+interface QuranComCacheEntry {
+  value: QuranComAyahSegmentsData | null;
+  expiresAt: number;
+}
+
+const _quranComSegmentsCache = new Map<string, QuranComCacheEntry>();
+const QURAN_COM_HIT_TTL_MS = 24 * 60 * 60 * 1000;
+const QURAN_COM_MISS_TTL_MS = 5 * 60 * 1000;
 
 async function getQuranComAyahSegments(
   surahNumber: number,
@@ -341,15 +348,16 @@ async function getQuranComAyahSegments(
 ): Promise<QuranComAyahSegmentsData | null> {
   const qId = RECITER_QURAN_COM_ID[reciter] || 10;
   const cacheKey = `${qId}:${surahNumber}:${ayahNumber}`;
-  if (_quranComSegmentsCache.has(cacheKey)) {
-    return _quranComSegmentsCache.get(cacheKey) || null;
+  const cachedEntry = _quranComSegmentsCache.get(cacheKey);
+  if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
+    return cachedEntry.value;
   }
 
   try {
     const url = `https://api.quran.com/api/v4/recitations/${qId}/by_ayah/${surahNumber}:${ayahNumber}?fields=segments`;
     const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
     if (!res.ok) {
-      _quranComSegmentsCache.set(cacheKey, null);
+      _quranComSegmentsCache.set(cacheKey, { value: null, expiresAt: Date.now() + QURAN_COM_MISS_TTL_MS });
       return null;
     }
     const json: any = await res.json();
@@ -357,7 +365,7 @@ async function getQuranComAyahSegments(
     const rawRelUrl = String(audioFile?.url || "").trim();
     const rawSegs = Array.isArray(audioFile?.segments) ? audioFile.segments : [];
     if (!rawRelUrl || rawSegs.length === 0) {
-      _quranComSegmentsCache.set(cacheKey, null);
+      _quranComSegmentsCache.set(cacheKey, { value: null, expiresAt: Date.now() + QURAN_COM_MISS_TTL_MS });
       return null;
     }
 
@@ -381,7 +389,7 @@ async function getQuranComAyahSegments(
     }
 
     if (segments.length === 0 || maxWordNum === 0) {
-      _quranComSegmentsCache.set(cacheKey, null);
+      _quranComSegmentsCache.set(cacheKey, { value: null, expiresAt: Date.now() + QURAN_COM_MISS_TTL_MS });
       return null;
     }
 
@@ -394,7 +402,7 @@ async function getQuranComAyahSegments(
       segments,
       maxWordNum,
     };
-    _quranComSegmentsCache.set(cacheKey, parsed);
+    _quranComSegmentsCache.set(cacheKey, { value: parsed, expiresAt: Date.now() + QURAN_COM_HIT_TTL_MS });
     return parsed;
   } catch {
     return null;
@@ -1089,8 +1097,10 @@ async function verifySingleQuranVerse(params: {
     const maxAy = store.surahMaxAyah.get(sHint) || 300;
     const startCandidates = maybeFlipRtlDigits(aHintRaw, maxAy);
 
-    // For undecoded King Fahd Mushaf QCF glyphs (e.g., P24 [غافر: ٦٥]), resolve directly to authentic Uthmani verse(s)
-    if (isQcfMushaf) {
+    // For truly undecoded King Fahd Mushaf QCF glyphs (no readable Arabic letters in normInputNS),
+    // resolve directly via verified (surah, ayah) citation. If readable Arabic letters exist,
+    // verify them against the actual Quranic text below instead of blindly trusting the hint!
+    if (isQcfMushaf && (!normInputNS || normInputNS.length < 6)) {
       const qcfStart = startCandidates[0] || aHintRaw;
       const qcfEnd =
         eHintRaw > qcfStart && eHintRaw <= maxAy && eHintRaw - qcfStart <= 10
@@ -1201,8 +1211,8 @@ async function verifySingleQuranVerse(params: {
     for (let k = 0; k <= normInputNS.length - 4; k += step) {
       const g4 = normInputNS.slice(k, k + 4);
       const list = store.gram4Index.get(g4);
-      if (!list || list.length > 180) continue;
-      const gWeight = list.length <= 12 ? 1.8 : 0.6;
+      if (!list || list.length > 450) continue;
+      const gWeight = list.length <= 12 ? 1.8 : list.length <= 180 ? 0.6 : 0.25;
       for (const ayIdx of list) {
         candidateScores.set(ayIdx, (candidateScores.get(ayIdx) || 0) + gWeight);
       }
@@ -1215,7 +1225,7 @@ async function verifySingleQuranVerse(params: {
       return { idx, sc: rawSc + bonus };
     })
     .sort((a, b) => b.sc - a.sc)
-    .slice(0, 40)
+    .slice(0, 80)
     .map((x) => x.idx);
 
   const exactScanMinLen = hasBrackets ? 6 : 12;
@@ -1382,6 +1392,38 @@ intelligentReaderRouter.post("/verify-quran-batch", express.json({ limit: "2mb" 
 const quranAudioLruCache = new Map<string, { contentType: string; buf: Buffer }>();
 const MAX_QURAN_AUDIO_LRU = 120;
 
+function sendQuranAudioWithRange(
+  req: express.Request,
+  res: express.Response,
+  buf: Buffer,
+  contentType: string,
+  cacheStatus: "HIT" | "MISS"
+) {
+  const total = buf.length;
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "public, max-age=604800, immutable");
+  res.setHeader("X-Audio-Cache", cacheStatus);
+
+  const rangeHeader = String(req.headers.range || "").trim();
+  if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
+    const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/i, "").split("-");
+    const start = rawStart ? parseInt(rawStart, 10) : 0;
+    const end = rawEnd ? Math.min(parseInt(rawEnd, 10), total - 1) : total - 1;
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total || start < 0) {
+      res.setHeader("Content-Range", `bytes */${total}`);
+      return res.status(416).end();
+    }
+    const slice = buf.subarray(start, end + 1);
+    res.setHeader("Content-Range", `bytes ${start}-${end}/${total}`);
+    res.setHeader("Content-Length", String(slice.length));
+    return res.status(206).send(slice);
+  }
+
+  res.setHeader("Content-Length", String(total));
+  return res.status(200).send(buf);
+}
+
 intelligentReaderRouter.get("/quran-audio", async (req, res) => {
   try {
     const rawUrl = String(req.query.url || "").trim();
@@ -1394,10 +1436,7 @@ intelligentReaderRouter.get("/quran-audio", async (req, res) => {
       // Refresh LRU position
       quranAudioLruCache.delete(rawUrl);
       quranAudioLruCache.set(rawUrl, cached);
-      res.setHeader("Content-Type", cached.contentType);
-      res.setHeader("Cache-Control", "public, max-age=604800, immutable");
-      res.setHeader("X-Audio-Cache", "HIT");
-      return res.send(cached.buf);
+      return sendQuranAudioWithRange(req, res, cached.buf, cached.contentType, "HIT");
     }
 
     const upstream = await fetch(rawUrl, { signal: AbortSignal.timeout(8000) });
@@ -1413,10 +1452,7 @@ intelligentReaderRouter.get("/quran-audio", async (req, res) => {
       }
       quranAudioLruCache.set(rawUrl, { contentType, buf });
     }
-    res.setHeader("Content-Type", contentType);
-    res.setHeader("Cache-Control", "public, max-age=604800, immutable");
-    res.setHeader("X-Audio-Cache", "MISS");
-    return res.send(buf);
+    return sendQuranAudioWithRange(req, res, buf, contentType, "MISS");
   } catch (err: any) {
     return res.status(502).send(err?.message || "Failed to proxy Quran audio");
   }
@@ -1835,6 +1871,71 @@ interface TargetVisualWordToken {
   spokenWordCount: number;
 }
 
+// Parse actual MPEG-1/2/2.5 Layer III frame headers to measure real MP3 duration in ms
+function parseMp3DurationMs(buf: Buffer, fallbackBytesPerSec = 12000): number {
+  if (!buf || buf.length < 32) return 0;
+  const bitrateV1L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+  const bitrateV2L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+  const sampleRates: Record<number, number[]> = {
+    3: [44100, 48000, 32000, 0], // MPEG 1
+    2: [22050, 24000, 16000, 0], // MPEG 2
+    0: [11025, 12000, 8000, 0],  // MPEG 2.5
+  };
+
+  let offset = 0;
+  // Skip ID3v2 tag if present
+  if (buf.length > 10 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
+    const tagSize =
+      ((buf[6] & 0x7f) << 21) |
+      ((buf[7] & 0x7f) << 14) |
+      ((buf[8] & 0x7f) << 7) |
+      (buf[9] & 0x7f);
+    offset = 10 + tagSize;
+  }
+
+  let totalMs = 0;
+  let frames = 0;
+  while (offset + 4 <= buf.length) {
+    if (buf[offset] !== 0xff || (buf[offset + 1] & 0xe0) !== 0xe0) {
+      offset++;
+      continue;
+    }
+    const verBits = (buf[offset + 1] >> 3) & 0x03;
+    const layerBits = (buf[offset + 1] >> 1) & 0x03;
+    const bitrateIdx = (buf[offset + 2] >> 4) & 0x0f;
+    const srIdx = (buf[offset + 2] >> 2) & 0x03;
+    const padding = (buf[offset + 2] >> 1) & 0x01;
+
+    if (verBits === 1 || layerBits !== 1 || bitrateIdx === 0 || bitrateIdx === 15 || srIdx === 3) {
+      offset++;
+      continue;
+    }
+
+    const srTable = sampleRates[verBits];
+    const sampleRate = srTable ? srTable[srIdx] : 0;
+    const bitrateKbps = verBits === 3 ? bitrateV1L3[bitrateIdx] : bitrateV2L3[bitrateIdx];
+    if (!sampleRate || !bitrateKbps) {
+      offset++;
+      continue;
+    }
+
+    const samplesPerFrame = verBits === 3 ? 1152 : 576;
+    const frameLen = Math.floor(((samplesPerFrame / 8) * bitrateKbps * 1000) / sampleRate) + padding;
+    if (frameLen < 16 || offset + frameLen > buf.length) {
+      break;
+    }
+
+    totalMs += (samplesPerFrame / sampleRate) * 1000;
+    frames++;
+    offset += frameLen;
+  }
+
+  if (frames >= 3 && totalMs > 100) {
+    return Math.round(totalMs);
+  }
+  return Math.round((buf.length / Math.max(1000, fallbackBytesPerSec)) * 1000);
+}
+
 async function synthesizeEdgeNeuralTts(
   cleanText: string,
   resolvedLang: "ar" | "ur" | "en",
@@ -1981,8 +2082,8 @@ async function synthesizeEdgeNeuralTts(
       throw new Error("Edge Neural TTS returned empty audio stream");
     }
 
-    // 96 kbps CBR MP3 = 12,000 bytes per second
-    const streamDurationMs = Math.round((combinedMp3.length / 12000) * 1000);
+    // Parse actual MPEG frame headers for accurate MP3 duration (fallback to 96kbps = 12,000 B/s)
+    const streamDurationMs = parseMp3DurationMs(combinedMp3, 12000);
     const lastBoundaryEndMs =
       rawBoundaries.length > 0 ? rawBoundaries[rawBoundaries.length - 1].endMs + 120 : 0;
     const durationMs = Math.max(500, streamDurationMs || lastBoundaryEndMs);
@@ -2038,41 +2139,40 @@ async function synthesizeEdgeNeuralTts(
           bCursor += spanCount;
         }
       } else {
+        // Character-weighted monotonic interpolation anchored to real neural boundary start/end span
         const firstStart = rawBoundaries[0].startMs;
         const lastEnd = Math.max(
-          firstStart + 200,
-          rawBoundaries[rawBoundaries.length - 1].endMs
+          firstStart + 250,
+          rawBoundaries[rawBoundaries.length - 1].endMs,
+          durationMs - 60
         );
-        let accSpoken = 0;
+        const activeSpan = Math.max(200, lastEnd - firstStart);
+        const charWeights = targetWordTokens.map((t, idx) =>
+          Math.max(1.5, (t.spokenForm || t.word).length * 0.8 + spokenCounts[idx] * 1.4)
+        );
+        const totalCharWeight = charWeights.reduce((a, b) => a + b, 0) || 1;
+        let accWeight = 0;
         for (let i = 0; i < targetWordTokens.length; i++) {
           const tok = targetWordTokens[i];
-          const bIdx = Math.min(
-            rawBoundaries.length - 1,
-            Math.floor((accSpoken / totalExpectedSpoken) * rawBoundaries.length)
-          );
-          accSpoken += spokenCounts[i];
-          const nextBIdx = Math.min(
-            rawBoundaries.length - 1,
-            Math.max(
-              bIdx,
-              Math.floor((accSpoken / totalExpectedSpoken) * rawBoundaries.length) - 1
-            )
-          );
-          const sMs =
-            i === 0
-              ? firstStart
-              : Math.max(wordTimings[i - 1].endMs, rawBoundaries[bIdx].startMs);
+          const startRatio = accWeight / totalCharWeight;
+          accWeight += charWeights[i];
+          const endRatio = accWeight / totalCharWeight;
+
+          const interpStart = Math.round(firstStart + startRatio * activeSpan);
+          const interpEnd = Math.round(firstStart + endRatio * activeSpan);
+          const sMs = i === 0 ? firstStart : Math.max(wordTimings[i - 1].endMs, interpStart);
           const eMs =
             i === targetWordTokens.length - 1
               ? lastEnd
-              : Math.max(sMs + 50, rawBoundaries[nextBIdx].endMs);
+              : Math.max(sMs + 50, interpEnd);
+
           wordTimings.push({
             wordId: tok.wordId,
             word: tok.word,
             wordIndex: i,
             startMs: sMs,
             endMs: eMs,
-            confidence: "neural-word-boundary",
+            confidence: "neural-word-boundary-aligned",
           });
         }
       }
@@ -2353,7 +2453,7 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
 
       if (mp3Buffers.length > 0) {
         const combined = Buffer.concat(mp3Buffers);
-        const estDurationMs = Math.max(600, Math.round((combined.length / 4000) * 1000));
+        const estDurationMs = Math.max(600, parseMp3DurationMs(combined, 4000));
         const weights = targetWordTokens.map((t) =>
           Math.max(1.2, (t.spokenForm || t.word).length * 0.85)
         );

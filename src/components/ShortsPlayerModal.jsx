@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { base44 } from "@/api/base44Client";
 import { getAccountEmail, markVideoWatched } from "@/lib/activeUser";
 import { saveLastActiveShortId } from "@/lib/videoDiscovery";
 import { useT } from "@/lib/i18n";
@@ -146,16 +145,12 @@ export default function ShortsPlayerModal({
     };
   }, []);
 
-  // Remember active short in sessionStorage & record activity
+  // Remember active short in sessionStorage & record local watch history
   useEffect(() => {
     if (!currentVideo?.id) return;
     setDescriptionExpanded(false);
     saveLastActiveShortId(currentVideo.id);
     markVideoWatched(getAccountEmail(), currentVideo.id);
-
-    base44.entities.Video.update(currentVideo.id, {
-      views_count: (currentVideo.views_count || 0) + 1,
-    }).catch(() => {});
   }, [currentVideo?.id]);
 
   // Bounded Preloading: Preload strictly ONLY the immediate next short's poster

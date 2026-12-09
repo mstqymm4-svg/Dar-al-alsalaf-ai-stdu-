@@ -126,11 +126,30 @@ function hashOtp(email: string, otp: string): string {
     .digest('hex');
 }
 
-const RUNTIME_OTP_HMAC_SECRET = crypto.randomBytes(32).toString('hex');
+const OTP_SECRET_FILE = path.resolve(process.cwd(), 'runtime-data', '.otp_hmac_secret');
+
+function loadOrCreatePersistentOtpSecret(): string {
+  try {
+    if (fs.existsSync(OTP_SECRET_FILE)) {
+      const existing = fs.readFileSync(OTP_SECRET_FILE, 'utf-8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const dir = path.dirname(OTP_SECRET_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(OTP_SECRET_FILE, generated, { encoding: 'utf-8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const RUNTIME_OTP_HMAC_SECRET = loadOrCreatePersistentOtpSecret();
 
 function getOtpTokenSecret(): string {
   return (
     process.env.OTP_SECRET ||
+    process.env.SESSION_SECRET ||
     process.env.SMTP_PASS ||
     RUNTIME_OTP_HMAC_SECRET
   );
@@ -433,7 +452,7 @@ async function sendMailViaGmailOAuthToken(
 export function logSmtpStatusOnStart() {
   const candidates = getSmtpCandidates();
   if (candidates.length === 0) {
-    console.log('[OTP Service] No server SMTP_PASS in env — using verified Gmail OAuth API delivery for OTP');
+    console.warn('[OTP Service] WARNING: SMTP_PASS / GMAIL_APP_PASSWORD not configured in environment. Email OTP & contact email delivery will return 503 until SMTP credentials are set.');
   } else {
     console.log(
       `[OTP Service] Startup check OK — ${candidates.length} Gmail SMTP account(s) ready (host: smtp.gmail.com, port: 465, secure: true)`
@@ -441,8 +460,10 @@ export function logSmtpStatusOnStart() {
   }
 }
 
-const APP_LOGO_URL =
-  'https://media.base44.com/images/public/69c8e483a69a0d215eee4ef7/d46293c8d_C06AC024-1230-4B65-91B9-B30DDE077171.png';
+const APP_LOGO_URL = `${(
+  process.env.APP_URL ||
+  'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app'
+).replace(/\/+$/, '')}/assets/app-logo.png`;
 
 // Google-style minimalist verification card with the app's official logo
 function createEmailTemplate(otp: string, recipientEmail: string): string {
@@ -575,12 +596,15 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
   }
 
   if (!sendRes.ok) {
+    const isMissingCreds = getSmtpCandidates().length === 0;
     return {
-      status: 401,
+      status: 503,
       data: {
         success: false,
-        requiresGmailAuth: true,
-        error: 'يرجى تأكيد حساب Google لإرسال رمز التحقق إلى بريدك الإلكتروني',
+        code: isMissingCreds ? 'SMTP_NOT_CONFIGURED' : 'SMTP_DELIVERY_FAILED',
+        error: isMissingCreds
+          ? 'خدمة إرسال رموز التحقق عبر البريد غير مفعّلة على الخادم حالياً (SMTP غير مضبوط).'
+          : 'تعذر إرسال رمز التحقق عبر البريد الإلكتروني حالياً، يرجى المحاولة لاحقاً.',
       },
     };
   }

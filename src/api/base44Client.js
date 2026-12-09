@@ -26,7 +26,7 @@ import {
 import firebaseConfig from "../../firebase-applet-config.json";
 import * as offlineDB from "@/lib/offlineDB";
 import { sendGmailMessage } from "@/lib/gmailService";
-import { apiUrl, getApiCandidateUrls, IS_NATIVE_APP } from "@/lib/apiBase";
+import { apiUrl, getApiCandidateUrls, getAuthHeaders, IS_NATIVE_APP } from "@/lib/apiBase";
 
 import seedBooks from "../../data-export/Books.json";
 import seedVideos from "../../data-export/Videos.json";
@@ -809,6 +809,7 @@ async function fetchServerCatalogStore(collectionName) {
     try {
       const res = await fetch(url, {
         cache: "no-store",
+        headers: getAuthHeaders(),
         signal: controller ? controller.signal : undefined,
       });
       if (timer) clearTimeout(timer);
@@ -862,7 +863,7 @@ async function saveBatchToServerCatalogStore(collectionName, items) {
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payloadItems.length === 1 ? { item: payloadItems[0] } : { items: payloadItems }),
         signal: controller ? controller.signal : undefined,
       });
@@ -900,6 +901,7 @@ async function deleteFromServerCatalogStore(collectionName, docId) {
     try {
       const res = await fetch(url, {
         method: "DELETE",
+        headers: getAuthHeaders(),
         signal: controller ? controller.signal : undefined,
       });
       if (timer) clearTimeout(timer);
@@ -3061,8 +3063,11 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
     const querySuffix = cleanTitle ? `?title=${encodeURIComponent(cleanTitle)}` : "";
     const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
     for (const diskUrl of candidateUrls) {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
       try {
-        const diskRes = await fetch(diskUrl);
+        const diskRes = await fetch(diskUrl, { signal: controller ? controller.signal : undefined });
+        if (timer) clearTimeout(timer);
         if (diskRes.ok) {
           const ct = (diskRes.headers.get("content-type") || "").toLowerCase();
           if (ct.includes("text/html")) continue;
@@ -3074,7 +3079,9 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
             return repairedDisk;
           }
         }
-      } catch {}
+      } catch {
+        if (timer) clearTimeout(timer);
+      }
     }
   } catch {}
 
@@ -3563,7 +3570,7 @@ export async function deleteFirestorePdfChunks(pdfUrl) {
   const fileId = sanitizeId(String(pdfUrl).slice(FIRESTORE_PDF_PREFIX.length), "pdf");
   // Delete from server disk storage (/api/book-pdf/:fileId)
   for (const url of getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}`)) {
-    fetch(url, { method: "DELETE" }).catch(() => {});
+    fetch(url, { method: "DELETE", headers: getAuthHeaders() }).catch(() => {});
   }
   if (!canAttemptFirestoreRead() || !canAttemptFirestoreWrite()) return;
   try {
@@ -3607,7 +3614,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       try {
         const res = await fetch(uploadUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/pdf" },
+          headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
           body: buffer,
         });
         if (res.ok) {

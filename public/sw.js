@@ -1,8 +1,8 @@
-/* Dar Al Uloom — offline service worker (app shell + assets) */
-/* v2: same-origin assets are network-first so every publish reaches users
-   immediately; cross-origin fonts/images stay cache-first for offline. */
-const SHELL = "dau-shell-v2";
-const ASSETS = "dau-assets-v2";
+/* DAR AL TAWHID — offline service worker (app shell + assets) */
+/* v5: strict navigate-only HTML fallback (never returns HTML for JS/CSS/media),
+   bypasses /.well-known/ and /api/, network-first for same-origin code. */
+const SHELL = "dau-shell-v5";
+const ASSETS = "dau-assets-v5";
 
 // App shell: the HTML entry so the app can boot with no network at all.
 self.addEventListener("install", (event) => {
@@ -22,12 +22,12 @@ self.addEventListener("activate", (event) => {
 });
 
 const isAsset = (url) =>
-  /\.(js|css|woff2?|ttf|otf|png|jpe?g|svg|webp|gif|ico)$/i.test(url.pathname) ||
+  /\.(js|mjs|css|woff2?|ttf|otf|png|jpe?g|svg|webp|gif|ico)$/i.test(url.pathname) ||
   url.pathname.startsWith("/assets/");
 
 const cacheAndReturn = (cacheName, req, res) => {
-  if (res.ok || res.type === "opaque") {
-    caches.open(cacheName).then((c) => c.put(req, res.clone()));
+  if (res && (res.ok || res.type === "opaque")) {
+    caches.open(cacheName).then((c) => c.put(req, res.clone())).catch(() => {});
   }
   return res;
 };
@@ -38,15 +38,23 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache API / auth traffic — data offline is served from IndexedDB.
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/functions/")) return;
+  // Never intercept API, auth, functions, or TWA Digital Asset Links verification traffic
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/functions/") ||
+    url.pathname.startsWith("/.well-known/")
+  ) {
+    return;
+  }
 
-  // Page navigations: network first, fall back to the cached shell.
+  // Page navigations ONLY: network first, fall back to cached HTML shell when offline.
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          caches.open(SHELL).then((c) => c.put("/index.html", res.clone()));
+          if (res.ok) {
+            caches.open(SHELL).then((c) => c.put("/index.html", res.clone())).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match("/index.html"))
@@ -55,13 +63,14 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isAsset(url)) {
-    // Same origin (app code): network first — a new publish must always win,
-    // the cache is only the offline fallback.
+    // Same origin (app code & static assets): network first — NEVER return index.html for missing JS/CSS/images!
     if (url.origin === self.location.origin) {
       event.respondWith(
         fetch(req)
           .then((res) => cacheAndReturn(ASSETS, req, res))
-          .catch(() => caches.match(req).then((hit) => hit || caches.match("/index.html")))
+          .catch(() =>
+            caches.match(req).then((hit) => hit || new Response("", { status: 503, statusText: "Offline" }))
+          )
       );
       return;
     }
@@ -72,7 +81,7 @@ self.addEventListener("fetch", (event) => {
           hit ||
           fetch(req)
             .then((res) => cacheAndReturn(ASSETS, req, res))
-            .catch(() => hit)
+            .catch(() => new Response("", { status: 503, statusText: "Offline" }))
       )
     );
   }

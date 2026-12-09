@@ -5,7 +5,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
 import {
   getSetting,
   setSetting,
@@ -40,7 +40,9 @@ export default function DevContactSettings() {
   const loadIncomingMessages = async () => {
     setLoadingMessages(true);
     try {
-      const res = await fetch(apiUrl("/api/catalog-store/contact_messages"));
+      const res = await fetch(apiUrl("/api/catalog-store/contact_messages"), {
+        headers: getAuthHeaders(),
+      });
       const data = await res.json().catch(() => ({}));
       if (data?.ok && Array.isArray(data.items)) {
         setMessages(data.items);
@@ -72,6 +74,7 @@ export default function DevContactSettings() {
     try {
       const res = await fetch(apiUrl(`/api/catalog-store/contact_messages/${encodeURIComponent(msgId)}`), {
         method: "DELETE",
+        headers: getAuthHeaders(),
       });
       if (res.ok) {
         setMessages((prev) => prev.filter((m) => m.id !== msgId));

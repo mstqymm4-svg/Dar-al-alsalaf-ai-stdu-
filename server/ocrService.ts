@@ -775,18 +775,47 @@ export function detectIsUrduScriptServer(text: string): boolean {
   return urduScore >= arabicScore;
 }
 
-// ─── Persistent Tesseract.js Worker Pool (`urd+ara`) ───
+// ─── Persistent Tesseract.js Worker Pool (`urd+ara+eng`) with Serialized Queue ───
 
 let _tesseractWorkerPromise: Promise<any> | null = null;
+let _tesseractQueue: Promise<any> = Promise.resolve();
 
 export async function getTesseractOcrWorker() {
   if (!_tesseractWorkerPromise) {
-    _tesseractWorkerPromise = Tesseract.createWorker("urd+ara").catch((err) => {
+    _tesseractWorkerPromise = Tesseract.createWorker("urd+ara+eng").catch((err) => {
       _tesseractWorkerPromise = null;
       throw err;
     });
   }
   return _tesseractWorkerPromise;
+}
+
+function runTesseractRecognizeSerialized(imgBuffer: Buffer, timeoutMs = 25000): Promise<any> {
+  const run = async () => {
+    const worker = await getTesseractOcrWorker();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        worker.recognize(imgBuffer, {}, { blocks: true, tsv: true }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("OCR_TIMEOUT")), timeoutMs);
+        }),
+      ]);
+    } catch (err) {
+      // Reset worker if timed out or crashed so subsequent pages recover cleanly
+      if (String((err as any)?.message || "").includes("OCR_TIMEOUT")) {
+        const oldPromise = _tesseractWorkerPromise;
+        _tesseractWorkerPromise = null;
+        oldPromise?.then((w) => w?.terminate?.()).catch(() => {});
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const next = _tesseractQueue.then(run, run);
+  _tesseractQueue = next.catch(() => {});
+  return next;
 }
 
 function detectIsEnglishScriptServer(text: string): boolean {
@@ -857,12 +886,7 @@ export async function processPdfImageOcr({
   void mimeType;
   try {
     const imgBuffer = Buffer.from(cleanBase64, "base64");
-    const worker = await getTesseractOcrWorker();
-    const tessResult = await worker.recognize(
-      imgBuffer,
-      {},
-      { blocks: true, tsv: true }
-    );
+    const tessResult = await runTesseractRecognizeSerialized(imgBuffer, 25000);
 
     const structuredBlocks: OcrCleanedBlock[] = [];
     const rawBlocks = Array.isArray(tessResult?.data?.blocks)

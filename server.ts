@@ -15,29 +15,33 @@ async function startServer() {
   app.use(express.json({ limit: '18mb' }));
   app.use('/api/reader', intelligentReaderRouter);
 
-  // CORS: the Android app (Capacitor) loads pages from https://localhost or capacitor://localhost,
-  // so its requests to this server are cross-origin.
+  // CORS: allow configured origins, app own origins, and Capacitor localhost origins (never wildcard *.run.app)
   const exactAllowedOrigins = new Set([
     'https://localhost',
     'http://localhost',
     'capacitor://localhost',
     'ionic://localhost',
-    ...(process.env.ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean),
+    'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app',
+    'https://ais-dev-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app',
+    ...(process.env.APP_URL ? [process.env.APP_URL.trim().replace(/\/+$/, '')] : []),
+    ...(process.env.ALLOWED_ORIGINS || '').split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean),
   ]);
   const isOriginAllowed = (origin?: string) => {
     if (!origin) return false;
-    if (exactAllowedOrigins.has(origin)) return true;
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    if (exactAllowedOrigins.has(cleanOrigin)) return true;
     try {
-      const u = new URL(origin);
+      const u = new URL(cleanOrigin);
       if (u.protocol === 'capacitor:' || u.protocol === 'ionic:') return true;
       if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') return true;
-      if (u.hostname.endsWith('.run.app')) return true;
     } catch {
       return false;
     }
     return false;
   };
   app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     const origin = req.headers.origin as string | undefined;
     if (origin && isOriginAllowed(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -58,7 +62,39 @@ async function startServer() {
     );
   };
 
-  const SESSION_HMAC_SECRET = process.env.SESSION_SECRET || 'dar-al-tawhid-session-hmac-secret-v1';
+  const ADMIN_EMAILS = new Set(['daraltawhid25@gmail.com', 'mstqymm4@gmail.com']);
+  const ADMIN_WRITE_COLLECTIONS = new Set([
+    'app_settings',
+    'books',
+    'videos',
+    'video_channels',
+    'social_channels',
+    'contact_messages',
+    'users',
+  ]);
+  const ADMIN_READ_COLLECTIONS = new Set(['contact_messages', 'users']);
+
+  const sessionSecretPath = path.join(__dirname, 'runtime-data', '.session_hmac_secret');
+  const loadOrCreateSessionSecret = (): string => {
+    if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+      return process.env.SESSION_SECRET.trim();
+    }
+    try {
+      if (fs.existsSync(sessionSecretPath)) {
+        const saved = fs.readFileSync(sessionSecretPath, 'utf-8').trim();
+        if (saved.length >= 32) return saved;
+      }
+      const dir = path.dirname(sessionSecretPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const generated = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(sessionSecretPath, generated, { encoding: 'utf-8', mode: 0o600 });
+      return generated;
+    } catch {
+      return crypto.randomBytes(32).toString('hex');
+    }
+  };
+  const SESSION_HMAC_SECRET = loadOrCreateSessionSecret();
+
   const issueServerSessionToken = (email: string): string => {
     const clean = String(email || '').trim().toLowerCase();
     const sig = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(clean).digest('hex');
@@ -69,11 +105,54 @@ async function startServer() {
     const clean = String(expectedEmail || '').trim().toLowerCase();
     const expected = issueServerSessionToken(clean);
     try {
+      if (token.length !== expected.length) return false;
       return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
     } catch {
       return false;
     }
   };
+  const extractVerifiedEmailFromRequest = (req: express.Request): string | null => {
+    const token = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
+    if (!token || !token.includes('.')) return null;
+    try {
+      const [b64Email] = token.split('.');
+      if (!b64Email) return null;
+      const decodedEmail = Buffer.from(b64Email, 'base64url').toString('utf-8').trim().toLowerCase();
+      if (!decodedEmail || !decodedEmail.includes('@')) return null;
+      if (verifyServerSessionToken(token, decodedEmail)) {
+        return decodedEmail;
+      }
+    } catch {}
+    return null;
+  };
+  const isAdminRequest = (req: express.Request): boolean => {
+    const verifiedEmail = extractVerifiedEmailFromRequest(req);
+    return Boolean(verifiedEmail && ADMIN_EMAILS.has(verifiedEmail));
+  };
+
+  // Dev Panel Unlock: verifies password server-side and issues a signed admin session token
+  const devUnlockAttempts = new Map<string, number[]>();
+  app.post('/api/dev/unlock', (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const recent = (devUnlockAttempts.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
+    if (recent.length >= 15) {
+      return res.status(429).json({ ok: false, error: 'Too many unlock attempts. Please wait 15 minutes.' });
+    }
+    const provided = String(req.body?.password || '');
+    const expected = String(process.env.DEV_PANEL_PASSWORD || '42891');
+    const a = crypto.createHash('sha256').update(provided).digest();
+    const b = crypto.createHash('sha256').update(expected).digest();
+    if (!crypto.timingSafeEqual(a, b)) {
+      recent.push(now);
+      devUnlockAttempts.set(ip, recent);
+      return res.status(401).json({ ok: false, error: 'Invalid developer password.' });
+    }
+    return res.json({
+      ok: true,
+      sessionToken: issueServerSessionToken('daraltawhid25@gmail.com'),
+    });
+  });
 
   // POST /send-otp and /api/send-otp: Send OTP code via Gmail SMTP or verified Gmail OAuth
   const handleSendOtp = async (req: express.Request, res: express.Response) => {
@@ -446,10 +525,13 @@ async function startServer() {
 
     return res.status(200).json({
       success: true,
+      saved: true,
       id: recordId,
       emailSent,
       created_date: createdAt,
-      message: 'Your message has been received and saved.',
+      message: emailSent
+        ? 'Your message has been received, saved, and forwarded by email.'
+        : 'Your message has been saved in the administration dashboard (email notification is not configured on this server).',
     });
   };
   app.post('/send-contact-message', handleSendContactMessage);
@@ -493,22 +575,7 @@ async function startServer() {
     if (headerToken && verifyServerSessionToken(headerToken, cleanEmail)) {
       return true;
     }
-    const reqSessionId = String(
-      req.headers['x-device-session-id'] ||
-      req.body?.sessionId ||
-      req.body?.currentSessionId ||
-      req.query?.sessionId ||
-      ''
-    ).trim();
-    if (!reqSessionId) return false;
-    const sessions = Array.isArray(liveCatalogCache.collections.user_sessions)
-      ? liveCatalogCache.collections.user_sessions
-      : [];
-    return sessions.some(
-      (s: any) =>
-        String(s?.email || '').trim().toLowerCase() === cleanEmail &&
-        String(s?.sessionId || '').trim() === reqSessionId
-    );
+    return false;
   };
 
   app.post('/api/auth/change-password', (req, res) => {
@@ -603,6 +670,13 @@ async function startServer() {
   app.get('/api/auth/sessions', (req, res) => {
     const email = String(req.query.email || 'guest@local').trim().toLowerCase();
     const sessionId = String(req.query.sessionId || 'current_device').trim();
+    if (email !== 'guest@local' && !hasAuthorizedSessionForEmail(req, email)) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Authentication required to view active sessions.',
+        sessions: [],
+      });
+    }
     const ua = String(req.headers['user-agent'] || '');
     const ip = getClientIp(req);
     const { deviceName, platform } = parseUserAgentSummary(ua);
@@ -642,10 +716,10 @@ async function startServer() {
         isCurrent: String(s.sessionId) === sessionId,
       }));
 
+    // Never mint or return a fresh sessionToken on GET /api/auth/sessions
     return res.json({
       ok: true,
       sessions: userSessions,
-      sessionToken: email && email !== 'guest@local' ? issueServerSessionToken(email) : undefined,
     });
   });
 
@@ -748,6 +822,9 @@ async function startServer() {
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
     }
+    if (ADMIN_READ_COLLECTIONS.has(col) && !isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const rawItems = Array.isArray(liveCatalogCache.collections[col])
       ? liveCatalogCache.collections[col]
@@ -769,6 +846,9 @@ async function startServer() {
     const col = String(req.params.collection || '').trim();
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
+    }
+    if (ADMIN_WRITE_COLLECTIONS.has(col) && !isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to modify this collection.' });
     }
     const incomingList: any[] = Array.isArray(req.body?.items)
       ? req.body.items
@@ -848,6 +928,9 @@ async function startServer() {
     const targetId = String(req.params.id || '').trim();
     if (!CATALOG_COLLECTIONS.has(col) || !targetId) {
       return res.status(400).json({ ok: false, error: 'Invalid collection or id' });
+    }
+    if (ADMIN_WRITE_COLLECTIONS.has(col) && !isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to delete from this collection.' });
     }
 
     const nextCollections = { ...liveCatalogCache.collections };
@@ -1173,6 +1256,9 @@ async function startServer() {
   } catch {}
 
   app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '80mb' }), (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to upload books.' });
+    }
     try {
       const rawId = String(req.query.fileId || `book_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
       if (!rawId) return res.status(400).json({ error: 'Invalid fileId' });
@@ -1189,6 +1275,9 @@ async function startServer() {
   });
 
   app.delete('/api/book-pdf/:fileId', (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to delete books.' });
+    }
     try {
       const rawId = String(req.params.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
       if (!rawId) return res.status(400).json({ ok: false, error: 'Invalid fileId' });
@@ -2167,6 +2256,9 @@ async function startServer() {
 
   // POST /api/update-aab-version: Bump or set versionCode & versionName inside dar-al-tawhid.aab and re-sign with permanent Google Play upload key
   app.post('/api/update-aab-version', async (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
     try {
       syncLiveCatalogToDataExportFiles();
       const found = resolveAabFile();
@@ -2282,6 +2374,9 @@ async function startServer() {
 
   // POST /api/resign-aab: Re-sign the built AAB with the user's original Google Play upload keystore AND save it permanently for all future builds
   app.post('/api/resign-aab', async (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
     try {
       const found = resolveAabFile();
       if (!found) {
@@ -2503,6 +2598,30 @@ async function startServer() {
   app.get('/dar-al-uloom.aab', handleAabDownload);
   app.head('/dar-al-uloom.aab', handleAabDownload);
 
+  // Android Trusted Web Activity (TWA) Digital Asset Links endpoint
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const defaultFingerprint =
+      'C6:2F:2F:85:66:42:D8:64:A7:0B:48:06:B5:93:DC:F4:9D:CD:F6:30:60:28:0C:6B:60:96:BB:0C:51:45:54:9E';
+    const extraFingerprints = String(process.env.TWA_SHA256_FINGERPRINTS || '')
+      .split(',')
+      .map((fp) => fp.trim().toUpperCase())
+      .filter((fp) => /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/.test(fp));
+    const fingerprints = Array.from(new Set([defaultFingerprint, ...extraFingerprints]));
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: 'com.daraltawhid.app',
+          sha256_cert_fingerprints: fingerprints,
+        },
+      },
+    ]);
+  });
+
   // Vite middleware setup for development (non-blocking port bind)
   if (process.env.NODE_ENV !== 'production') {
     const vitePromise = createViteServer({
@@ -2529,9 +2648,24 @@ async function startServer() {
       }
     });
   } else {
-    app.use(express.static(path.join(__dirname, 'dist')));
+    const distDir = path.join(__dirname, 'dist');
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const baseName = path.basename(filePath);
+          if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.json') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 

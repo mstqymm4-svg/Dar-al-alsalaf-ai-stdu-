@@ -142,28 +142,17 @@ export default function VerifyEmail() {
         return;
       }
 
-      // Only allow direct sign-in fallback for non-admin accounts in standalone Android AAB or unconfigured SMTP
-      if (!isProtectedAdminEmail(targetEmail) && (IS_NATIVE_APP || data?.requiresGmailAuth)) {
-        await completeSignInSession(targetEmail, "", "", false);
-        setSwitchingAccount(false);
-        setStep("success");
-        toast.success(t.evSuccess);
-        return;
-      }
-
-      const errText = status === 400 ? t.invalidEmail : t.sendFailed;
+      const errText =
+        status === 400
+          ? t.invalidEmail
+          : data?.code === "SMTP_NOT_CONFIGURED"
+          ? data.error || t.sendFailed
+          : data?.error || t.sendFailed;
       setErrorMsg(errText);
       toast.error(errText);
     } catch {
-      if (IS_NATIVE_APP && !isProtectedAdminEmail(targetEmail)) {
-        await completeSignInSession(targetEmail, "", "", false);
-        setSwitchingAccount(false);
-        setStep("success");
-        toast.success(t.evSuccess);
-      } else {
-        setErrorMsg(t.serverConnError);
-        toast.error(t.serverConnError);
-      }
+      setErrorMsg(t.serverConnError);
+      toast.error(t.serverConnError);
     } finally {
       setLoading(false);
     }
@@ -197,27 +186,15 @@ export default function VerifyEmail() {
         return;
       }
 
-      if (!isProtectedAdminEmail(targetEmail) && (IS_NATIVE_APP || data?.requiresGmailAuth)) {
-        await completeSignInSession(targetEmail, "", "", false);
-        setSwitchingAccount(false);
-        setStep("success");
-        toast.success(t.evSuccess);
-        return;
-      }
-
-      const errText = t.sendFailed;
+      const errText =
+        data?.code === "SMTP_NOT_CONFIGURED"
+          ? data.error || t.sendFailed
+          : data?.error || t.sendFailed;
       setErrorMsg(errText);
       toast.error(errText);
     } catch {
-      if (IS_NATIVE_APP && !isProtectedAdminEmail(targetEmail)) {
-        await completeSignInSession(targetEmail, "", "", false);
-        setSwitchingAccount(false);
-        setStep("success");
-        toast.success(t.evSuccess);
-      } else {
-        setErrorMsg(t.serverConnError);
-        toast.error(t.serverConnError);
-      }
+      setErrorMsg(t.serverConnError);
+      toast.error(t.serverConnError);
     } finally {
       setLoading(false);
     }

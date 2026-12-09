@@ -98,23 +98,30 @@ export default function SecurityPrivacyPage() {
 
     setLoadingSessions(true);
     try {
+      const storedToken = getStoredSessionToken();
       const sRes = await fetch(
         apiUrl(
           `/api/auth/sessions?email=${encodeURIComponent(
             em || "guest@local"
           )}&sessionId=${encodeURIComponent(sessionId)}`
-        )
+        ),
+        {
+          headers: storedToken
+            ? {
+                "X-Session-Token": storedToken,
+                "X-Device-Session-Id": sessionId,
+              }
+            : { "X-Device-Session-Id": sessionId },
+        }
       );
       const sData = await sRes.json().catch(() => ({}));
-      if (sData.ok && Array.isArray(sData.sessions)) {
+      if (sRes.ok && sData.ok && Array.isArray(sData.sessions)) {
         setSessions(sData.sessions);
-        if (sData.sessionToken) {
-          try {
-            localStorage.setItem("dau_session_token", sData.sessionToken);
-          } catch {}
-        }
+      } else {
+        setSessions([]);
       }
     } catch {
+      setSessions([]);
     } finally {
       setLoadingSessions(false);
     }

@@ -216,7 +216,10 @@ export default function ProBookViewer({
     return () => {
       unsub?.();
       try {
-        const allowBgAudio = localStorage.getItem("dau_reader_bg_audio") === "1";
+        const readerSettings = loadReaderSettings();
+        const allowBgAudio =
+          Boolean(readerSettings?.backgroundReadingEnabled) ||
+          localStorage.getItem("dau_reader_bg_audio") === "1";
         if (!allowBgAudio) {
           intelligentAudioEngine.pause("immediate");
         }

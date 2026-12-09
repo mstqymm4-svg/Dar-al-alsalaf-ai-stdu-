@@ -16,8 +16,10 @@ import { base44 } from "@/api/base44Client";
 import { useT } from "@/lib/i18n";
 import { getSetting, subscribeToSettings } from "@/lib/settingsStore";
 import { getAccountEmail } from "@/lib/activeUser";
-import { apiUrl } from "@/lib/apiBase";
+import { fetchApiJson } from "@/lib/apiBase";
 import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
+
+const CONTACT_DRAFT_KEY = "dau_contact_draft_v1";
 
 const SUBJECT_CATEGORIES = [
   { id: "General Inquiry", labelKey: "contactCatGeneral" },
@@ -30,14 +32,38 @@ const SUBJECT_CATEGORIES = [
 export default function Contact() {
   const t = useT();
 
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [category, setCategory] = useState("General Inquiry");
-  const [message, setMessage] = useState("");
+  const loadDraft = () => {
+    try {
+      const raw = localStorage.getItem(CONTACT_DRAFT_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const initialDraft = loadDraft();
+
+  const [name, setName] = useState(() => initialDraft?.name || "");
+  const [email, setEmail] = useState(() => initialDraft?.email || "");
+  const [category, setCategory] = useState(() => initialDraft?.category || "General Inquiry");
+  const [message, setMessage] = useState(() => initialDraft?.message || "");
   const [sending, setSending] = useState(false);
   const [formError, setFormError] = useState("");
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [, setSettingsTick] = useState(0);
+
+  // Persist unsent message draft so users never lose text on network retry or app switch
+  useEffect(() => {
+    try {
+      if (message.trim()) {
+        localStorage.setItem(
+          CONTACT_DRAFT_KEY,
+          JSON.stringify({ name, email, category, message })
+        );
+      } else {
+        localStorage.removeItem(CONTACT_DRAFT_KEY);
+      }
+    } catch {}
+  }, [name, email, category, message]);
 
   // Pre-fill full name and email if user is logged in & subscribe to live contact settings
   useEffect(() => {
@@ -182,28 +208,33 @@ export default function Contact() {
         SUBJECT_CATEGORIES[0];
       const subjectLine = `[DAR AL TAWHID — ${selectedCat.id}]: ${name.trim()}`;
 
-      const response = await fetch(apiUrl("/api/send-contact-message"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
+      const { ok, data } = await fetchApiJson(
+        "/api/send-contact-message",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            name: name.trim(),
+            email: email.trim(),
+            category: selectedCat.id,
+            subject: subjectLine,
+            message: message.trim(),
+          }),
         },
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          category: selectedCat.id,
-          subject: subjectLine,
-          message: message.trim(),
-        }),
-      });
+        15000
+      );
 
-      const data = await response.json().catch(() => ({}));
-
-      if (response.ok && data.success) {
+      if (ok && data?.success) {
         setSubmittedSuccess(true);
         setMessage("");
+        try {
+          localStorage.removeItem(CONTACT_DRAFT_KEY);
+        } catch {}
         toast.success(t.contactSent);
       } else {
-        const errorMsg = data.error || t.contactSendError;
+        const errorMsg = data?.error || t.contactSendError;
         setFormError(errorMsg);
         toast.error(errorMsg);
       }
