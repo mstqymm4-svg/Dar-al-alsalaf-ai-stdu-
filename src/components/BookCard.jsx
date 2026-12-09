@@ -2,7 +2,7 @@ import { memo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Heart, Star, BookOpen, BookMarked } from "lucide-react";
 import { useT } from "@/lib/i18n";
-import { catLabel, bookLangLabel } from "@/lib/i18n-terms";
+import { catLabel } from "@/lib/i18n-terms";
 import SmartImage from "./SmartImage";
 
 const categoryColors = {
@@ -87,11 +87,6 @@ const BookCard = memo(function BookCard({ book, isFavorite, onToggleFavorite }) 
                 {catLabel(book.category, t.langCode)}
               </span>
             )}
-            {book.language && (
-              <span className="inline-block text-[10px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
-                {bookLangLabel(book.language, t.langCode)}
-              </span>
-            )}
           </div>
           <h3
             className="font-bold text-foreground text-sm leading-loose line-clamp-2 mb-1.5 pt-0.5 group-hover:text-primary transition-colors"
@@ -100,7 +95,7 @@ const BookCard = memo(function BookCard({ book, isFavorite, onToggleFavorite }) 
             {book.title}
           </h3>
           <p
-            className="text-xs text-muted-foreground line-clamp-1"
+            className="text-xs text-muted-foreground leading-loose pb-1 truncate"
             style={{ fontFamily: "var(--font-title, var(--font-heading, inherit))" }}>
             
             {book.author}

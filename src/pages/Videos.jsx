@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
-  Search, Video, Tv, Clock, Play, Heart, Share2,
+  Search, Video, Tv, Clock, Play, Heart,
   Filter, X, ExternalLink, Film, Flame, Shuffle
 } from "lucide-react";
 import { toast } from "sonner";
@@ -449,15 +449,6 @@ export default function Videos() {
                     onClick={() => toggleFavorite(featuredVideo.id)}
                   >
                     <Heart className={`w-5 h-5 ${favorites.includes(featuredVideo.id) ? "fill-red-500 text-red-500" : ""}`} />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    className="h-11 w-11 rounded-xl border-border bg-card/80 hover:bg-card"
-                    title={t.share || "مشاركة"}
-                    onClick={() => handleShare(featuredVideo)}
-                  >
-                    <Share2 className="w-5 h-5" />
                   </Button>
                 </div>
               </div>

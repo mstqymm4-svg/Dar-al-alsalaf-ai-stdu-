@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Check, Languages, Globe } from "lucide-react";
+import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { useT, TRANSLATIONS } from "@/lib/i18n";
 import { setSetting } from "@/lib/settingsStore";
@@ -125,10 +125,6 @@ export default function LanguagePage() {
                     <h2 className="text-lg sm:text-xl font-bold text-foreground truncate">
                       {item.nativeName}
                     </h2>
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground mt-0.5">
-                      <Globe className="w-3.5 h-3.5 text-primary shrink-0" />
-                      <span>{item.identifier}</span>
-                    </span>
                   </div>
                 </div>
 
@@ -143,25 +139,9 @@ export default function LanguagePage() {
                   <Check className="w-4 h-4 stroke-[2.5]" />
                 </div>
               </div>
-
-              <div className="pt-3 border-t border-border/70 flex items-center justify-between gap-2 w-full">
-                <span className="text-xs text-muted-foreground truncate">
-                  {item.sampleText}
-                </span>
-                {isSelected && (
-                  <span className="px-2.5 py-0.5 rounded-lg bg-primary/15 text-primary text-xs font-bold shrink-0">
-                    {t.langActiveBadge}
-                  </span>
-                )}
-              </div>
             </button>
           );
         })}
-      </div>
-
-      <div className="p-4 rounded-2xl bg-muted/40 border border-border flex items-center gap-3 text-xs text-muted-foreground">
-        <Languages className="w-4 h-4 text-primary shrink-0" />
-        <span>{t.langLayoutLockedNote}</span>
       </div>
     </div>
   );

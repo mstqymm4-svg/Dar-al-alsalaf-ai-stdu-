@@ -408,7 +408,7 @@ export default function Books() {
                         {book.title}
                       </h3>
                       {book.author && (
-                        <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">
+                        <p className="text-xs text-muted-foreground leading-loose pb-0.5 truncate mt-0.5">
                           {book.author}
                         </p>
                       )}
