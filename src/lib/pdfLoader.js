@@ -250,6 +250,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
       const oldestKey = activeDocuments.keys().next().value;
       const oldestDoc = activeDocuments.get(oldestKey);
       activeDocuments.delete(oldestKey);
+      evictPageTextForDoc(oldestDoc);
       try {
         oldestDoc.destroy();
       } catch {}
@@ -315,12 +316,26 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
   }
 }
 
+function evictPageTextForDoc(doc) {
+  const docId = doc?.fingerprints?.[0];
+  if (!docId) return;
+  const prefix = `${docId}_p`;
+  for (const key of Array.from(pageTextCache.keys())) {
+    if (key.startsWith(prefix)) {
+      pageTextCache.delete(key);
+    }
+  }
+}
+
 export async function extractPageText(pdf, pageNum) {
   if (!pdf || !pageNum) return "";
   const docId = pdf?.fingerprints?.[0] || "doc";
   const cacheKey = `${docId}_p${pageNum}`;
   if (pageTextCache.has(cacheKey)) {
-    return pageTextCache.get(cacheKey);
+    const val = pageTextCache.get(cacheKey);
+    pageTextCache.delete(cacheKey);
+    pageTextCache.set(cacheKey, val);
+    return val;
   }
   try {
     const page = await pdf.getPage(pageNum);
@@ -330,7 +345,7 @@ export async function extractPageText(pdf, pageNum) {
       .join(" ")
       .replace(/\s+/g, " ")
       .trim();
-    if (pageTextCache.size > 500) {
+    if (pageTextCache.size > 300) {
       const firstKey = pageTextCache.keys().next().value;
       pageTextCache.delete(firstKey);
     }
@@ -354,6 +369,7 @@ export function releasePdfDocument(url) {
   const doc = activeDocuments.get(url);
   if (doc) {
     activeDocuments.delete(url);
+    evictPageTextForDoc(doc);
     try {
       doc.destroy();
     } catch {}

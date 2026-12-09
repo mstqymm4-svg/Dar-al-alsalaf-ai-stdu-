@@ -279,13 +279,35 @@ export async function getSettingValue(key) {
 }
 
 // ─── Image helper ─────────────────────────────────────────────────────────────
+const _imageBlobUrlCache = new Map();
+const MAX_IMAGE_BLOB_URLS = 150;
+
 /**
- * Get an image URL — returns blob URL if cached offline, or original URL if online.
+ * Get an image URL — returns cached blob URL if cached offline, or original URL if online.
+ * Reuses blob URLs via bounded LRU cache and revokes evicted URLs to prevent memory leaks.
  */
 export async function getImageUrl(originalUrl) {
   if (!originalUrl) return null;
+  if (_imageBlobUrlCache.has(originalUrl)) {
+    const existing = _imageBlobUrlCache.get(originalUrl);
+    _imageBlobUrlCache.delete(originalUrl);
+    _imageBlobUrlCache.set(originalUrl, existing);
+    return existing;
+  }
   const cached = await db.getCachedImage(originalUrl);
-  if (cached) return URL.createObjectURL(cached.blob);
+  if (cached && cached.blob) {
+    const blobUrl = URL.createObjectURL(cached.blob);
+    if (_imageBlobUrlCache.size >= MAX_IMAGE_BLOB_URLS) {
+      const oldestKey = _imageBlobUrlCache.keys().next().value;
+      const oldestUrl = _imageBlobUrlCache.get(oldestKey);
+      _imageBlobUrlCache.delete(oldestKey);
+      if (oldestUrl) {
+        try { URL.revokeObjectURL(oldestUrl); } catch {}
+      }
+    }
+    _imageBlobUrlCache.set(originalUrl, blobUrl);
+    return blobUrl;
+  }
   return originalUrl;
 }
 
@@ -348,11 +370,15 @@ export async function syncPendingFavorites(userEmail) {
  * Get all books — from fast memory/cache + background sync.
  */
 export async function getBooks() {
+  const filterPublished = (arr) =>
+    (Array.isArray(arr) ? arr : []).filter(
+      (b) => b && (!b.status || b.status === "published")
+    );
   try {
     const list = await entities.Book.list('-created_date', 1000);
-    return Array.isArray(list) ? list : [];
+    return filterPublished(list);
   } catch (e) {
-    return (await db.getCachedBooks()) || [];
+    return filterPublished(await db.getCachedBooks());
   }
 }
 

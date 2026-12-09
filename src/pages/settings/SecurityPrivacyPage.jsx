@@ -108,6 +108,11 @@ export default function SecurityPrivacyPage() {
       const sData = await sRes.json().catch(() => ({}));
       if (sData.ok && Array.isArray(sData.sessions)) {
         setSessions(sData.sessions);
+        if (sData.sessionToken) {
+          try {
+            localStorage.setItem("dau_session_token", sData.sessionToken);
+          } catch {}
+        }
       }
     } catch {
     } finally {
@@ -118,6 +123,14 @@ export default function SecurityPrivacyPage() {
   useEffect(() => {
     loadSecurityData();
   }, []);
+
+  const getStoredSessionToken = () => {
+    try {
+      return localStorage.getItem("dau_session_token") || "";
+    } catch {
+      return "";
+    }
+  };
 
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
@@ -148,11 +161,17 @@ export default function SecurityPrivacyPage() {
     try {
       const res = await fetch(apiUrl("/api/auth/change-password"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": getStoredSessionToken(),
+          "X-Device-Session-Id": sessionId,
+        },
         body: JSON.stringify({
           email: accountEmail,
           currentPassword,
           newPassword,
+          sessionId,
+          sessionToken: getStoredSessionToken(),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -182,10 +201,15 @@ export default function SecurityPrivacyPage() {
     try {
       const res = await fetch(apiUrl("/api/auth/revoke-sessions"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": getStoredSessionToken(),
+          "X-Device-Session-Id": sessionId,
+        },
         body: JSON.stringify({
           email: accountEmail || "guest@local",
           currentSessionId: sessionId,
+          sessionToken: getStoredSessionToken(),
           revokeAll: true,
         }),
       });
@@ -256,10 +280,16 @@ export default function SecurityPrivacyPage() {
     try {
       const res = await fetch(apiUrl("/api/auth/delete-account"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": getStoredSessionToken(),
+          "X-Device-Session-Id": sessionId,
+        },
         body: JSON.stringify({
           email: accountEmail,
           confirmText: cleanConfirm,
+          sessionId,
+          sessionToken: getStoredSessionToken(),
         }),
       });
       const data = await res.json().catch(() => ({}));

@@ -14,7 +14,7 @@ import { WhatsAppIcon } from "@/components/BrandIcons";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { useT } from "@/lib/i18n";
-import { getSetting } from "@/lib/settingsStore";
+import { getSetting, subscribeToSettings } from "@/lib/settingsStore";
 import { getAccountEmail } from "@/lib/activeUser";
 import { apiUrl } from "@/lib/apiBase";
 import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
@@ -37,9 +37,11 @@ export default function Contact() {
   const [sending, setSending] = useState(false);
   const [formError, setFormError] = useState("");
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
+  const [, setSettingsTick] = useState(0);
 
-  // Pre-fill full name and email if user is logged in
+  // Pre-fill full name and email if user is logged in & subscribe to live contact settings
   useEffect(() => {
+    const unsub = subscribeToSettings(() => setSettingsTick((n) => n + 1));
     base44.auth
       .me()
       .then((u) => {
@@ -61,6 +63,7 @@ export default function Contact() {
         if (savedName) setName((prev) => prev || savedName);
         if (em) setEmail((prev) => prev || em);
       });
+    return unsub;
   }, []);
 
   const contactEmail =
@@ -70,6 +73,8 @@ export default function Contact() {
   const instagramUrl = (getSetting("contact_instagram_url") || "").trim();
   const contactPhone = (getSetting("contact_phone") || "").trim();
   const contactAddress = (getSetting("contact_address") || "").trim();
+  const contactIntro = (getSetting("contact_intro") || "").trim();
+  const showContactForm = getSetting("contact_show_form") !== "false";
 
   const configuredChannels = [
     {
@@ -219,7 +224,7 @@ export default function Contact() {
       {/* Page Header */}
       <SettingsPageHeader
         title={t.settingsCardContactTitle}
-        subtitle={t.contactPageSub}
+        subtitle={contactIntro || t.contactPageSub}
       />
 
       {/* Section 1: Configured Contact Methods */}
@@ -271,6 +276,7 @@ export default function Contact() {
       )}
 
       {/* Section 2: Complete Contact Form */}
+      {showContactForm && (
       <form
         onSubmit={handleSubmit}
         noValidate
@@ -406,6 +412,7 @@ export default function Contact() {
           </button>
         </div>
       </form>
+      )}
     </div>
   );
 }

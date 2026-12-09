@@ -209,10 +209,19 @@ export default function ProBookViewer({
 
   // Subscribe ONLY to coarse playerState transitions (never re-render ProBookViewer on word ticks!)
   useEffect(() => {
-    return intelligentAudioEngine.subscribe((snap) => {
+    const unsub = intelligentAudioEngine.subscribe((snap) => {
       const nextState = snap?.playerState || "idle";
       setAudioPlayerState((prev) => (prev === nextState ? prev : nextState));
     });
+    return () => {
+      unsub?.();
+      try {
+        const allowBgAudio = localStorage.getItem("dau_reader_bg_audio") === "1";
+        if (!allowBgAudio) {
+          intelligentAudioEngine.pause("immediate");
+        }
+      } catch {}
+    };
   }, []);
 
   // Load saved bookmarks

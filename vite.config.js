@@ -23,8 +23,22 @@ export default defineConfig({
     allowedHosts: true,
     hmr: false,
     ws: false,
-    headers: {
-      "Cache-Control": "no-store, no-cache, must-revalidate",
+  },
+  build: {
+    target: "es2020",
+    cssCodeSplit: true,
+    chunkSizeWarningLimit: 1000,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("pdfjs-dist")) return "vendor-pdf";
+          if (id.includes("firebase")) return "vendor-firebase";
+          if (id.includes("framer-motion")) return "vendor-motion";
+          if (id.includes("lucide-react")) return "vendor-icons";
+          return undefined;
+        },
+      },
     },
   },
   plugins: [react()],

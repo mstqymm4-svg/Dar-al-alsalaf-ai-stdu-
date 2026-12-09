@@ -82,11 +82,26 @@ export default function Favorites() {
     toast.success(t.removeFav || "تمت الإزالة من المفضلة");
   };
 
-  const handleToggleVideoFav = (videoId) => {
-    const next = videoFavIds.filter((id) => id !== videoId);
+  const handleToggleVideoFav = (videoOrId) => {
+    const videoId = typeof videoOrId === "object" ? videoOrId?.id : videoOrId;
+    if (!videoId) return;
+    const email = getAccountEmail(user);
+    const exists = videoFavIds.includes(videoId);
+    const next = exists
+      ? videoFavIds.filter((id) => id !== videoId)
+      : [...videoFavIds, videoId];
     setVideoFavIds(next);
-    saveVideoFavIds(getAccountEmail(user), next);
-    toast.success(t.removeFav || "تمت الإزالة من المفضلة");
+    saveVideoFavIds(email, next);
+    if (email && email !== "guest@local") {
+      import("@/lib/accountSync")
+        .then(({ pushAccountData }) => pushAccountData(email))
+        .catch(() => {});
+    }
+    toast.success(
+      exists
+        ? (t.removeFav || "تمت الإزالة من المفضلة")
+        : (t.addFav || "تمت الإضافة إلى المفضلة")
+    );
   };
 
   const handlePlayVideo = (vid) => {

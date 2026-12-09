@@ -11,7 +11,7 @@ import { SkeletonGrid } from "../components/Skeleton";
 import { motion } from "framer-motion";
 import { useT } from "@/lib/i18n";
 import { getSetting, subscribeToSettings } from "@/lib/settingsStore";
-import { getFeaturedBooks, getRecentBooks, getFavoriteIds, toggleFavorite } from "@/lib/offlineSync";
+import { getBooks, getFavoriteIds, toggleFavorite } from "@/lib/offlineSync";
 import { getAccountEmail } from "@/lib/activeUser";
 import { useContentRefresh } from "@/hooks/useContentSync";
 import PullToRefresh from "@/components/PullToRefresh";
@@ -31,16 +31,16 @@ export default function Home() {
   const [youtubeSubText, setYoutubeSubText] = useState(() => getSetting("youtube_sub") || "");
 
   const loadData = async () => {
-    const [allBooks, u] = await Promise.all([
-      getFeaturedBooks().then(async (feat) => {
-        const rec = await getRecentBooks();
-        return { feat, rec };
-      }),
+    const [booksList, u] = await Promise.all([
+      getBooks().catch(() => []),
       base44.auth.me().catch(() => null),
     ]);
+    const list = Array.isArray(booksList) ? booksList : [];
+    const feat = list.filter((b) => b && b.is_featured).slice(0, 8);
+    const rec = list.slice(0, 12);
     setUser(u);
-    setFeaturedBooks(allBooks?.feat || []);
-    setRecentBooks(allBooks?.rec || []);
+    setFeaturedBooks(feat);
+    setRecentBooks(rec);
     setLoading(false);
     const favEmail = getAccountEmail(u) || "guest@local";
     getFavoriteIds(favEmail)

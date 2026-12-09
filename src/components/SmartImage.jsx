@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, memo } from "react";
 import { getCachedImageBlobUrl } from "@/lib/offlineDB";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 
@@ -8,7 +8,7 @@ import { useOnlineStatus } from "@/hooks/useOnlineStatus";
  * If online, shows original URL.
  * Falls back to fallback element if image fails to load.
  */
-export default function SmartImage({ src, alt = "", className = "", fallback: Fallback = null, ...props }) {
+const SmartImage = memo(function SmartImage({ src, alt = "", className = "", fallback: Fallback = null, ...props }) {
   const [imgSrc, setImgSrc] = useState(src);
   const [failed, setFailed] = useState(false);
   const { isOnline } = useOnlineStatus();
@@ -49,9 +49,12 @@ export default function SmartImage({ src, alt = "", className = "", fallback: Fa
       src={imgSrc}
       alt={alt}
       loading="lazy"
+      decoding="async"
       className={className}
       onError={() => setFailed(true)}
       {...props}
     />
   );
-}
+});
+
+export default SmartImage;

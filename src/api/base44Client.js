@@ -444,7 +444,7 @@ async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
 
 async function fetchFirestoreCatalogBundle({ force = false } = {}) {
   const now = Date.now();
-  const ttl = force ? 1500 : 4000;
+  const ttl = force ? 3500 : 10000;
   if (_bundleMemCache && _bundleLastRemoteOk && now - _bundleFetchedAt < ttl) {
     return { ok: true, fromRemote: true, bundle: _bundleMemCache };
   }
@@ -647,7 +647,6 @@ function serializeCatalogBundleUnderLimit(rawBundle, maxChars = 460000) {
   const stripHeavyField = (val, limit) => {
     if (typeof val !== "string") return val;
     if (val.startsWith("data:") && val.length > limit) return "";
-    if (limit <= 4000 && val.length > Math.max(limit, 800)) return val.slice(0, Math.max(limit, 800));
     return val;
   };
 
@@ -670,7 +669,7 @@ function serializeCatalogBundleUnderLimit(rawBundle, maxChars = 460000) {
                 ? rest.description.slice(0, 350)
                 : rest.description,
             cover_image: stripHeavyField(rest.cover_image, dataLimit),
-            pdf_url: stripHeavyField(rest.pdf_url, dataLimit),
+            pdf_url: typeof rest.pdf_url === "string" && rest.pdf_url.startsWith("data:") ? stripHeavyField(rest.pdf_url, dataLimit) : rest.pdf_url,
           };
         }),
         videos: (rawBundle.collections?.videos || []).map((v) => ({
@@ -680,7 +679,7 @@ function serializeCatalogBundleUnderLimit(rawBundle, maxChars = 460000) {
               ? v.description.slice(0, 250)
               : v?.description,
           thumbnail: stripHeavyField(v?.thumbnail, dataLimit),
-          video_url: stripHeavyField(v?.video_url, dataLimit),
+          video_url: typeof v?.video_url === "string" && v.video_url.startsWith("data:") ? stripHeavyField(v?.video_url, dataLimit) : v?.video_url,
         })),
         video_channels: (rawBundle.collections?.video_channels || []).map((c) => ({
           ...c,
@@ -3032,14 +3031,22 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
       title: metadata?.title,
     });
     if (matched?.buffer && matched.buffer.byteLength > 0) {
-      const forceReRepair = needsMultiPageReRepair(matched.buffer);
-      const repairedCached = await repairTruncatedPdfBuffer(matched.buffer, { force: forceReRepair });
-      if (forceReRepair || repairedCached.byteLength !== matched.buffer.byteLength) {
-        await offlineDB.cachePdf(pdfUrl, repairedCached, metadata?.bookId || pdfUrl, matched.title || metadata?.title || "book.pdf").catch(() => {});
-      }
-      // If cached buffer is a real multi-page PDF (or > 1 page), return it immediately
-      if (!needsMultiPageReRepair(repairedCached)) {
-        return repairedCached;
+      // Detect and purge previously poisoned fallback cache entry (pdf_1795399837931_uh0mc.pdf = 4455901 bytes stored under another book's fileId)
+      if (fileId !== "pdf_1795399837931_uh0mc" && matched.buffer.byteLength === 4455901) {
+        await offlineDB.deleteCachedPdf(pdfUrl).catch(() => {});
+        if (matched.url && matched.url !== pdfUrl) {
+          await offlineDB.deleteCachedPdf(matched.url).catch(() => {});
+        }
+      } else {
+        const forceReRepair = needsMultiPageReRepair(matched.buffer);
+        const repairedCached = await repairTruncatedPdfBuffer(matched.buffer, { force: forceReRepair });
+        if (forceReRepair || repairedCached.byteLength !== matched.buffer.byteLength) {
+          await offlineDB.cachePdf(pdfUrl, repairedCached, metadata?.bookId || pdfUrl, matched.title || metadata?.title || "book.pdf").catch(() => {});
+        }
+        // If cached buffer is a real multi-page PDF (or > 1 page), return it immediately
+        if (!needsMultiPageReRepair(repairedCached)) {
+          return repairedCached;
+        }
       }
     }
   } catch {}
@@ -3148,6 +3155,21 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
   const finalBuffer = await repairTruncatedPdfBuffer(merged, { force: isPartial });
 
   await offlineDB.cachePdf(pdfUrl, finalBuffer, metadata?.bookId || pdfUrl, fileName).catch(() => {});
+
+  // Self-heal server disk storage (/api/upload-pdf) in background so future reads are served directly from disk
+  (async () => {
+    for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
+      try {
+        const res = await fetch(uploadUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/pdf" },
+          body: finalBuffer,
+        });
+        if (res.ok) break;
+      } catch {}
+    }
+  })().catch(() => {});
+
   return finalBuffer;
 }
 
@@ -3596,47 +3618,24 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
     }
 
     // 3. Persist PDF chunks in Firestore book_files so the Google Play Android app and all devices can download and read the book
-    if (totalChunks <= 45 && canAttemptFirestoreWrite()) {
+    let uploadedChunks = 0;
+    if (totalChunks <= 120 && canAttemptFirestoreWrite()) {
       const now = new Date().toISOString();
-      const syncLimit = Math.min(totalChunks, 8);
-      for (let idx = 0; idx < syncLimit; idx++) {
+      const BATCH_CONCURRENCY = 3;
+      for (let baseIdx = 0; baseIdx < totalChunks; baseIdx += BATCH_CONCURRENCY) {
         if (!canAttemptFirestoreWrite()) break;
-        const start = idx * PDF_CHUNK_RAW_BYTES;
-        const end = Math.min(bytes.length, start + PDF_CHUNK_RAW_BYTES);
-        const chunkBytes = bytes.subarray(start, end);
-        const chunkData = uint8ToBase64(chunkBytes);
-        const chunkId = sanitizeId(`${fileId}_p${idx}`, "chk");
-        try {
-          await setDoc(doc(db, "book_files", chunkId), {
-            id: chunkId,
-            file_id: fileId,
-            chunk_index: idx,
-            total_chunks: totalChunks,
-            file_name: safeFileName,
-            mime_type: "application/pdf",
-            size_bytes: bytes.length,
-            chunk_data: chunkData,
-            created_date: now,
-          });
-          const pct = Math.min(98, 40 + Math.round(((idx + 1) / totalChunks) * 58));
-          onProgress?.({ percent: pct, loaded: end, total: bytes.length, speedText: "جاري المزامنة السحابية..." });
-        } catch (err) {
-          if (isQuotaExceededError(err)) {
-            markWriteQuotaExhausted();
-          }
-          break;
+        const batchIndices = [];
+        for (let j = 0; j < BATCH_CONCURRENCY && baseIdx + j < totalChunks; j++) {
+          batchIndices.push(baseIdx + j);
         }
-      }
-      if (totalChunks > syncLimit && canAttemptFirestoreWrite()) {
-        (async () => {
-          for (let idx = syncLimit; idx < totalChunks; idx++) {
-            if (!canAttemptFirestoreWrite()) break;
-            const start = idx * PDF_CHUNK_RAW_BYTES;
-            const end = Math.min(bytes.length, start + PDF_CHUNK_RAW_BYTES);
-            const chunkBytes = bytes.subarray(start, end);
-            const chunkData = uint8ToBase64(chunkBytes);
-            const chunkId = sanitizeId(`${fileId}_p${idx}`, "chk");
-            try {
+        try {
+          await Promise.all(
+            batchIndices.map(async (idx) => {
+              const start = idx * PDF_CHUNK_RAW_BYTES;
+              const end = Math.min(bytes.length, start + PDF_CHUNK_RAW_BYTES);
+              const chunkBytes = bytes.subarray(start, end);
+              const chunkData = uint8ToBase64(chunkBytes);
+              const chunkId = sanitizeId(`${fileId}_p${idx}`, "chk");
               await setDoc(doc(db, "book_files", chunkId), {
                 id: chunkId,
                 file_id: fileId,
@@ -3648,13 +3647,23 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
                 chunk_data: chunkData,
                 created_date: now,
               });
-            } catch (err) {
-              if (isQuotaExceededError(err)) markWriteQuotaExhausted();
-              break;
-            }
+              uploadedChunks++;
+            })
+          );
+          const loadedBytes = Math.min(bytes.length, (baseIdx + batchIndices.length) * PDF_CHUNK_RAW_BYTES);
+          const pct = Math.min(99, 40 + Math.round(((baseIdx + batchIndices.length) / totalChunks) * 59));
+          onProgress?.({ percent: pct, loaded: loadedBytes, total: bytes.length, speedText: "جاري المزامنة السحابية..." });
+        } catch (err) {
+          if (isQuotaExceededError(err)) {
+            markWriteQuotaExhausted();
           }
-        })().catch(() => {});
+          break;
+        }
       }
+    }
+
+    if (!uploadedToServer && uploadedChunks === 0) {
+      throw new Error("تعذر حفظ ملف PDF على الخادم أو السحابة. يرجى التحقق من الاتصال بالإنترنت وإعادة المحاولة.");
     }
 
     onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });

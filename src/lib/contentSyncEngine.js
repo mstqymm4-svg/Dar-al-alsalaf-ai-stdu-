@@ -16,8 +16,9 @@ import * as db from "@/lib/offlineDB";
 import { refreshSettingsFromRemote } from "@/lib/settingsStore";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-const POLL_INTERVAL_MS = 25 * 1000; // 25 seconds (1 single lightweight Firestore bundle read while visible)
+const POLL_INTERVAL_MS = 180 * 1000; // 3 minutes (real-time listeners + focus/online events handle instant updates)
 const META_LAST_FULL_SYNC = "lastFullSync";
+let _lastReconciledBundleSig = null;
 
 // ─── Event system ─────────────────────────────────────────────────────────────
 const listeners = new Set();
@@ -172,7 +173,7 @@ function hasChanges(r) {
  * Fetches the 1-doc Firestore bundle once, reconciles all 5 collections,
  * applies remote settings to DOM/UI, and emits events so pages auto-refresh.
  */
-export async function syncAllContent() {
+export async function syncAllContent(forceReconcile = false) {
   if (syncStatus.isSyncing) return syncStatus;
   if (!navigator.onLine) return { ...syncStatus, error: "offline" };
 
@@ -182,8 +183,21 @@ export async function syncAllContent() {
 
   try {
     // Force a single fresh Firestore REST bundle fetch shared across all 5 collections below
+    let bundleRes = null;
     if (typeof base44.refreshCatalogBundle === "function") {
-      await base44.refreshCatalogBundle().catch(() => {});
+      bundleRes = await base44.refreshCatalogBundle().catch(() => null);
+    }
+
+    const remoteBundle = bundleRes?.bundle;
+    const bundleSig = remoteBundle
+      ? `${remoteBundle.updatedAt || ""}:${(remoteBundle.deletedIds || []).length}:${(remoteBundle.collections?.books || []).length}:${(remoteBundle.collections?.videos || []).length}`
+      : null;
+
+    // Fast path: if bundle signature is identical to last reconciled signature and not forced, skip 5 IndexedDB full scans
+    if (!forceReconcile && bundleSig && bundleSig === _lastReconciledBundleSig) {
+      const now = Date.now();
+      setSyncing(false, { lastSync: now });
+      return result;
     }
 
     result.books = await syncBooksIncremental().catch((e) => ({ error: e.message }));
@@ -201,6 +215,10 @@ export async function syncAllContent() {
     result.settings = await syncSettingsIncremental().catch((e) => ({ error: e.message }));
     if (result.settings?.updated > 0) {
       emit({ type: "content_changed", entity: "settings", updated: result.settings.updated });
+    }
+
+    if (bundleSig) {
+      _lastReconciledBundleSig = bundleSig;
     }
 
     // Sync pending favorites (user data — never affected by content sync)

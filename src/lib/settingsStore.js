@@ -123,6 +123,34 @@ export const DEFAULT_SETTINGS = {
 // Theme, colors, hero banner, and branding set in the Developer Panel ARE synced and persisted.
 const USER_LOCAL_PREF_KEYS = new Set(["app_lang"]);
 
+const VISITOR_THEME_COLOR_KEYS = new Set([
+  "theme_mode",
+  "dark_mode",
+  "theme_preset",
+  "color_preset_id",
+  "color_primary",
+  "color_accent",
+  "color_bg",
+  "color_fg",
+  "color_card",
+  "color_muted",
+  "color_muted_fg",
+  "color_border",
+  "color_secondary",
+  "color_destructive",
+]);
+
+function isVisitorLocalThemeChange(key) {
+  if (!VISITOR_THEME_COLOR_KEYS.has(key)) return false;
+  try {
+    if (typeof window !== "undefined" && window.location?.pathname) {
+      // Only sync theme/color changes to global cloud AppSettings when edited inside Developer Panel (/dev)
+      return !window.location.pathname.startsWith("/dev");
+    }
+  } catch {}
+  return false;
+}
+
 // ─── localStorage helpers ─────────────────────────────────────────────────────
 const LS_PREFIX = "devs_";
 const DIRTY_KEYS_LS = "devs__dirty_keys";
@@ -820,7 +848,12 @@ export function setSetting(key, value) {
   markKeyLocallySaved(key);
 
   // End-user local display preferences stay on-device and do not write to global AppSettings
-  if (USER_LOCAL_PREF_KEYS.has(key)) {
+  if (USER_LOCAL_PREF_KEYS.has(key) || isVisitorLocalThemeChange(key)) {
+    if (isVisitorLocalThemeChange(key)) {
+      try {
+        localStorage.setItem("dau_user_local_theme_override", "1");
+      } catch {}
+    }
     clearDirtyKey(key);
     applySettingsToDom(_cache);
     dispatchChange();
@@ -854,7 +887,12 @@ export function setSettings(obj) {
         window.dispatchEvent(new Event("app-lang-change"));
       } catch {}
     }
-    if (USER_LOCAL_PREF_KEYS.has(k)) {
+    if (USER_LOCAL_PREF_KEYS.has(k) || isVisitorLocalThemeChange(k)) {
+      if (isVisitorLocalThemeChange(k)) {
+        try {
+          localStorage.setItem("dau_user_local_theme_override", "1");
+        } catch {}
+      }
       clearDirtyKey(k);
       return;
     }
@@ -908,6 +946,16 @@ export async function loadSettings(userEmail) {
         merged[k] = String(localVal);
       }
     });
+    try {
+      if (localStorage.getItem("dau_user_local_theme_override") === "1") {
+        VISITOR_THEME_COLOR_KEYS.forEach((k) => {
+          const localVal = latestLocal[k] ?? cached[k];
+          if (localVal !== undefined) {
+            merged[k] = String(localVal);
+          }
+        });
+      }
+    } catch {}
 
     // Only preserve locally saved developer edits if their recorded local timestamp is strictly newer than the DB record
     const localTsMap = readKeyTimestamps();
@@ -966,6 +1014,16 @@ export async function refreshSettingsFromRemote(forceRemote = false) {
         merged[k] = String(localVal);
       }
     });
+    try {
+      if (localStorage.getItem("dau_user_local_theme_override") === "1") {
+        VISITOR_THEME_COLOR_KEYS.forEach((k) => {
+          const localVal = latestLocal[k];
+          if (localVal !== undefined) {
+            merged[k] = String(localVal);
+          }
+        });
+      }
+    } catch {}
     const localTsMap = readKeyTimestamps();
     const dbTsMap = dbRes?.timestamps || {};
     savedKeys.forEach((k) => {

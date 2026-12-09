@@ -43,9 +43,14 @@ export default function LiveStreamBanner({ channelId = null }) {
   };
 
   useEffect(() => {
-    checkLive(false);
-    const interval = setInterval(() => checkLive(true), 60000);
-    return () => clearInterval(interval);
+    const initialTimer = setTimeout(() => {
+      checkLive(false);
+    }, _liveCache.ts > 0 ? 0 : 2500);
+    const interval = setInterval(() => checkLive(true), 90000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
   }, []);
 
   const filteredStreams = channelId

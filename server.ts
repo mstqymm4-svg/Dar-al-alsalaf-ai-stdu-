@@ -43,7 +43,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token, X-Device-Session-Id');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
@@ -56,6 +56,23 @@ async function startServer() {
       req.socket.remoteAddress ||
       '127.0.0.1'
     );
+  };
+
+  const SESSION_HMAC_SECRET = process.env.SESSION_SECRET || 'dar-al-tawhid-session-hmac-secret-v1';
+  const issueServerSessionToken = (email: string): string => {
+    const clean = String(email || '').trim().toLowerCase();
+    const sig = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(clean).digest('hex');
+    return `${Buffer.from(clean, 'utf-8').toString('base64url')}.${sig}`;
+  };
+  const verifyServerSessionToken = (token: string, expectedEmail: string): boolean => {
+    if (!token || typeof token !== 'string' || !token.includes('.')) return false;
+    const clean = String(expectedEmail || '').trim().toLowerCase();
+    const expected = issueServerSessionToken(clean);
+    try {
+      return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+    } catch {
+      return false;
+    }
   };
 
   // POST /send-otp and /api/send-otp: Send OTP code via Gmail SMTP or verified Gmail OAuth
@@ -77,6 +94,13 @@ async function startServer() {
   const handleVerifyOtp = async (req: express.Request, res: express.Response) => {
     const { email, otp, otpToken } = req.body || {};
     const result = await verifyOtp(email, otp, otpToken);
+    if (result.status === 200 && result.data?.success && email) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      return res.status(200).json({
+        ...result.data,
+        sessionToken: issueServerSessionToken(cleanEmail),
+      });
+    }
     return res.status(result.status).json(result.data);
   };
   app.post('/verify-otp', handleVerifyOtp);
@@ -183,7 +207,6 @@ async function startServer() {
     const stripHeavyField = (val: any, limit: number) => {
       if (typeof val !== 'string') return val;
       if (val.startsWith('data:') && val.length > limit) return '';
-      if (limit <= 4000 && val.length > Math.max(limit, 800)) return val.slice(0, Math.max(limit, 800));
       return val;
     };
 
@@ -206,7 +229,7 @@ async function startServer() {
                   ? rest.description.slice(0, 350)
                   : rest.description,
               cover_image: stripHeavyField(rest.cover_image, dataLimit),
-              pdf_url: stripHeavyField(rest.pdf_url, dataLimit),
+              pdf_url: typeof rest.pdf_url === 'string' && rest.pdf_url.startsWith('data:') ? stripHeavyField(rest.pdf_url, dataLimit) : rest.pdf_url,
             };
           }),
           videos: (rawBundle.collections?.videos || []).map((v: any) => ({
@@ -216,7 +239,7 @@ async function startServer() {
                 ? v.description.slice(0, 250)
                 : v?.description,
             thumbnail: stripHeavyField(v?.thumbnail, dataLimit),
-            video_url: stripHeavyField(v?.video_url, dataLimit),
+            video_url: typeof v?.video_url === 'string' && v.video_url.startsWith('data:') ? stripHeavyField(v?.video_url, dataLimit) : v?.video_url,
           })),
           video_channels: (rawBundle.collections?.video_channels || []).map((c: any) => ({
             ...c,
@@ -463,6 +486,31 @@ async function startServer() {
     });
   });
 
+  const hasAuthorizedSessionForEmail = (req: express.Request, targetEmail: string): boolean => {
+    const cleanEmail = String(targetEmail || '').trim().toLowerCase();
+    if (!cleanEmail) return false;
+    const headerToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
+    if (headerToken && verifyServerSessionToken(headerToken, cleanEmail)) {
+      return true;
+    }
+    const reqSessionId = String(
+      req.headers['x-device-session-id'] ||
+      req.body?.sessionId ||
+      req.body?.currentSessionId ||
+      req.query?.sessionId ||
+      ''
+    ).trim();
+    if (!reqSessionId) return false;
+    const sessions = Array.isArray(liveCatalogCache.collections.user_sessions)
+      ? liveCatalogCache.collections.user_sessions
+      : [];
+    return sessions.some(
+      (s: any) =>
+        String(s?.email || '').trim().toLowerCase() === cleanEmail &&
+        String(s?.sessionId || '').trim() === reqSessionId
+    );
+  };
+
   app.post('/api/auth/change-password', (req, res) => {
     const { email, currentPassword, newPassword } = req.body || {};
     const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -486,6 +534,8 @@ async function startServer() {
       if (!currentPassword || !verifyPasswordHash(String(currentPassword), String(userRecord.password_hash))) {
         return res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
       }
+    } else if (!hasAuthorizedSessionForEmail(req, cleanEmail)) {
+      return res.status(401).json({ ok: false, error: 'Active authenticated session required to set initial password.' });
     }
 
     const now = new Date().toISOString();
@@ -595,12 +645,16 @@ async function startServer() {
     return res.json({
       ok: true,
       sessions: userSessions,
+      sessionToken: email && email !== 'guest@local' ? issueServerSessionToken(email) : undefined,
     });
   });
 
   app.post('/api/auth/revoke-sessions', (req, res) => {
     const { email, currentSessionId, targetSessionId, revokeAll } = req.body || {};
     const cleanEmail = String(email || 'guest@local').trim().toLowerCase();
+    if (cleanEmail !== 'guest@local' && !hasAuthorizedSessionForEmail(req, cleanEmail)) {
+      return res.status(401).json({ ok: false, error: 'Unauthorized session revocation request.' });
+    }
     if (!Array.isArray(liveCatalogCache.collections.user_sessions)) {
       liveCatalogCache.collections.user_sessions = [];
     }
@@ -629,6 +683,9 @@ async function startServer() {
     const cleanConfirm = String(confirmText || '').trim().toUpperCase();
     if (cleanConfirm !== 'DELETE' && cleanConfirm !== 'حذف') {
       return res.status(400).json({ ok: false, error: 'Please type DELETE to confirm account deletion.' });
+    }
+    if (!cleanEmail || !hasAuthorizedSessionForEmail(req, cleanEmail)) {
+      return res.status(401).json({ ok: false, error: 'Active authenticated session is required to delete account.' });
     }
 
     const targetCollections = [
@@ -1199,29 +1256,34 @@ async function startServer() {
               targetPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${sibId}.pdf`);
             }
           }
-          if (!targetPath && allStored.length > 0) {
-            // Prefer largest valid book PDF (e.g. pdf_1795399837931_uh0mc.pdf) as fallback so legacy book records never hit 404 or Firestore read quota
-            let bestFile = allStored[0];
-            let bestSize = 0;
-            for (const f of allStored) {
-              try {
-                const st = fs.statSync(path.join(PRIMARY_BOOKS_STORAGE_DIR, f));
-                if (st.size > bestSize) {
-                  bestSize = st.size;
-                  bestFile = f;
-                }
-              } catch {}
-            }
-            targetPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, bestFile);
-          }
         } catch {}
       }
 
       if (!targetPath) {
         return res.status(404).json({ error: 'PDF file not found on local server disk' });
       }
+      const stat = fs.statSync(targetPath);
+      const fileSize = stat.size;
       res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+          if (!Number.isNaN(start) && !Number.isNaN(end) && start >= 0 && start <= end && start < fileSize) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+            res.setHeader('Content-Length', String(end - start + 1));
+            return fs.createReadStream(targetPath, { start, end }).pipe(res);
+          }
+        }
+      }
+
+      res.setHeader('Content-Length', String(fileSize));
       return fs.createReadStream(targetPath).pipe(res);
     } catch (e: any) {
       return res.status(500).json({ error: e?.message || 'Failed to read PDF' });

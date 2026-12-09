@@ -35,6 +35,7 @@ import {
   Clock,
   Layers,
   Tv,
+  Heart,
 } from "lucide-react";
 
 function formatShortTime(sec) {
@@ -50,6 +51,9 @@ export default function ShortsPlayerModal({
   shortsList = [],
   channels = [],
   onClose,
+  favSet,
+  onToggleFav,
+  onSelectChannel,
 }) {
   const t = useT();
   const isRtl = t.dir === "rtl";
@@ -881,8 +885,36 @@ export default function ShortsPlayerModal({
             <span>{t.backBtn || "رجوع"}</span>
           </button>
 
-          {/* Essential Playback Controls: Play/Pause + Mute/Unmute */}
+          {/* Essential Playback Controls: Favorite + Play/Pause + Mute/Unmute */}
           <div className="flex items-center gap-2">
+            {typeof onToggleFav === "function" && currentVideo?.id && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFav(currentVideo);
+                }}
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shadow-md ${
+                  favSet instanceof Set && favSet.has(currentVideo.id)
+                    ? "bg-rose-500/20 border-rose-500/50 text-rose-400"
+                    : "bg-[#11191F]/90 hover:bg-[#155E75] text-[#FFFFFF] border-[#26343B]"
+                }`}
+                title={
+                  favSet instanceof Set && favSet.has(currentVideo.id)
+                    ? t.removeFav || "إزالة من المفضلة"
+                    : t.addFav || "إضافة إلى المفضلة"
+                }
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    favSet instanceof Set && favSet.has(currentVideo.id)
+                      ? "fill-current text-rose-500"
+                      : "text-[#A5F3FC]"
+                  }`}
+                />
+              </button>
+            )}
+
             {/* Play / Pause Button */}
             <button
               type="button"
@@ -926,10 +958,19 @@ export default function ShortsPlayerModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#AAB7BE]">
               {channelTitle && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#11191F]/90 border border-[#26343B] text-[#FFFFFF] font-medium">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (typeof onSelectChannel === "function" && currentVideo?.channel_id) {
+                      onSelectChannel(currentVideo.channel_id);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#11191F]/90 hover:bg-[#155E75]/60 border border-[#26343B] text-[#FFFFFF] font-medium cursor-pointer"
+                >
                   <Tv className="w-3 h-3 text-[#0891B2]" />
                   <span className="truncate max-w-[140px]">{channelTitle}</span>
-                </span>
+                </button>
               )}
 
               {currentVideo?.category && (

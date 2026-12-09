@@ -746,6 +746,14 @@ export interface ContactMessagePayload {
   subject?: string;
 }
 
+const escapeHtmlText = (raw: string): string =>
+  String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 export async function sendContactEmail(payload: ContactMessagePayload) {
   const { name, email, message, subject } = payload;
   const normalizedEmail = (email || '').toLowerCase().trim();
@@ -761,6 +769,9 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
 
   const officialRecipient = normalizeSmtpEmail(process.env.CONTACT_EMAIL || OFFICIAL_EMAIL);
   const mailSubject = subject || `[DAR AL TAWHID — رسالة تواصل جديدة]: ${senderName}`;
+  const safeSenderName = escapeHtmlText(senderName);
+  const safeEmail = escapeHtmlText(normalizedEmail);
+  const safeBodyText = escapeHtmlText(bodyText);
 
   const sendRes = await sendMailWithFailover({
     replyTo: normalizedEmail,
@@ -778,11 +789,11 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
               <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px;">
                 <tr>
                   <td style="padding: 8px 0; color: #6b7280; width: 100px;"><strong>الاسم:</strong></td>
-                  <td style="padding: 8px 0; color: #111827; font-weight: bold;">${senderName}</td>
+                  <td style="padding: 8px 0; color: #111827; font-weight: bold;">${safeSenderName}</td>
                 </tr>
                 <tr>
                   <td style="padding: 8px 0; color: #6b7280;"><strong>البريد:</strong></td>
-                  <td style="padding: 8px 0; color: #047857;"><a href="mailto:${normalizedEmail}">${normalizedEmail}</a></td>
+                  <td style="padding: 8px 0; color: #047857;"><a href="mailto:${safeEmail}">${safeEmail}</a></td>
                 </tr>
                 <tr>
                   <td style="padding: 8px 0; color: #6b7280;"><strong>التاريخ:</strong></td>
@@ -791,10 +802,10 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
               </table>
               <div style="background: #f0fdf4; border-radius: 12px; padding: 18px; border: 1px solid #bbf7d0; border-right: 4px solid #059669;">
                 <p style="margin: 0 0 8px; font-size: 13px; color: #065f46;"><strong>نص الرسالة:</strong></p>
-                <p style="margin: 0; font-size: 15px; color: #1f2937; line-height: 1.8; white-space: pre-wrap;">${bodyText}</p>
+                <p style="margin: 0; font-size: 15px; color: #1f2937; line-height: 1.8; white-space: pre-wrap;">${safeBodyText}</p>
               </div>
               <div style="margin-top: 24px; text-align: center;">
-                <a href="mailto:${normalizedEmail}?subject=Re:%20DAR%20AL%20TAWHID" style="display: inline-block; background: #047857; color: #ffffff; text-decoration: none; padding: 10px 24px; border-radius: 8px; font-size: 13px; font-weight: bold;">الرد مباشرة على المرسل</a>
+                <a href="mailto:${safeEmail}?subject=Re:%20DAR%20AL%20TAWHID" style="display: inline-block; background: #047857; color: #ffffff; text-decoration: none; padding: 10px 24px; border-radius: 8px; font-size: 13px; font-weight: bold;">الرد مباشرة على المرسل</a>
               </div>
             </div>
             <div style="background: #f9fafb; padding: 14px 24px; text-align: center; border-top: 1px solid #f3f4f6; font-size: 12px; color: #9ca3af;">

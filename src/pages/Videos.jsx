@@ -264,6 +264,11 @@ export default function Videos() {
       : [...favorites, videoId];
     setFavorites(next);
     setVideoFavIds(email, next);
+    if (email && email !== "guest@local") {
+      import("@/lib/accountSync")
+        .then(({ pushAccountData }) => pushAccountData(email))
+        .catch(() => {});
+    }
     toast.success(
       favorites.includes(videoId)
         ? (t.removeFav || "تمت الإزالة من المفضلة")
@@ -325,6 +330,7 @@ export default function Videos() {
             src={thumb}
             alt={sv.title}
             loading="lazy"
+            decoding="async"
             className={`w-full h-full object-cover transition-transform duration-300 ${
               isLetterboxedHq
                 ? "scale-[1.35] group-hover:scale-[1.4]"
@@ -735,7 +741,7 @@ export default function Videos() {
             </div>
 
             <div className="flex gap-3 sm:gap-3.5 overflow-x-auto pb-3 pt-1 scrollbar-hide snap-x snap-mandatory touch-pan-x">
-              {filteredShorts.map((sv) => renderShortCard(sv, false))}
+              {filteredShorts.slice(0, 16).map((sv) => renderShortCard(sv, false))}
             </div>
           </section>
         )}

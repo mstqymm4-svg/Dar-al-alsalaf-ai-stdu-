@@ -40,6 +40,7 @@ import {
   Layers,
   Tv,
   Calendar,
+  Heart,
 } from "lucide-react";
 
 const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -174,6 +175,8 @@ export default function VideoPlayer({
   video,
   allVideos = [],
   onClose,
+  isFav = false,
+  onToggleFav,
 }) {
   const t = useT();
   const isRtl = t.dir === "rtl";
@@ -1708,24 +1711,41 @@ export default function VideoPlayer({
                 </div>
               </div>
 
-              {currentVideo?.description && (
-                <button
-                  type="button"
-                  onClick={() => setDetailsExpanded((v) => !v)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#080D11] hover:bg-[#155E75]/30 border border-[#26343B] text-xs font-semibold text-[#A5F3FC] transition-colors cursor-pointer shrink-0"
-                >
-                  <span>
-                    {detailsExpanded
-                      ? t.playerHideDetails || "طي الوصف"
-                      : t.playerShowDetails || "عرض الوصف"}
-                  </span>
-                  {detailsExpanded ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {typeof onToggleFav === "function" && currentVideo?.id && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleFav(currentVideo.id)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      isFav
+                        ? "bg-rose-500/15 border-rose-500/40 text-rose-400"
+                        : "bg-[#080D11] hover:bg-[#155E75]/30 border-[#26343B] text-[#AAB7BE] hover:text-[#FFFFFF]"
+                    }`}
+                    title={isFav ? (t.removeFav || "إزالة من المفضلة") : (t.addFav || "إضافة إلى المفضلة")}
+                  >
+                    <Heart className={`w-3.5 h-3.5 ${isFav ? "fill-current text-rose-500" : ""}`} />
+                  </button>
+                )}
+
+                {currentVideo?.description && (
+                  <button
+                    type="button"
+                    onClick={() => setDetailsExpanded((v) => !v)}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#080D11] hover:bg-[#155E75]/30 border border-[#26343B] text-xs font-semibold text-[#A5F3FC] transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>
+                      {detailsExpanded
+                        ? t.playerHideDetails || "طي الوصف"
+                        : t.playerShowDetails || "عرض الوصف"}
+                    </span>
+                    {detailsExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
 
             {currentVideo?.description && (

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { Search, X, LayoutGrid, List, RotateCcw, BookOpen, Star, BookMarked, Heart } from "lucide-react";
 import AISearch, { runOfflineSmartBookSearch } from "../components/AISearch";
@@ -18,6 +18,8 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import SmartImage from "@/components/SmartImage";
 import { toast } from "sonner";
 
+const BOOKS_BATCH_SIZE = 24;
+
 export default function Books() {
   const t = useT();
   const navigate = useNavigate();
@@ -33,6 +35,10 @@ export default function Books() {
   const [preferredLanguage, setPreferredLanguage] = useState("الكل");
   const [aiResults, setAiResults] = useState(null);
   const [aiLabel, setAiLabel] = useState("");
+  const [visibleCount, setVisibleCount] = useState(BOOKS_BATCH_SIZE);
+  const loadMoreRef = useRef(null);
+  const userRef = useRef(null);
+  userRef.current = user;
 
   const urlParams = new URLSearchParams(location.search);
   const categoryParam = urlParams.get("category");
@@ -66,14 +72,14 @@ export default function Books() {
   // Auto-refresh when books change in background
   useContentRefresh(["books"], loadData);
 
-  const handleToggleFavorite = async (bookId) => {
-    const favEmail = getAccountEmail(user) || "guest@local";
+  const handleToggleFavorite = useCallback(async (bookId) => {
+    const favEmail = getAccountEmail(userRef.current) || "guest@local";
     const added = await toggleFavorite(bookId, favEmail);
     setFavorites((prev) =>
       added ? [...prev, bookId] : prev.filter((id) => id !== bookId)
     );
     toast.success(added ? (t.addFav || "تمت الإضافة إلى المفضلة ✓") : (t.removeFav || "تمت الإزالة من المفضلة"));
-  };
+  }, [t.addFav, t.removeFav]);
 
   // Extract unique categories and counts
   const categoriesWithCounts = useMemo(() => {
@@ -124,6 +130,7 @@ export default function Books() {
         : null;
 
     const baseFiltered = books.filter((book) => {
+      if (book.status && book.status !== "published") return false;
       if (readIdsSet && !readIdsSet.has(String(book.id))) return false;
       if (downloadedIdsSet && !downloadedIdsSet.has(String(book.id))) return false;
       const matchesCategory =
@@ -139,6 +146,36 @@ export default function Books() {
     }
     return sortBooks(baseFiltered);
   }, [aiResults, books, activeCategory, preferredLanguage, searchQuery, sortBy, activityFilter, user]);
+
+  useEffect(() => {
+    setVisibleCount(BOOKS_BATCH_SIZE);
+  }, [activeCategory, preferredLanguage, searchQuery, sortBy, activityFilter, aiResults, viewMode]);
+
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || visibleCount >= filteredBooks.length) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisibleCount(filteredBooks.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + BOOKS_BATCH_SIZE, filteredBooks.length));
+        }
+      },
+      { rootMargin: "320px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleCount, filteredBooks.length]);
+
+  const visibleBooks = useMemo(
+    () => filteredBooks.slice(0, visibleCount),
+    [filteredBooks, visibleCount]
+  );
+
+  const favSet = useMemo(() => new Set(favorites), [favorites]);
 
   const resetAllFilters = () => {
     setActiveCategory("الكل");
@@ -322,19 +359,19 @@ export default function Books() {
         {/* Books Content: Grid vs List */}
         {viewMode === "grid" ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-            {filteredBooks.map((book) => (
+            {visibleBooks.map((book) => (
               <BookCard
                 key={book.id}
                 book={book}
-                isFavorite={favorites.includes(book.id)}
+                isFavorite={favSet.has(book.id)}
                 onToggleFavorite={handleToggleFavorite}
               />
             ))}
           </div>
         ) : (
           <div className="space-y-3">
-            {filteredBooks.map((book) => {
-              const isFav = favorites.includes(book.id);
+            {visibleBooks.map((book) => {
+              const isFav = favSet.has(book.id);
               return (
                 <div
                   key={book.id}
@@ -411,6 +448,10 @@ export default function Books() {
               );
             })}
           </div>
+        )}
+
+        {visibleCount < filteredBooks.length && (
+          <div ref={loadMoreRef} className="h-8 w-full" aria-hidden="true" />
         )}
 
         {/* Empty State with Reset Filters Button */}

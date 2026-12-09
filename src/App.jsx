@@ -32,26 +32,26 @@ try {
   }
 } catch (e) {}
 
-// Eagerly import core user-facing pages for zero-latency navigation
+// Eagerly import core primary navigation tabs for zero-latency tab switching
 import Home from './pages/Home';
 import Books from './pages/Books';
-import BookDetails from './pages/BookDetails';
-import ReadBook from './pages/ReadBook';
 import Videos from './pages/Videos';
 import Favorites from './pages/Favorites';
 import Settings from './pages/Settings';
-import About from './pages/About';
-import Contact from './pages/Contact';
-import VerifyEmail from './pages/VerifyEmail';
-import ProfilePage from './pages/settings/ProfilePage';
-import LanguagePage from './pages/settings/LanguagePage';
-import AppearancePage from './pages/settings/AppearancePage';
-import PreferencesPage from './pages/settings/PreferencesPage';
-import SecurityPrivacyPage from './pages/settings/SecurityPrivacyPage';
 import DarAlUloomSplash from './components/splash/DarAlUloomSplash';
 import FloatingBackgroundAudioBar from './components/probook/FloatingBackgroundAudioBar';
 
-// Lazy-load heavy admin / developer tools only
+// Lazy-load heavy reader, detail views, auth, settings sub-pages, and admin tools
+const BookDetails = lazy(() => import('./pages/BookDetails'));
+const ReadBook = lazy(() => import('./pages/ReadBook'));
+const About = lazy(() => import('./pages/About'));
+const Contact = lazy(() => import('./pages/Contact'));
+const VerifyEmail = lazy(() => import('./pages/VerifyEmail'));
+const ProfilePage = lazy(() => import('./pages/settings/ProfilePage'));
+const LanguagePage = lazy(() => import('./pages/settings/LanguagePage'));
+const AppearancePage = lazy(() => import('./pages/settings/AppearancePage'));
+const PreferencesPage = lazy(() => import('./pages/settings/PreferencesPage'));
+const SecurityPrivacyPage = lazy(() => import('./pages/settings/SecurityPrivacyPage'));
 const Admin = lazy(() => import('./pages/Admin'));
 const DevPanel = lazy(() => import('./pages/DevPanel'));
 const SplashPreview = lazy(() => import('./pages/SplashPreview'));

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Heart, Star, BookOpen, BookMarked } from "lucide-react";
 import { useT } from "@/lib/i18n";
@@ -15,7 +16,7 @@ const categoryColors = {
   "أخرى": "from-gray-500/20 to-gray-600/5"
 };
 
-export default function BookCard({ book, isFavorite, onToggleFavorite }) {
+const BookCard = memo(function BookCard({ book, isFavorite, onToggleFavorite }) {
   const t = useT();
   const navigate = useNavigate();
   const gradient = categoryColors[book.category] || categoryColors["أخرى"];
@@ -127,6 +128,8 @@ export default function BookCard({ book, isFavorite, onToggleFavorite }) {
           </button>
         </div>
       </Link>
-    </div>);
+    </div>
+  );
+});
 
-}
+export default BookCard;

@@ -61,11 +61,22 @@ export default function VerifyEmail() {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((val || "").trim());
   };
 
-  const completeSignInSession = async (verifiedEmailAddr, displayName = "") => {
+  const isProtectedAdminEmail = (val) => {
+    const clean = (val || "").toLowerCase().trim();
+    return clean === "daraltawhid25@gmail.com" || clean === "mstqymm4@gmail.com";
+  };
+
+  const completeSignInSession = async (verifiedEmailAddr, displayName = "", sessionToken = "", isServerOtpVerified = true) => {
     const cleanEmail = verifiedEmailAddr.toLowerCase().trim();
     const cleanName = (displayName || "").trim();
     try {
-      localStorage.setItem(`email_verified_${cleanEmail}`, "true");
+      // Never grant verified admin flag unless cryptographically verified by server OTP
+      if (isServerOtpVerified || !isProtectedAdminEmail(cleanEmail)) {
+        localStorage.setItem(`email_verified_${cleanEmail}`, "true");
+      }
+      if (sessionToken) {
+        localStorage.setItem("dau_session_token", sessionToken);
+      }
       localStorage.removeItem("dau_logged_out");
       setAccountEmail(cleanEmail);
       await base44.auth.signInWithVerifiedEmail(cleanEmail, cleanName);
@@ -131,10 +142,9 @@ export default function VerifyEmail() {
         return;
       }
 
-      // If server SMTP/OAuth is unavailable (e.g. standalone Android AAB build or unconfigured mail server),
-      // complete verified email sign-in directly so the user is never blocked from their account.
-      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
-        await completeSignInSession(targetEmail);
+      // Only allow direct sign-in fallback for non-admin accounts in standalone Android AAB or unconfigured SMTP
+      if (!isProtectedAdminEmail(targetEmail) && (IS_NATIVE_APP || data?.requiresGmailAuth)) {
+        await completeSignInSession(targetEmail, "", "", false);
         setSwitchingAccount(false);
         setStep("success");
         toast.success(t.evSuccess);
@@ -145,12 +155,15 @@ export default function VerifyEmail() {
       setErrorMsg(errText);
       toast.error(errText);
     } catch {
-      // Standalone Android AAB / offline / proxy-blocked backend fallback:
-      // allow direct email sign-in so login always succeeds cleanly inside the installed AAB.
-      await completeSignInSession(targetEmail);
-      setSwitchingAccount(false);
-      setStep("success");
-      toast.success(t.evSuccess);
+      if (IS_NATIVE_APP && !isProtectedAdminEmail(targetEmail)) {
+        await completeSignInSession(targetEmail, "", "", false);
+        setSwitchingAccount(false);
+        setStep("success");
+        toast.success(t.evSuccess);
+      } else {
+        setErrorMsg(t.serverConnError);
+        toast.error(t.serverConnError);
+      }
     } finally {
       setLoading(false);
     }
@@ -184,8 +197,8 @@ export default function VerifyEmail() {
         return;
       }
 
-      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
-        await completeSignInSession(targetEmail);
+      if (!isProtectedAdminEmail(targetEmail) && (IS_NATIVE_APP || data?.requiresGmailAuth)) {
+        await completeSignInSession(targetEmail, "", "", false);
         setSwitchingAccount(false);
         setStep("success");
         toast.success(t.evSuccess);
@@ -196,10 +209,15 @@ export default function VerifyEmail() {
       setErrorMsg(errText);
       toast.error(errText);
     } catch {
-      await completeSignInSession(targetEmail);
-      setSwitchingAccount(false);
-      setStep("success");
-      toast.success(t.evSuccess);
+      if (IS_NATIVE_APP && !isProtectedAdminEmail(targetEmail)) {
+        await completeSignInSession(targetEmail, "", "", false);
+        setSwitchingAccount(false);
+        setStep("success");
+        toast.success(t.evSuccess);
+      } else {
+        setErrorMsg(t.serverConnError);
+        toast.error(t.serverConnError);
+      }
     } finally {
       setLoading(false);
     }
@@ -247,7 +265,7 @@ export default function VerifyEmail() {
         return;
       }
 
-      await completeSignInSession(targetEmail);
+      await completeSignInSession(targetEmail, "", data?.sessionToken || "", true);
       setSwitchingAccount(false);
       setStep("success");
       toast.success(t.evSuccess);

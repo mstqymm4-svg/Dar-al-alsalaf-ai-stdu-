@@ -428,26 +428,26 @@ export async function findCachedPdfForBook({ url, bookId, title } = {}) {
     if (!rec?.buffer || !isLikelyPdfBuffer(rec.buffer)) return false;
     if (url && rec.url === url) return true;
     if (bookId && (rec.bookId === bookId || rec.url === bookId)) return true;
+    // If caller requested a specific firestore://book_files/<fileId> URL and this record has a different firestore:// URL, do not cross-match
+    if (
+      url &&
+      String(url).startsWith("firestore://book_files/") &&
+      rec.url &&
+      String(rec.url).startsWith("firestore://book_files/") &&
+      rec.url !== url
+    ) {
+      return false;
+    }
     if (normTargetTitle) {
       const normRecTitle = normalizePdfTitleKey(rec.title);
-      if (
-        normRecTitle &&
-        (normRecTitle === normTargetTitle ||
-          normRecTitle.includes(normTargetTitle) ||
-          normTargetTitle.includes(normRecTitle))
-      ) {
+      if (normRecTitle && normRecTitle === normTargetTitle) {
         return true;
       }
     }
     return false;
   });
 
-  if (matched) return matched;
-  // If there is only 1 valid cached PDF in IndexedDB and the user only has 1 book, return it as fallback
-  if (all.length === 1 && all[0]?.buffer && isLikelyPdfBuffer(all[0].buffer)) {
-    return all[0];
-  }
-  return null;
+  return matched || null;
 }
 
 export async function deleteCachedPdf(url) {

@@ -2,25 +2,25 @@ import React, { useEffect, useRef, useState } from "react";
 import "./dalxLoader.css";
 
 /**
- * DAR AL TAWHID — 6-Stage Geometric Logo Assembly Splash Screen
+ * DAR AL TAWHID — Precision 6-Stage Geometric Logo Assembly Splash Screen
  *
  * Uses precision SVG reveal masks over pixel-exact layers derived directly from
- * the official 1254×1254 reference logo (/assets/aistudio/C06AC024-1230-4B65-91B9-B30DDE077171_6b7a61c1.png
- * & /assets/app-logo-alpha.png), ensuring 100% geometric and chromatic fidelity:
+ * the official 1254×1254 reference logo (/assets/app-logo-alpha.png), ensuring
+ * 100% geometric and chromatic fidelity across every stage:
  *
- * - Stage 1 (0–550ms):     Luxury #080D11 scene, calm blue/cyan anchor nodes, and
- *                          fine geometric blueprint construction lines.
- * - Stage 2 (550–1600ms):  Outer "D" frame & original Islamic geometric star-lattice
- *                          progressive path reveal with traveling border illumination.
- * - Stage 3 (1450–2450ms): Inner silver mihrab arch, 4 cyan/blue vertical columns,
+ * - Stage 1 (0–520ms):     Luxury #080D11 scene, architectural compass rings,
+ *                          axial datum hairlines, and cyan geometric anchor nodes.
+ * - Stage 2 (480–1480ms):  Outer "D" frame & original Islamic geometric star-lattice
+ *                          progressive path sweep with dual traveling light beams.
+ * - Stage 3 (1320–2250ms): Inner silver mihrab arch, 4 cyan/blue vertical columns,
  *                          L-shaped blue pillar, and 15 geometric squares assemble
- *                          in their exact coordinates.
- * - Stage 4 (2350–2850ms): Crescent reveals at the mihrab apex with a soft cyan glow,
+ *                          in their exact coordinates with luminous edge tracing.
+ * - Stage 4 (2150–2620ms): Crescent reveals at the mihrab apex with a soft cyan halo,
  *                          zero rotation, and zero shape distortion.
- * - Stage 5 (2850–3300ms): Construction guide lines dissolve; the complete original
+ * - Stage 5 (2580–2980ms): Construction blueprint lines dissolve; the complete original
  *                          reference logo image locks in with 100% pixel identity.
- * - Stage 6 (3300–3680ms): Brief steady hold followed by a smooth fade transition
- *                          into the Home page (once per session).
+ * - Stage 6 (2980–3380ms): Brief steady hold followed by a smooth dimensional glide
+ *                          transition into the Home page.
  */
 
 const LAYER_ASSETS = {
@@ -34,17 +34,17 @@ const LAYER_ASSETS = {
 
 // Exact geometric anchor vertices in 1254×1254 coordinate space
 const GEOMETRIC_ANCHOR_NODES = [
-  { cx: 393, cy: 372, delay: "60ms" },   // D-arch top-left vertical stub base
-  { cx: 393, cy: 140, delay: "110ms" },  // D-arch top-left corner
-  { cx: 665, cy: 140, delay: "160ms" },  // D-arch upper curve tangent
-  { cx: 1051, cy: 615, delay: "210ms" }, // D-arch rightmost curve apex
-  { cx: 667, cy: 1088, delay: "260ms" }, // D-arch bottom terminal
-  { cx: 649, cy: 394, delay: "180ms" },  // Mihrab spire apex / Crescent junction
-  { cx: 462, cy: 995, delay: "220ms" },  // Mihrab left base
-  { cx: 832, cy: 945, delay: "240ms" },  // Mihrab right base
-  { cx: 363, cy: 735, delay: "200ms" },  // L-base top-left
-  { cx: 363, cy: 1088, delay: "250ms" }, // L-base corner
-  { cx: 625, cy: 1088, delay: "290ms" }, // L-base bottom-right terminal
+  { cx: 393, cy: 372, delay: "50ms" },   // D-arch top-left vertical stub base
+  { cx: 393, cy: 140, delay: "95ms" },   // D-arch top-left corner
+  { cx: 665, cy: 140, delay: "140ms" },  // D-arch upper curve tangent
+  { cx: 1051, cy: 615, delay: "185ms" }, // D-arch rightmost curve apex
+  { cx: 667, cy: 1088, delay: "230ms" }, // D-arch bottom terminal
+  { cx: 649, cy: 394, delay: "160ms" },  // Mihrab spire apex / Crescent junction
+  { cx: 462, cy: 995, delay: "200ms" },  // Mihrab left base
+  { cx: 832, cy: 945, delay: "220ms" },  // Mihrab right base
+  { cx: 363, cy: 735, delay: "175ms" },  // L-base top-left
+  { cx: 363, cy: 1088, delay: "225ms" }, // L-base corner
+  { cx: 625, cy: 1088, delay: "265ms" }, // L-base bottom-right terminal
 ];
 
 // Exact pixel bounding boxes of the 15 left geometric squares in 1254×1254 space
@@ -66,33 +66,33 @@ const GEOMETRIC_SQUARES = [
   { x: 138, y: 909, w: 46, h: 51 },
 ];
 
-// Exact paths in 1254×1254 coordinate space
+// Precision paths in 1254×1254 coordinate space
 const PATHS = {
-  // Centerline of the Outer "D" Geometric Arch
+  // Centerline of the Outer "D" Geometric Arch (extended slightly at ends for full unclipped sweep)
   dArchCenterline:
-    "M 393,380 L 393,142 L 665,142 C 945,142 1052,360 1052,615 C 1052,885 915,1085 660,1095",
+    "M 393,384 L 393,142 L 665,142 C 945,142 1052,360 1052,615 C 1052,885 915,1085 656,1095",
   // Outer metallic rim of the "D" Arch
   dArchOuterBorder:
     "M 332,374 L 332,78 L 665,78 C 985,78 1120,320 1120,615 C 1120,920 960,1145 667,1152",
   // Inner metallic rim of the "D" Arch
   dArchInnerBorder:
     "M 452,374 L 452,205 L 665,205 C 895,205 980,395 980,615 C 980,840 860,1015 667,1025",
-  // Left & Right symmetric curves of the Inner Silver Mihrab Arch (base -> apex)
+  // Left & Right symmetric curves of the Inner Silver Mihrab Arch (base -> spire apex)
   mihrabLeftCurve:
-    "M 462,1010 L 462,670 C 462,535 575,465 649,388",
+    "M 462,1014 L 462,670 C 462,535 575,465 649,382",
   mihrabRightCurve:
-    "M 832,960 L 832,670 C 832,535 723,465 649,388",
-  // Left L-Shaped Blue Pillar centerline
+    "M 832,964 L 832,670 C 832,535 723,465 649,382",
+  // Left L-Shaped Blue Pillar centerline (butt-capped so it never bleeds into adjacent squares)
   lBaseCenterline:
-    "M 363,728 L 363,1088 L 632,1088",
+    "M 363,734 L 363,1088 L 628,1088",
   // Left L-Shaped Blue Pillar outer contour guide
   lBaseContour:
     "M 307,734 L 419,734 L 419,1024 L 626,1024 L 626,1151 L 307,1151 Z",
   // Crescent left & right horn arcs (base -> horn tip)
   crescentLeftHorn:
-    "M 649,396 C 608,396 584,352 602,298",
+    "M 649,398 C 606,398 580,352 600,294",
   crescentRightHorn:
-    "M 649,396 C 690,396 714,352 696,298",
+    "M 649,398 C 692,398 718,352 698,294",
 };
 
 let activeSplashSessionLocked = false;
@@ -138,10 +138,11 @@ export default function DarAlUloomSplash({
       if (isCancelled) return;
       setAssetsReady(true);
 
-      const exitStartMs = prefersReducedMotion ? 1100 : 3300;
-      const completeMs = prefersReducedMotion ? 1450 : 3680;
+      // Full 6-stage assembly completes at ~2980ms, then holds briefly and glides out smoothly
+      const exitStartMs = prefersReducedMotion ? 900 : previewMode ? 3250 : 2980;
+      const completeMs = prefersReducedMotion ? 1250 : previewMode ? 3680 : 3380;
 
-      // Stage 6 (3300ms – 3680ms): Smooth fade transition into the Home page
+      // Stage 6: Smooth dimensional glide & fade transition into the Home page
       schedule(() => {
         setExiting(true);
       }, exitStartMs);
@@ -185,8 +186,8 @@ export default function DarAlUloomSplash({
       return img;
     });
 
-    // Safe fallback timeout so the app never blocks if offline or delayed
-    schedule(finishPreload, 450);
+    // Safe fallback timeout so the assembly starts promptly even on slow connections
+    schedule(finishPreload, 260);
 
     return () => {
       isCancelled = true;
@@ -230,19 +231,19 @@ export default function DarAlUloomSplash({
               {/* Traveling border light beam gradient */}
               <linearGradient id="dalxBeamGrad" x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor="#155E75" stopOpacity="0" />
-                <stop offset="50%" stopColor="#0891B2" stopOpacity="0.9" />
-                <stop offset="85%" stopColor="#A5F3FC" stopOpacity="1" />
+                <stop offset="45%" stopColor="#0891B2" stopOpacity="0.92" />
+                <stop offset="82%" stopColor="#A5F3FC" stopOpacity="1" />
                 <stop offset="100%" stopColor="#A5F3FC" stopOpacity="0" />
               </linearGradient>
 
               {/* Soft radial glow behind the Crescent in Stage 4 */}
               <radialGradient id="dalxCrescentGlow" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#A5F3FC" stopOpacity="0.55" />
-                <stop offset="55%" stopColor="#0891B2" stopOpacity="0.22" />
+                <stop offset="0%" stopColor="#A5F3FC" stopOpacity="0.62" />
+                <stop offset="52%" stopColor="#0891B2" stopOpacity="0.26" />
                 <stop offset="100%" stopColor="#080D11" stopOpacity="0" />
               </radialGradient>
 
-              {/* STAGE 2 MASK A: Progressive reveal of the original Islamic geometric star-lattice */}
+              {/* STAGE 2 MASK A: Progressive sweep of the original Islamic geometric star-lattice */}
               <mask
                 id="dalx-mask-lattice"
                 maskUnits="userSpaceOnUse"
@@ -258,7 +259,7 @@ export default function DarAlUloomSplash({
                 />
               </mask>
 
-              {/* STAGE 2 MASK B: Progressive reveal of the full Outer "D" Geometric Arch */}
+              {/* STAGE 2 MASK B: Progressive sweep of the full Outer "D" Geometric Arch */}
               <mask
                 id="dalx-mask-arch"
                 maskUnits="userSpaceOnUse"
@@ -274,7 +275,7 @@ export default function DarAlUloomSplash({
                 />
               </mask>
 
-              {/* STAGE 3 MASK A: Progressive reveal of the Inner Silver Mihrab Arch */}
+              {/* STAGE 3 MASK A: Progressive sweep of the Inner Silver Mihrab Arch */}
               <mask
                 id="dalx-mask-mihrab"
                 maskUnits="userSpaceOnUse"
@@ -295,7 +296,7 @@ export default function DarAlUloomSplash({
                 />
               </mask>
 
-              {/* STAGE 3 MASK B: Progressive reveal of the L-Base, 4 Inner Columns, and 15 Squares */}
+              {/* STAGE 3 MASK B: Progressive sweep of the L-Base, 4 Inner Columns, and 15 Squares */}
               <mask
                 id="dalx-mask-pillars"
                 maskUnits="userSpaceOnUse"
@@ -313,47 +314,47 @@ export default function DarAlUloomSplash({
                 {/* Column 1 (x = 503..550, y = 1026 -> 628) */}
                 <path
                   className="dalx-mask-stroke-col"
-                  style={{ "--col-delay": "1660ms" }}
-                  d="M 526,1026 L 526,625"
+                  style={{ "--col-delay": "1520ms" }}
+                  d="M 526,1028 L 526,622"
                   pathLength="100"
                 />
                 {/* Column 2 (x = 563..616, y = 1026 -> 710) */}
                 <path
                   className="dalx-mask-stroke-col"
-                  style={{ "--col-delay": "1740ms" }}
-                  d="M 590,1026 L 590,708"
+                  style={{ "--col-delay": "1595ms" }}
+                  d="M 590,1028 L 590,705"
                   pathLength="100"
                 />
                 {/* Column 3 (x = 682..732, y = 1024 -> 710) */}
                 <path
                   className="dalx-mask-stroke-col"
-                  style={{ "--col-delay": "1820ms" }}
-                  d="M 707,1024 L 707,708"
+                  style={{ "--col-delay": "1670ms" }}
+                  d="M 707,1026 L 707,705"
                   pathLength="100"
                 />
                 {/* Column 4 (x = 743..790, y = 988 -> 628) */}
                 <path
                   className="dalx-mask-stroke-col"
-                  style={{ "--col-delay": "1900ms" }}
-                  d="M 766,990 L 766,625"
+                  style={{ "--col-delay": "1745ms" }}
+                  d="M 766,992 L 766,622"
                   pathLength="100"
                 />
-                {/* 15 Left Geometric Squares revealed in ordered top-to-bottom sequence */}
+                {/* 15 Left Geometric Squares revealed in ordered top-to-bottom sequence with 3px bleed pad */}
                 {GEOMETRIC_SQUARES.map((sq, idx) => (
                   <rect
                     key={idx}
                     className="dalx-mask-rect-square"
-                    x={sq.x}
-                    y={sq.y}
-                    width={sq.w}
-                    height={sq.h}
-                    rx="4"
-                    style={{ "--sq-delay": `${1680 + idx * 36}ms` }}
+                    x={sq.x - 3}
+                    y={sq.y - 3}
+                    width={sq.w + 6}
+                    height={sq.h + 6}
+                    rx="5"
+                    style={{ "--sq-delay": `${1540 + idx * 32}ms` }}
                   />
                 ))}
               </mask>
 
-              {/* STAGE 4 MASK: Progressive reveal of the Crescent in its exact position */}
+              {/* STAGE 4 MASK: Progressive sweep of the Crescent in its exact position */}
               <mask
                 id="dalx-mask-crescent"
                 maskUnits="userSpaceOnUse"
@@ -376,46 +377,95 @@ export default function DarAlUloomSplash({
             </defs>
 
             {/* ===============================================================
-                STAGE 1: GEOMETRIC BLUEPRINT LINES & ANCHOR NODES (0ms – 550ms)
-                Automatically dissolves in Stage 5 (2820ms – 3220ms)
+                STAGE 1: ARCHITECTURAL COMPASS & GEOMETRIC BLUEPRINT (0ms – 520ms)
+                Automatically dissolves in Stage 5 (2580ms – 2960ms)
             =============================================================== */}
             <g className="dalx-geo-blueprint">
+              {/* Architectural compass construction rings centered on D-arch & Mihrab geometry */}
+              <circle
+                className="dalx-geo-compass-ring"
+                cx="649"
+                cy="615"
+                r="475"
+                pathLength="100"
+                style={{ "--guide-delay": "40ms" }}
+              />
+              <circle
+                className="dalx-geo-compass-ring--inner"
+                cx="649"
+                cy="615"
+                r="312"
+                pathLength="100"
+                style={{ "--guide-delay": "90ms" }}
+              />
+              <circle
+                className="dalx-geo-compass-ring--inner"
+                cx="649"
+                cy="352"
+                r="86"
+                pathLength="100"
+                style={{ "--guide-delay": "130ms" }}
+              />
+
+              {/* Axial geometric datum hairlines (Mihrab symmetry axis & D-arch horizon) */}
+              <line
+                className="dalx-geo-axis-line"
+                x1="649"
+                y1="56"
+                x2="649"
+                y2="1176"
+              />
+              <line
+                className="dalx-geo-axis-line"
+                x1="108"
+                y1="615"
+                x2="1146"
+                y2="615"
+              />
+              <line
+                className="dalx-geo-axis-line"
+                x1="393"
+                y1="64"
+                x2="393"
+                y2="1164"
+              />
+
               {/* Outer & Inner D-Arch geometric guide paths */}
               <path
                 className="dalx-geo-guide-line"
-                style={{ "--guide-delay": "90ms" }}
+                style={{ "--guide-delay": "70ms" }}
                 d={PATHS.dArchOuterBorder}
                 pathLength="100"
               />
               <path
                 className="dalx-geo-guide-line"
-                style={{ "--guide-delay": "140ms" }}
+                style={{ "--guide-delay": "120ms" }}
                 d={PATHS.dArchInnerBorder}
                 pathLength="100"
               />
               {/* Inner Mihrab construction curves */}
               <path
                 className="dalx-geo-guide-line--fine"
-                style={{ "--guide-delay": "190ms" }}
+                style={{ "--guide-delay": "165ms" }}
                 d={PATHS.mihrabLeftCurve}
                 pathLength="100"
               />
               <path
                 className="dalx-geo-guide-line--fine"
-                style={{ "--guide-delay": "190ms" }}
+                style={{ "--guide-delay": "165ms" }}
                 d={PATHS.mihrabRightCurve}
                 pathLength="100"
               />
               {/* L-Base & Inner Column vertical alignment guides */}
               <path
                 className="dalx-geo-guide-line--fine"
-                style={{ "--guide-delay": "230ms" }}
+                style={{ "--guide-delay": "205ms" }}
                 d={PATHS.lBaseContour}
                 pathLength="100"
               />
               <path
                 className="dalx-geo-guide-line--fine"
-                style={{ "--guide-delay": "260ms" }}
+                style={{ "--guide-delay": "235ms" }}
                 d="M 526,1024 L 526,630 M 590,1024 L 590,714 M 707,1020 L 707,714 M 766,985 L 766,630"
                 pathLength="100"
               />
@@ -425,23 +475,23 @@ export default function DarAlUloomSplash({
                 <rect
                   key={`guide-sq-${idx}`}
                   className="dalx-geo-square-guide"
-                  x={sq.x + 2}
-                  y={sq.y + 2}
-                  width={sq.w - 4}
-                  height={sq.h - 4}
+                  x={sq.x + 1.5}
+                  y={sq.y + 1.5}
+                  width={sq.w - 3}
+                  height={sq.h - 3}
                   rx="3"
-                  style={{ "--sq-guide-delay": `${160 + idx * 18}ms` }}
+                  style={{ "--sq-guide-delay": `${140 + idx * 16}ms` }}
                 />
               ))}
 
-              {/* Small calm blue/cyan light nodes at true geometric vertices */}
+              {/* Precision cyan light nodes at true geometric vertices */}
               {GEOMETRIC_ANCHOR_NODES.map((node, idx) => (
                 <g key={idx}>
                   <circle
                     className="dalx-geo-node-halo"
                     cx={node.cx}
                     cy={node.cy}
-                    r="11"
+                    r="12"
                     style={{ "--node-delay": node.delay }}
                   />
                   <circle
@@ -522,6 +572,12 @@ export default function DarAlUloomSplash({
               height="1254"
               mask="url(#dalx-mask-pillars)"
             />
+            {/* Luminous edge-trace pulse along the L-Base as it locks in */}
+            <path
+              className="dalx-lbase-light-beam"
+              d={PATHS.lBaseContour}
+              pathLength="100"
+            />
 
             {/* ===============================================================
                 STAGE 4: CRESCENT EMERGENCE WITH SOFT AMBIENT HALO
@@ -530,7 +586,7 @@ export default function DarAlUloomSplash({
               className="dalx-crescent-soft-glow"
               cx="649"
               cy="352"
-              r="92"
+              r="96"
               fill="url(#dalxCrescentGlow)"
             />
             <image
