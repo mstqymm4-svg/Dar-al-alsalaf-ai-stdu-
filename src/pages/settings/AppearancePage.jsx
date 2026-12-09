@@ -4,6 +4,8 @@ import {
   Moon,
   Monitor,
   Check,
+  Palette,
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
@@ -11,22 +13,36 @@ import {
   getThemeMode,
   setThemeMode,
   subscribeToTheme,
+  THEME_COLOR_PRESETS,
+  getActiveColorPresetId,
+  applyColorPreset,
+  resetDefaultAppearanceColors,
 } from "@/lib/themeEngine";
+import { subscribeToSettings } from "@/lib/settingsStore";
 import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
 
 export default function AppearancePage() {
   const t = useT();
 
   const [mode, setMode] = useState(() => getThemeMode());
+  const [presetId, setPresetId] = useState(() => getActiveColorPresetId());
 
   useEffect(() => {
     const unsubTheme = subscribeToTheme(({ mode: nextMode }) => {
       setMode(nextMode);
+      setPresetId(getActiveColorPresetId());
+    });
+    const unsubSettings = subscribeToSettings(() => {
+      setPresetId(getActiveColorPresetId());
     });
     return () => {
       unsubTheme();
+      unsubSettings();
     };
   }, []);
+
+  const getPresetLabel = (preset) =>
+    t[`colorPreset_${preset.id}`] || preset.nameEn;
 
   const handleSelectTheme = (nextMode) => {
     setMode(nextMode);
@@ -38,6 +54,18 @@ export default function AppearancePage() {
         ? t.appearanceDarkMode
         : t.appearanceSystemMode;
     toast.success(label);
+  };
+
+  const handleSelectColorPreset = (id) => {
+    setPresetId(id);
+    const applied = applyColorPreset(id);
+    toast.success(getPresetLabel(applied));
+  };
+
+  const handleRestoreDefaultColors = () => {
+    const applied = resetDefaultAppearanceColors();
+    setPresetId(applied.id);
+    toast.success(getPresetLabel(applied));
   };
 
   const themeCards = [
@@ -166,6 +194,74 @@ export default function AppearancePage() {
                     {card.description}
                   </p>
                 </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Primary Accent Color Selection */}
+      <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
+              <Palette className="w-5 h-5 text-primary" />
+              <span>{t.appearanceAccentSection}</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+              {t.appearanceAccentSub}
+            </p>
+          </div>
+          {presetId !== "tawhid_teal" && (
+            <button
+              type="button"
+              onClick={handleRestoreDefaultColors}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted/70 hover:bg-muted border border-border text-xs font-bold text-foreground transition-colors cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-primary" />
+              <span>{t.appearanceRestoreDefault || "استعادة اللون الافتراضي"}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {THEME_COLOR_PRESETS.map((preset) => {
+            const isSelected = presetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleSelectColorPreset(preset.id)}
+                className={`p-3.5 rounded-2xl border-2 flex items-center justify-between gap-3 transition-all cursor-pointer ${
+                  isSelected
+                    ? "border-primary bg-primary/5 shadow-xs"
+                    : "border-border bg-card hover:border-primary/40"
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center -space-x-1.5 space-x-reverse shrink-0">
+                    <span
+                      className="w-7 h-7 rounded-full border-2 border-card shadow-xs"
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                    <span
+                      className="w-6 h-6 rounded-full border-2 border-card shadow-xs"
+                      style={{ backgroundColor: preset.secondaryHex }}
+                    />
+                    <span
+                      className="w-5 h-5 rounded-full border-2 border-card shadow-xs"
+                      style={{ backgroundColor: preset.accentHex }}
+                    />
+                  </div>
+                  <span className="text-sm font-semibold text-foreground truncate">
+                    {getPresetLabel(preset)}
+                  </span>
+                </div>
+                {isSelected && (
+                  <div className="w-6 h-6 rounded-full bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                  </div>
+                )}
               </button>
             );
           })}
