@@ -1,8 +1,8 @@
 /* DAR AL TAWHID — offline service worker (app shell + assets) */
 /* v5: strict navigate-only HTML fallback (never returns HTML for JS/CSS/media),
    bypasses /.well-known/ and /api/, network-first for same-origin code. */
-const SHELL = "dau-shell-v5";
-const ASSETS = "dau-assets-v5";
+const SHELL = "dau-shell-v6";
+const ASSETS = "dau-assets-v6";
 
 // App shell: the HTML entry so the app can boot with no network at all.
 self.addEventListener("install", (event) => {
@@ -22,8 +22,8 @@ self.addEventListener("activate", (event) => {
 });
 
 const isAsset = (url) =>
-  /\.(js|mjs|css|woff2?|ttf|otf|png|jpe?g|svg|webp|gif|ico)$/i.test(url.pathname) ||
-  url.pathname.startsWith("/assets/");
+  /\.(js|css|woff2?|ttf|otf|png|jpe?g|svg|webp|gif|ico)$/i.test(url.pathname) ||
+  (url.pathname.startsWith("/assets/") && !/\.mjs$/i.test(url.pathname));
 
 const cacheAndReturn = (cacheName, req, res) => {
   if (res && (res.ok || res.type === "opaque")) {
@@ -38,11 +38,13 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // Never intercept API, auth, functions, or TWA Digital Asset Links verification traffic
+  // Never intercept API, auth, functions, TWA verification, or PDF.js module workers
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/functions/") ||
-    url.pathname.startsWith("/.well-known/")
+    url.pathname.startsWith("/.well-known/") ||
+    /pdf\.worker/i.test(url.pathname) ||
+    /\.mjs$/i.test(url.pathname)
   ) {
     return;
   }

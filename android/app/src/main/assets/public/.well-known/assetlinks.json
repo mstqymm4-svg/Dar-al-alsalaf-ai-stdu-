@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.daraltawhid.app",
+      "sha256_cert_fingerprints": [
+        "C6:2F:2F:85:66:42:D8:64:A7:0B:48:06:B5:93:DC:F4:9D:CD:F6:30:60:28:0C:6B:60:96:BB:0C:51:45:54:9E"
+      ]
+    }
+  }
+]

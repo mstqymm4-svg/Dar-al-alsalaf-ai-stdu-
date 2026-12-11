@@ -1,12 +1,13 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager';
-import { intelligentReaderRouter } from './server/intelligentReaderRouter';
-import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner';
+import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager.ts';
+import { intelligentReaderRouter } from './server/intelligentReaderRouter.ts';
+import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
+import { createMeetRouter } from './server/meet/meetRouter.ts';
+import { meetRoomHub } from './server/meet/meetWsHub.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -46,8 +47,8 @@ async function startServer() {
     if (origin && isOriginAllowed(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token, X-Device-Session-Id');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token, X-Device-Session-Id, X-Meet-Token, X-Wait-Token');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
@@ -130,6 +131,9 @@ async function startServer() {
     return Boolean(verifiedEmail && ADMIN_EMAILS.has(verifiedEmail));
   };
 
+  // Isolated DAR AL TAWHID MEET REST API module
+  app.use('/api/meet', createMeetRouter({ extractVerifiedEmailFromRequest, getClientIp }));
+
   // Dev Panel Unlock: verifies password server-side and issues a signed admin session token
   const devUnlockAttempts = new Map<string, number[]>();
   app.post('/api/dev/unlock', (req, res) => {
@@ -152,6 +156,65 @@ async function startServer() {
       ok: true,
       sessionToken: issueServerSessionToken('daraltawhid25@gmail.com'),
     });
+  });
+
+  // Exchange verified Firebase Auth ID token (e.g. Google Sign-In) for a signed server X-Session-Token
+  let cachedFirebaseApiKey = '';
+  const getFirebaseWebApiKey = (): string => {
+    if (cachedFirebaseApiKey) return cachedFirebaseApiKey;
+    try {
+      const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+        if (parsed?.apiKey) {
+          cachedFirebaseApiKey = String(parsed.apiKey).trim();
+          return cachedFirebaseApiKey;
+        }
+      }
+    } catch {}
+    return '';
+  };
+
+  app.post('/api/auth/exchange-firebase-token', async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '');
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      const idToken = bearerToken || String(req.body?.idToken || '').trim();
+      if (!idToken || idToken.length < 32) {
+        return res.status(400).json({ ok: false, error: 'Missing Firebase ID token.' });
+      }
+      const apiKey = getFirebaseWebApiKey();
+      if (!apiKey) {
+        return res.status(503).json({ ok: false, error: 'Firebase configuration unavailable.' });
+      }
+      const verifyResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!verifyResp.ok) {
+        return res.status(401).json({ ok: false, error: 'Invalid or expired Firebase ID token.' });
+      }
+      const data: any = await verifyResp.json().catch(() => null);
+      const user = Array.isArray(data?.users) ? data.users[0] : null;
+      const email = String(user?.email || '').trim().toLowerCase();
+      if (!email || !user?.emailVerified) {
+        return res.status(403).json({ ok: false, error: 'Verified email required.' });
+      }
+      return res.json({
+        ok: true,
+        email,
+        isAdmin: ADMIN_EMAILS.has(email),
+        sessionToken: issueServerSessionToken(email),
+      });
+    } catch (e: any) {
+      return res.status(500).json({ ok: false, error: e?.message || 'Token verification failed.' });
+    }
   });
 
   // POST /send-otp and /api/send-otp: Send OTP code via Gmail SMTP or verified Gmail OAuth
@@ -223,6 +286,72 @@ async function startServer() {
     updatedAt: string;
   }
 
+  const hydrateCatalogFromDataExport = (store: LiveCatalogStore): LiveCatalogStore => {
+    const deletedSet = new Set(store.deletedIds || []);
+    const collections = { ...(store.collections || {}) };
+    const exportMap: Record<string, string> = {
+      books: path.join(__dirname, 'data-export', 'Books.json'),
+      videos: path.join(__dirname, 'data-export', 'Videos.json'),
+      video_channels: path.join(__dirname, 'data-export', 'VideoChannels.json'),
+      social_channels: path.join(__dirname, 'data-export', 'SocialChannels.json'),
+    };
+    let latestExportDate = '';
+
+    for (const [col, filePath] of Object.entries(exportMap)) {
+      const existing = Array.isArray(collections[col]) ? collections[col] : [];
+      if (existing.length === 0 && fs.existsSync(filePath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const nonDeleted = parsed.filter((item: any) => item && !deletedSet.has(String(item.id || '')));
+            if (nonDeleted.length > 0) {
+              collections[col] = nonDeleted;
+              for (const item of nonDeleted) {
+                const ts = String(item?.updated_date || item?.created_date || '');
+                if (ts && ts > latestExportDate) latestExportDate = ts;
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    // Merge newer app_settings from data-export/AppSettings.json if live_catalog_store has older settings
+    const settingsExportPath = path.join(__dirname, 'data-export', 'AppSettings.json');
+    if (fs.existsSync(settingsExportPath)) {
+      try {
+        const exportedSettings = JSON.parse(fs.readFileSync(settingsExportPath, 'utf-8'));
+        if (Array.isArray(exportedSettings) && exportedSettings.length > 0) {
+          const byKey = new Map<string, any>();
+          for (const s of Array.isArray(collections.app_settings) ? collections.app_settings : []) {
+            if (!s) continue;
+            const k = String(s.setting_key || s.id || '').trim();
+            if (k) byKey.set(k, s);
+          }
+          for (const s of exportedSettings) {
+            if (!s) continue;
+            const k = String(s.setting_key || s.id || '').trim();
+            if (!k) continue;
+            const prev = byKey.get(k);
+            const expTs = String(s.updated_date || s.created_date || '');
+            const prevTs = String(prev?.updated_date || prev?.created_date || '');
+            if (!prev || (expTs && (!prevTs || expTs > prevTs))) {
+              byKey.set(k, s);
+              if (expTs > latestExportDate) latestExportDate = expTs;
+            }
+          }
+          collections.app_settings = Array.from(byKey.values());
+        }
+      } catch {}
+    }
+
+    return {
+      ...store,
+      collections,
+      updatedAt: latestExportDate || store.updatedAt || new Date().toISOString(),
+    };
+  };
+
   const readLiveCatalogStore = (): LiveCatalogStore => {
     for (const filePath of [primaryCatalogStorePath, legacyCatalogStorePath, fallbackCatalogStorePath]) {
       try {
@@ -230,18 +359,18 @@ async function startServer() {
           const raw = fs.readFileSync(filePath, 'utf-8');
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
-            return {
+            return hydrateCatalogFromDataExport({
               collections: parsed.collections && typeof parsed.collections === 'object' ? parsed.collections : {},
               deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
               updatedAt: parsed.updatedAt || new Date().toISOString(),
-            };
+            });
           }
         }
       } catch (e) {
         console.warn(`[catalog-store] Failed reading ${filePath}:`, e);
       }
     }
-    return { collections: {}, deletedIds: [], updatedAt: new Date().toISOString() };
+    return hydrateCatalogFromDataExport({ collections: {}, deletedIds: [], updatedAt: new Date().toISOString() });
   };
 
   let liveCatalogCache: LiveCatalogStore = readLiveCatalogStore();
@@ -438,8 +567,14 @@ async function startServer() {
     } catch {}
   })();
 
-  const writeLiveCatalogStore = (store: LiveCatalogStore): { ok: boolean; path?: string; error?: string } => {
-    store.updatedAt = new Date().toISOString();
+  const writeLiveCatalogStore = (
+    store: LiveCatalogStore,
+    options: { catalogChanged?: boolean } = {}
+  ): { ok: boolean; path?: string; error?: string } => {
+    const catalogChanged = options.catalogChanged !== false;
+    if (catalogChanged) {
+      store.updatedAt = new Date().toISOString();
+    }
     const serialized = JSON.stringify(store, null, 2);
     try {
       atomicWriteJsonFile(primaryCatalogStorePath, serialized);
@@ -447,14 +582,18 @@ async function startServer() {
         atomicWriteJsonFile(legacyCatalogStorePath, serialized);
       } catch {}
       liveCatalogCache = store;
-      scheduleServerFirestoreBundlePush(store);
+      if (catalogChanged) {
+        scheduleServerFirestoreBundlePush(store);
+      }
       return { ok: true, path: primaryCatalogStorePath };
     } catch (primaryErr: any) {
       console.warn('[catalog-store] Primary write failed, trying fallback:', primaryErr?.message);
       try {
         atomicWriteJsonFile(fallbackCatalogStorePath, serialized);
         liveCatalogCache = store;
-        scheduleServerFirestoreBundlePush(store);
+        if (catalogChanged) {
+          scheduleServerFirestoreBundlePush(store);
+        }
         return { ok: true, path: fallbackCatalogStorePath };
       } catch (fallbackErr: any) {
         console.error('[catalog-store] Both primary and fallback writes failed:', fallbackErr?.message);
@@ -508,7 +647,7 @@ async function startServer() {
       liveCatalogCache.collections.contact_messages = [];
     }
     liveCatalogCache.collections.contact_messages.unshift(newRecord);
-    writeLiveCatalogStore(liveCatalogCache);
+    writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
 
     let emailSent = false;
     try {
@@ -623,7 +762,7 @@ async function startServer() {
       users.push(userRecord);
     }
 
-    writeLiveCatalogStore(liveCatalogCache);
+    writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
     return res.json({
       ok: true,
       hasPassword: true,
@@ -706,7 +845,7 @@ async function startServer() {
         lastActive: now,
       };
       sessions.unshift(current);
-      writeLiveCatalogStore(liveCatalogCache);
+      writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
     }
 
     const userSessions = sessions
@@ -744,7 +883,7 @@ async function startServer() {
       return true;
     });
     const removedCount = beforeCount - liveCatalogCache.collections.user_sessions.length;
-    writeLiveCatalogStore(liveCatalogCache);
+    writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
     return res.json({
       ok: true,
       removedCount,
@@ -789,7 +928,7 @@ async function startServer() {
           deletedRecords += initialLen - liveCatalogCache.collections[col].length;
         }
       }
-      writeLiveCatalogStore(liveCatalogCache);
+      writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
     }
 
     return res.json({
@@ -1294,6 +1433,28 @@ async function startServer() {
       return res.json({ ok: true, fileId: rawId, removed });
     } catch (e: any) {
       return res.status(500).json({ ok: false, error: e?.message || 'Failed to delete PDF' });
+    }
+  });
+
+  app.head('/api/book-pdf/:fileId', (req, res) => {
+    try {
+      const rawId = String(req.params.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!rawId) return res.status(400).end();
+      const primaryPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
+      const fallbackPath = path.join(FALLBACK_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
+      const targetPath = fs.existsSync(primaryPath)
+        ? primaryPath
+        : fs.existsSync(fallbackPath)
+        ? fallbackPath
+        : '';
+      if (!targetPath) return res.status(404).end();
+      const stat = fs.statSync(targetPath);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Accept-Ranges', 'bytes');
+      return res.status(200).end();
+    } catch {
+      return res.status(500).end();
     }
   });
 
@@ -2624,21 +2785,23 @@ async function startServer() {
 
   // Vite middleware setup for development (non-blocking port bind)
   if (process.env.NODE_ENV !== 'production') {
-    const vitePromise = createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        watch: {
-          ignored: [
-            '**/runtime-data/**',
-            '**/data-export/live_catalog_store.json',
-            '**/data-export/books_storage/**',
-          ],
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: {
+            ignored: [
+              '**/runtime-data/**',
+              '**/data-export/live_catalog_store.json',
+              '**/data-export/books_storage/**',
+            ],
+          },
         },
-      },
-      appType: 'spa',
-    });
+        appType: 'spa',
+      })
+    );
     app.use(async (req, res, next) => {
       try {
         const vite = await vitePromise;
@@ -2653,6 +2816,9 @@ async function startServer() {
       express.static(distDir, {
         setHeaders: (res, filePath) => {
           const baseName = path.basename(filePath);
+          if (filePath.endsWith('.mjs')) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          }
           if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.json') {
             res.setHeader('Cache-Control', 'no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
@@ -2669,10 +2835,15 @@ async function startServer() {
     });
   }
 
-  // Determine port: AI Studio requires port 3000
+  // Determine port: dev preview requires port 3000; Cloud Run production honors injected PORT (defaulting to 3000)
   const portArgIdx = process.argv.indexOf('--port');
   const cliPort = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
-  const PORT = cliPort || (process.env.PORT === '3000' ? 3000 : 3000);
+  const envPort = process.env.PORT ? Number(process.env.PORT) : NaN;
+  const PORT =
+    cliPort ||
+    (process.env.NODE_ENV === 'production' && Number.isFinite(envPort) && envPort > 0
+      ? envPort
+      : 3000);
 
   const hostArgIdx = process.argv.indexOf('--host');
   const HOST = hostArgIdx !== -1 && process.argv[hostArgIdx + 1] ? process.argv[hostArgIdx + 1] : '0.0.0.0';
@@ -2681,6 +2852,9 @@ async function startServer() {
     console.log(`Server running on http://${HOST}:${PORT}`);
     logSmtpStatusOnStart();
   });
+
+  // Attach isolated DAR AL TAWHID MEET WebSocket server (/ws/meet)
+  meetRoomHub.attach(server);
 
   server.on('error', (err: any) => {
     console.error('Server listen error:', err);

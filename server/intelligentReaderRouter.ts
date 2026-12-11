@@ -20,7 +20,7 @@ import {
   canonicalizeTextForLanguageServer,
   scoreRtlPlausibilityServer,
   cleanAndNormalizeOcrText,
-} from "./ocrService";
+} from "./ocrService.ts";
 import {
   diacritizeArabicContextually,
   processArabicLinguisticsAndVocalization,

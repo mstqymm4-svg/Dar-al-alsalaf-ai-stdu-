@@ -7,16 +7,17 @@
    - Cyan:            #0891B2
    - Light Cyan:      #A5F3FC
    --------------------------------------------------------------------------
-   6-Stage Geometric Assembly Timeline (Total ~3.65s):
-   - Stage 1 (0–550ms):     Dark scene, calm blue light nodes & geometric guide lines
-   - Stage 2 (550–1600ms):  Outer "D" frame & original Islamic star lattice assembly
-                            with traveling border light pulse
-   - Stage 3 (1450–2450ms): Inner silver mihrab arch, 4 cyan/blue columns, L-base &
+   Precision 6-Stage Geometric Assembly Timeline:
+   - Stage 1 (0–520ms):     Dark scene, architectural compass rings, axial datum
+                            hairlines, calm cyan nodes & geometric guide lines
+   - Stage 2 (480–1480ms):  Outer "D" frame & original Islamic star lattice sweep
+                            with unclipped miter corners & traveling border pulse
+   - Stage 3 (1320–2250ms): Inner silver mihrab arch, 4 cyan/blue columns, L-base &
                             15 geometric squares revealed via precision masks
-   - Stage 4 (2350–2850ms): Crescent emergence in exact position with soft glow
-   - Stage 5 (2850–3300ms): Blueprint guide lines dissolve; 100% original reference
+   - Stage 4 (2150–2620ms): Crescent emergence in exact position with soft halo
+   - Stage 5 (2580–2980ms): Blueprint guide lines dissolve; 100% original reference
                             logo locks in with zero discrepancy
-   - Stage 6 (3300–3680ms): Brief steady hold & smooth fade transition to Home
+   - Stage 6 (2980–3380ms): Smooth dimensional glide & fade transition to Home
    ========================================================================== */
 
 .dalx-geo-splash {
@@ -36,12 +37,16 @@
   -webkit-user-select: none;
   pointer-events: auto;
   opacity: 1;
-  will-change: opacity;
-  transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: scale(1);
+  will-change: opacity, transform;
+  transition:
+    opacity 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 460ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dalx-geo-splash--exiting {
   opacity: 0;
+  transform: scale(1.035);
   pointer-events: none;
 }
 
@@ -57,13 +62,13 @@
   background:
     radial-gradient(
       circle at 50% 50%,
-      rgba(21, 94, 117, 0.24) 0%,
-      rgba(8, 145, 178, 0.09) 34%,
+      rgba(21, 94, 117, 0.26) 0%,
+      rgba(8, 145, 178, 0.1) 34%,
       rgba(8, 13, 17, 0.96) 68%,
       #080D11 100%
     );
   opacity: 0;
-  animation: dalxBgEmerge 450ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxBgEmerge 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .dalx-geo-splash__ambient {
@@ -71,20 +76,20 @@
   left: 50%;
   top: 50%;
   z-index: 2;
-  width: clamp(260px, 58vmin, 520px);
-  height: clamp(260px, 58vmin, 520px);
+  width: clamp(270px, 60vmin, 540px);
+  height: clamp(270px, 60vmin, 540px);
   transform: translate(-50%, -50%) scale(0.9);
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(
     circle,
-    rgba(8, 145, 178, 0.22) 0%,
+    rgba(8, 145, 178, 0.24) 0%,
     rgba(21, 94, 117, 0.14) 46%,
     rgba(8, 13, 17, 0) 74%
   );
   filter: blur(44px);
   opacity: 0;
-  animation: dalxAmbientPulse 3300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxAmbientPulse 3050ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* ==========================================================================
@@ -94,8 +99,8 @@
 .dalx-geo-splash__stage {
   position: relative;
   z-index: 10;
-  width: clamp(230px, 54vmin, 380px);
-  height: clamp(230px, 54vmin, 380px);
+  width: clamp(240px, 56vmin, 396px);
+  height: clamp(240px, 56vmin, 396px);
   aspect-ratio: 1 / 1;
   display: flex;
   align-items: center;
@@ -107,17 +112,45 @@
   height: 100%;
   display: block;
   overflow: visible;
-  filter: drop-shadow(0 18px 42px rgba(0, 0, 0, 0.65));
+  filter: drop-shadow(0 20px 44px rgba(0, 0, 0, 0.68));
 }
 
 /* ==========================================================================
-   STAGE 1: GEOMETRIC CONSTRUCTION LINES & LIGHT NODES (0ms – 550ms)
-   Dissolves cleanly at Stage 5 (2850ms – 3250ms)
+   STAGE 1: ARCHITECTURAL COMPASS, AXIAL DATUMS & BLUEPRINT (0ms – 520ms)
+   Dissolves cleanly at Stage 5 (2580ms – 2960ms)
    ========================================================================== */
 
 .dalx-geo-blueprint {
   opacity: 1;
-  animation: dalxBlueprintDissolve 400ms 2820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxBlueprintDissolve 380ms 2580ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dalx-geo-compass-ring {
+  fill: none;
+  stroke: rgba(8, 145, 178, 0.22);
+  stroke-width: 1.6;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dalxTracePath 640ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--guide-delay, 40ms);
+}
+
+.dalx-geo-compass-ring--inner {
+  fill: none;
+  stroke: rgba(165, 243, 252, 0.16);
+  stroke-width: 1.3;
+  stroke-dasharray: 2 3;
+  opacity: 0;
+  animation: dalxSquareGuideIn 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--guide-delay, 90ms);
+}
+
+.dalx-geo-axis-line {
+  stroke: rgba(165, 243, 252, 0.13);
+  stroke-width: 1.1;
+  stroke-dasharray: 6 6;
+  opacity: 0;
+  animation: dalxSquareGuideIn 480ms 60ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .dalx-geo-node {
@@ -125,8 +158,8 @@
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: dalxNodeAppear 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--node-delay, 80ms);
+  animation: dalxNodeAppear 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--node-delay, 70ms);
 }
 
 .dalx-geo-node-halo {
@@ -136,57 +169,61 @@
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: dalxNodeHalo 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--node-delay, 80ms);
+  animation: dalxNodeHalo 860ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--node-delay, 70ms);
 }
 
 .dalx-geo-guide-line {
   fill: none;
-  stroke: rgba(8, 145, 178, 0.42);
+  stroke: rgba(8, 145, 178, 0.46);
   stroke-width: 2.2;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--guide-delay, 120ms);
+  animation: dalxTracePath 580ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--guide-delay, 100ms);
 }
 
 .dalx-geo-guide-line--fine {
-  stroke: rgba(165, 243, 252, 0.28);
+  fill: none;
+  stroke: rgba(165, 243, 252, 0.32);
   stroke-width: 1.5;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--guide-delay, 180ms);
+  animation: dalxTracePath 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--guide-delay, 160ms);
 }
 
 /* ==========================================================================
-   STAGE 2: OUTER "D" GEOMETRIC FRAME & LATTICE ASSEMBLY (550ms – 1600ms)
+   STAGE 2: OUTER "D" GEOMETRIC FRAME & LATTICE SWEEP (480ms – 1480ms)
+   Uses miter join + 232px stroke-width so the top-left 90° corner is never clipped
    ========================================================================== */
 
 /* Mask stroke that reveals the original Islamic geometric star-lattice lines */
 .dalx-mask-stroke-lattice {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 205;
-  stroke-linecap: butt;
-  stroke-linejoin: round;
+  stroke-width: 228;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  stroke-miterlimit: 6;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 900ms 520ms cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
+  animation: dalxTracePath 860ms 460ms cubic-bezier(0.22, 0.88, 0.28, 1) forwards;
 }
 
-/* Mask stroke that reveals the full Outer "D" Arch immediately after lattice trace */
+/* Mask stroke that reveals the full Outer "D" Arch immediately behind lattice trace */
 .dalx-mask-stroke-arch {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 210;
-  stroke-linecap: butt;
-  stroke-linejoin: round;
+  stroke-width: 234;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  stroke-miterlimit: 6;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 960ms 660ms cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
+  animation: dalxTracePath 920ms 580ms cubic-bezier(0.22, 0.88, 0.28, 1) forwards;
 }
 
 /* Traveling light beam along the exact outer and inner metallic borders of the D-arch */
@@ -196,72 +233,86 @@
   stroke-width: 5.5;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-dasharray: 22 100;
+  stroke-dasharray: 24 100;
   stroke-dashoffset: 100;
   opacity: 0;
-  animation: dalxBorderBeam 1120ms 540ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
+  animation: dalxBorderBeam 1060ms 480ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
 }
 
 /* ==========================================================================
-   STAGE 3: INNER SILVER MIHRAB ARCH, 4 COLUMNS, L-BASE & 15 SQUARES (1450–2450ms)
+   STAGE 3: INNER SILVER MIHRAB ARCH, 4 COLUMNS, L-BASE & 15 SQUARES (1320–2250ms)
    ========================================================================== */
 
-/* Mask strokes rising from both bases of the silver Mihrab arch up to the apex */
+/* Mask strokes rising from both bases of the silver Mihrab arch up to the spire apex */
 .dalx-mask-stroke-mihrab {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 105;
+  stroke-width: 126;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 680ms 1420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxTracePath 640ms 1300ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Subtle luminous edge trace along the silver Mihrab arch as it forms */
+/* Luminous edge trace along the silver Mihrab arch as it forms */
 .dalx-mihrab-light-beam {
   fill: none;
   stroke: #A5F3FC;
-  stroke-width: 4;
+  stroke-width: 4.2;
   stroke-linecap: round;
-  stroke-dasharray: 24 100;
+  stroke-dasharray: 26 100;
   stroke-dashoffset: 100;
   opacity: 0;
-  animation: dalxBorderBeam 740ms 1420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxBorderBeam 700ms 1300ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Mask stroke for the Left L-Shaped Blue Pillar */
+/* Mask stroke for the Left L-Shaped Blue Pillar (butt cap prevents bleeding into squares) */
 .dalx-mask-stroke-lbase {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 150;
-  stroke-linecap: square;
+  stroke-width: 136;
+  stroke-linecap: butt;
   stroke-linejoin: miter;
+  stroke-miterlimit: 6;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 640ms 1560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxTracePath 600ms 1430ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Luminous contour pulse along the L-Shaped Blue Pillar */
+.dalx-lbase-light-beam {
+  fill: none;
+  stroke: url(#dalxBeamGrad);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 22 100;
+  stroke-dashoffset: 100;
+  opacity: 0;
+  animation: dalxBorderBeam 680ms 1430ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* Mask strokes for the 4 Inner Cyan/Blue Vertical Columns rising from bottom to top */
 .dalx-mask-stroke-col {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 68;
+  stroke-width: 72;
   stroke-linecap: butt;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--col-delay, 1680ms);
+  animation: dalxTracePath 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--col-delay, 1520ms);
 }
 
 /* Fine wireframe guide for each of the 15 geometric squares in Stage 1 */
 .dalx-geo-square-guide {
   fill: none;
-  stroke: rgba(8, 145, 178, 0.34);
+  stroke: rgba(8, 145, 178, 0.38);
   stroke-width: 1.5;
   opacity: 0;
-  animation: dalxSquareGuideIn 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--sq-guide-delay, 200ms);
+  animation: dalxSquareGuideIn 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--sq-guide-delay, 160ms);
 }
 
 /* Individual precision reveal mask for each of the 15 left geometric squares in Stage 3 */
@@ -270,36 +321,36 @@
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: dalxSquareMaskReveal 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  animation-delay: var(--sq-delay, 1700ms);
+  animation: dalxSquareMaskReveal 300ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: var(--sq-delay, 1540ms);
 }
 
 /* ==========================================================================
-   STAGE 4: CRESCENT EMERGENCE IN EXACT POSITION (2350ms – 2850ms)
+   STAGE 4: CRESCENT EMERGENCE IN EXACT POSITION (2150ms – 2620ms)
    ========================================================================== */
 
 .dalx-mask-stroke-crescent {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 64;
+  stroke-width: 72;
   stroke-linecap: round;
   stroke-dasharray: 100;
   stroke-dashoffset: 100;
-  animation: dalxTracePath 480ms 2350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxTracePath 460ms 2150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .dalx-crescent-soft-glow {
   opacity: 0;
-  animation: dalxCrescentHalo 850ms 2350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxCrescentHalo 800ms 2150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* ==========================================================================
-   STAGE 5: UNIFIED ORIGINAL REFERENCE LOGO LOCK-IN (2850ms – 3300ms)
+   STAGE 5: UNIFIED ORIGINAL REFERENCE LOGO LOCK-IN (2580ms – 2980ms)
    ========================================================================== */
 
 .dalx-master-logo-final {
   opacity: 0;
-  animation: dalxFinalLogoLock 360ms 2800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dalxFinalLogoLock 360ms 2560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* ==========================================================================
@@ -313,21 +364,21 @@
 
 @keyframes dalxAmbientPulse {
   0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.86); }
-  20%  { opacity: 0.55; transform: translate(-50%, -50%) scale(0.95); }
-  75%  { opacity: 0.92; transform: translate(-50%, -50%) scale(1.04); }
-  100% { opacity: 0.68; transform: translate(-50%, -50%) scale(1); }
+  20%  { opacity: 0.58; transform: translate(-50%, -50%) scale(0.95); }
+  75%  { opacity: 0.94; transform: translate(-50%, -50%) scale(1.04); }
+  100% { opacity: 0.7; transform: translate(-50%, -50%) scale(1); }
 }
 
 @keyframes dalxNodeAppear {
   0%   { opacity: 0; transform: scale(0.4); }
-  50%  { opacity: 0.95; transform: scale(1.1); }
-  100% { opacity: 0.75; transform: scale(1); }
+  50%  { opacity: 0.96; transform: scale(1.12); }
+  100% { opacity: 0.78; transform: scale(1); }
 }
 
 @keyframes dalxNodeHalo {
   0%   { opacity: 0; transform: scale(0.5); }
-  45%  { opacity: 0.65; transform: scale(1.35); }
-  100% { opacity: 0; transform: scale(1.8); }
+  45%  { opacity: 0.68; transform: scale(1.38); }
+  100% { opacity: 0; transform: scale(1.85); }
 }
 
 @keyframes dalxTracePath {
@@ -337,15 +388,15 @@
 
 @keyframes dalxBorderBeam {
   0%   { opacity: 0; stroke-dashoffset: 100; }
-  15%  { opacity: 0.95; }
-  85%  { opacity: 0.85; }
-  100% { opacity: 0; stroke-dashoffset: -24; }
+  15%  { opacity: 0.96; }
+  85%  { opacity: 0.88; }
+  100% { opacity: 0; stroke-dashoffset: -26; }
 }
 
 @keyframes dalxCrescentHalo {
   0%   { opacity: 0; }
-  45%  { opacity: 0.55; }
-  100% { opacity: 0.18; }
+  45%  { opacity: 0.6; }
+  100% { opacity: 0.2; }
 }
 
 @keyframes dalxBlueprintDissolve {
@@ -364,7 +415,7 @@
 }
 
 @keyframes dalxSquareMaskReveal {
-  0%   { opacity: 0; transform: scale(0.75); }
+  0%   { opacity: 0; transform: scale(0.76); }
   100% { opacity: 1; transform: scale(1); }
 }
 
@@ -374,15 +425,15 @@
 
 @media (max-width: 480px) {
   .dalx-geo-splash__stage {
-    width: clamp(210px, 64vmin, 290px);
-    height: clamp(210px, 64vmin, 290px);
+    width: clamp(220px, 66vmin, 305px);
+    height: clamp(220px, 66vmin, 305px);
   }
 }
 
 @media (max-height: 480px) and (orientation: landscape) {
   .dalx-geo-splash__stage {
-    width: clamp(170px, 56vh, 240px);
-    height: clamp(170px, 56vh, 240px);
+    width: clamp(175px, 58vh, 248px);
+    height: clamp(175px, 58vh, 248px);
   }
 }
 
@@ -393,7 +444,8 @@
 @media (prefers-reduced-motion: reduce) {
   .dalx-geo-blueprint,
   .dalx-arch-light-beam,
-  .dalx-mihrab-light-beam {
+  .dalx-mihrab-light-beam,
+  .dalx-lbase-light-beam {
     display: none !important;
   }
 
@@ -1079,12 +1131,8 @@ video {
     line-height: 2;
   }
 
-  h1, h2 {
+  h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-heading);
-  }
-
-  h3, h4, h5, h6 {
-    font-family: var(--font-title, var(--font-heading));
   }
 
   button {
@@ -2937,9 +2985,6 @@ video {
   --tw-border-opacity: 1;
   border-color: rgb(217 119 6 / var(--tw-border-opacity, 1));
 }
-.border-black\/15 {
-  border-color: rgb(0 0 0 / 0.15);
-}
 .border-black\/5 {
   border-color: rgb(0 0 0 / 0.05);
 }
@@ -3142,6 +3187,9 @@ video {
 }
 .border-rose-500\/40 {
   border-color: rgb(244 63 94 / 0.4);
+}
+.border-rose-500\/50 {
+  border-color: rgb(244 63 94 / 0.5);
 }
 .border-sidebar-border {
   border-color: hsl(var(--sidebar-border));
@@ -3431,9 +3479,6 @@ video {
 }
 .bg-accent\/20 {
   background-color: hsl(var(--accent) / 0.2);
-}
-.bg-accent\/40 {
-  background-color: hsl(var(--accent) / 0.4);
 }
 .bg-amber-100 {
   --tw-bg-opacity: 1;
@@ -3865,9 +3910,6 @@ video {
 }
 .bg-secondary {
   background-color: hsl(var(--secondary));
-}
-.bg-secondary\/10 {
-  background-color: hsl(var(--secondary) / 0.1);
 }
 .bg-sidebar {
   background-color: hsl(var(--sidebar-background));
@@ -4625,6 +4667,9 @@ video {
 .pb-\[max\(0\.5rem\2c env\(safe-area-inset-bottom\2c 0px\)\)\] {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom,0px));
 }
+.pe-1 {
+  padding-inline-end: 0.25rem;
+}
 .pe-10 {
   padding-inline-end: 2.5rem;
 }
@@ -4768,9 +4813,6 @@ video {
 .text-\[0\.8rem\] {
   font-size: 0.8rem;
 }
-.text-\[0\.92em\] {
-  font-size: 0.92em;
-}
 .text-\[10px\] {
   font-size: 10px;
 }
@@ -4821,9 +4863,6 @@ video {
 .font-semibold {
   font-weight: 600;
 }
-.uppercase {
-  text-transform: uppercase;
-}
 .capitalize {
   text-transform: capitalize;
 }
@@ -4854,9 +4893,6 @@ video {
 }
 .tracking-wide {
   letter-spacing: 0.025em;
-}
-.tracking-wider {
-  letter-spacing: 0.05em;
 }
 .tracking-widest {
   letter-spacing: 0.1em;
@@ -5294,12 +5330,13 @@ video {
   --tw-text-opacity: 1;
   color: rgb(251 113 133 / var(--tw-text-opacity, 1));
 }
+.text-rose-500 {
+  --tw-text-opacity: 1;
+  color: rgb(244 63 94 / var(--tw-text-opacity, 1));
+}
 .text-rose-600 {
   --tw-text-opacity: 1;
   color: rgb(225 29 72 / var(--tw-text-opacity, 1));
-}
-.text-secondary {
-  color: hsl(var(--secondary));
 }
 .text-secondary-foreground {
   color: hsl(var(--secondary-foreground));
@@ -6344,6 +6381,10 @@ video {
 
 .hover\:bg-\[\#155E75\]\/30:hover {
   background-color: rgb(21 94 117 / 0.3);
+}
+
+.hover\:bg-\[\#155E75\]\/60:hover {
+  background-color: rgb(21 94 117 / 0.6);
 }
 
 .hover\:bg-\[\#166534\]:hover {

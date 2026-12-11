@@ -1,31 +1,73 @@
 import * as pdfjsLib from "pdfjs-dist";
-import { apiUrl, getApiCandidateUrls } from "@/lib/apiBase";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { apiUrl, getApiCandidateUrls, getAuthHeaders } from "@/lib/apiBase";
 import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/base44Client";
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { generateWaswasaPdfArrayBuffer } from "./intelligentReader/sampleUrduBook";
 import { getCurrentT } from "./i18n";
 
-// Bundle worker locally using Vite's asset handling with fallback for older Android WebViews
-let workerPort = null;
-try {
-  workerPort = new Worker(
-    new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url),
-    { type: "module" }
-  );
-  pdfjsLib.GlobalWorkerOptions.workerPort = workerPort;
-} catch {
+// Use Vite-bundled workerSrc (never lock a single GlobalWorkerOptions.workerPort,
+// which fails asynchronously in Android WebViews / Capacitor and breaks all subsequent opens)
+function configurePdfWorker() {
   try {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-      "pdfjs-dist/build/pdf.worker.min.mjs",
-      import.meta.url
-    ).toString();
+    pdfjsLib.GlobalWorkerOptions.workerPort = null;
+  } catch {}
+  try {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
   } catch {
-    // pdfjs will fall back to fake worker automatically
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+        "pdfjs-dist/build/pdf.worker.min.mjs",
+        import.meta.url
+      ).toString();
+    } catch {
+      // pdfjs will fall back to main-thread fake worker automatically
+    }
   }
 }
+configurePdfWorker();
 
 export { pdfjsLib };
+
+const syncedServerFileIds = new Set();
+
+function syncCachedPdfToServerIfMissing(url, buffer) {
+  if (!url || !url.startsWith("firestore://book_files/") || !buffer || buffer.byteLength < 100) {
+    return;
+  }
+  const authHeaders = getAuthHeaders();
+  if (!authHeaders["X-Session-Token"]) return;
+  const fileId = url.replace("firestore://book_files/", "").split("/")[0].trim();
+  if (!fileId || syncedServerFileIds.has(fileId)) return;
+  syncedServerFileIds.add(fileId);
+
+  const bytesCopy = buffer.slice(0);
+  (async () => {
+    const checkUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}`);
+    let existsOnServer = false;
+    for (const checkUrl of checkUrls) {
+      try {
+        const headResp = await fetch(checkUrl, { method: "HEAD" });
+        if (headResp.ok) {
+          existsOnServer = true;
+          break;
+        }
+      } catch {}
+    }
+    if (existsOnServer) return;
+    for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
+      try {
+        const res = await fetch(uploadUrl, {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
+          body: bytesCopy,
+        });
+        if (res.ok) break;
+      } catch {}
+    }
+  })().catch(() => {});
+}
 
 // Memory Cache for Instant Resume during the same session
 const activeDocuments = new Map();
@@ -136,6 +178,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
             }
             dataBuffer = repaired;
             loadedRawBuffer = dataBuffer.slice(0);
+            syncCachedPdfToServerIfMissing(url, loadedRawBuffer);
             loadingTask = pdfjsLib.getDocument({
               data: dataBuffer,
               ...fontOpts,
@@ -240,13 +283,32 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
 
     return pdfDocument;
   } catch (error) {
-    // If a cached or Firestore PDF buffer had a corrupted trailer or linearized header, force-repair it and retry!
+    // First retry without external CDN cMap/standardFont URLs and with a clean worker config
+    // (critical on Android WebViews / Capacitor / restricted mobile networks)
     if (loadedRawBuffer && loadedRawBuffer.byteLength > 0) {
+      try {
+        configurePdfWorker();
+        const plainRetryTask = pdfjsLib.getDocument({
+          data: loadedRawBuffer.slice(0),
+          disableFontFace: false,
+        });
+        const pdfDocument = await plainRetryTask.promise;
+        if (source !== "cache") {
+          persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
+        }
+        if (url) {
+          activeDocuments.set(url, pdfDocument);
+        }
+        return pdfDocument;
+      } catch {
+        // Proceed to force-repair retry below
+      }
+
+      // If a cached or Firestore PDF buffer had a corrupted trailer or linearized header, force-repair it and retry!
       try {
         const forceRepaired = await repairTruncatedPdfBuffer(loadedRawBuffer, { force: true });
         const retryTask = pdfjsLib.getDocument({
           data: forceRepaired.slice(0),
-          ...fontOpts,
         });
         const pdfDocument = await retryTask.promise;
         if (url) {

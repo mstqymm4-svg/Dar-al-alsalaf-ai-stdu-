@@ -24,7 +24,7 @@
  *      and clear user warning generation.
  */
 
-import { sanitizeIntraSentenceSyntacticPauses } from "./linguisticLinker";
+import { sanitizeIntraSentenceSyntacticPauses } from "./linguisticLinker.js";
 
 // ─── 1. Urdu Compound Words & Phonological Normalization Rules ────────────────
 

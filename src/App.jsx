@@ -55,6 +55,7 @@ const SecurityPrivacyPage = lazy(() => import('./pages/settings/SecurityPrivacyP
 const Admin = lazy(() => import('./pages/Admin'));
 const DevPanel = lazy(() => import('./pages/DevPanel'));
 const SplashPreview = lazy(() => import('./pages/SplashPreview'));
+const MeetRoutes = lazy(() => import('./meet/MeetRoutes'));
 
 const PageLoader = () => (
   <div className="min-h-[60vh] w-full max-w-6xl mx-auto px-4 pt-6">
@@ -199,6 +200,7 @@ const AuthenticatedApp = () => {
           <Route path="/read" element={<ReadBook />} />
           <Route path="/read/:id" element={<ReadBook />} />
           <Route path="/videos" element={<Videos />} />
+          <Route path="/meet/*" element={<MeetRoutes />} />
           <Route path="/about" element={<About />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/login" element={<VerifyEmail />} />

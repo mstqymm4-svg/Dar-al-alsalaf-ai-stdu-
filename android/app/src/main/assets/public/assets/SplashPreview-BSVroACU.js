@@ -1,4 +1,7 @@
-import { bg as useT, r as reactExports, j as jsxRuntimeExports, bH as DarAlUloomSplash, B as Button } from "./index-OavllUIA.js";
+import { j as jsxRuntimeExports } from "./vendor-motion-Twd3POF1.js";
+import { a as reactExports } from "./vendor-icons-DzZG1Lhe.js";
+import { b as useT, bj as DarAlUloomSplash, B as Button } from "./index-CeqlJ7fh.js";
+import "./vendor-firebase-eDa9uAq2.js";
 function SplashPreview() {
   const t = useT();
   const [key, setKey] = reactExports.useState(0);

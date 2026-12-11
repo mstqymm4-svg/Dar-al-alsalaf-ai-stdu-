@@ -1,5 +1,11 @@
-import { r as reactExports, b as base44, j as jsxRuntimeExports, P as PageLogoLoader, B as Button, a as Plus, c as BookOpen, d as catLabel, e as Pencil, T as Trash2, L as Label, I as Input, S as Select, f as SelectTrigger, g as SelectValue, h as SelectContent, i as SelectItem, k as Textarea, U as Upload, l as bookLangLabel, m as Switch, t as toast, n as inspectPdfFileForBook } from "./index-OavllUIA.js";
-import { u as useDevT, D as Dialog, a as DialogContent, b as DialogHeader, c as DialogTitle } from "./i18n-dev-C-2j-nhu.js";
+import { j as jsxRuntimeExports } from "./vendor-motion-Twd3POF1.js";
+import { a as reactExports, P as Plus, B as BookOpen, t as Pencil, u as Trash2, o as Upload } from "./vendor-icons-DzZG1Lhe.js";
+import { d as base44, B as Button, h as catLabel, a0 as Label, a1 as Input, a2 as Select, a3 as SelectTrigger, a4 as SelectValue, a5 as SelectContent, a6 as SelectItem, a7 as Textarea, a8 as bookLangLabel, a9 as Switch, j as toast } from "./index-CeqlJ7fh.js";
+import { P as PageLogoLoader } from "./PageLogoLoader-C5Bfhtrj.js";
+import { u as useDevT, D as Dialog, a as DialogContent, b as DialogHeader, c as DialogTitle } from "./i18n-dev-Cnw_WiHx.js";
+import { inspectPdfFileForBook } from "./pdfLoader-BhR6WryN.js";
+import "./vendor-firebase-eDa9uAq2.js";
+import "./vendor-pdf-O0qT2I8z.js";
 const categoryOptions = [
   "القرآن وعلومه",
   "الحديث الشريف",
@@ -112,7 +118,7 @@ function Admin() {
       setDialogOpen(false);
       await loadBooks();
     } catch (err) {
-      toast.error(dt.adminSaveFailed + ((err == null ? void 0 : err.message) || dt.adminUnknownErr));
+      toast.error(dt.adminSaveFailed + (err?.message || dt.adminUnknownErr));
     } finally {
       setSaving(false);
     }
@@ -128,12 +134,11 @@ function Admin() {
       toast.success(dt.adminBookDeleted);
       await loadBooks();
     } catch (err) {
-      toast.error(dt.adminDeleteFailed + ((err == null ? void 0 : err.message) || dt.adminUnknownErr));
+      toast.error(dt.adminDeleteFailed + (err?.message || dt.adminUnknownErr));
     }
   };
   const handleFileUpload = async (e, type) => {
-    var _a;
-    const file = (_a = e.target.files) == null ? void 0 : _a[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     if (type === "cover") setUploadingCover(true);
     else setUploadingPdf(true);
@@ -143,7 +148,7 @@ function Admin() {
         setForm((prev) => ({ ...prev, title: prev.title || derivedTitle }));
       }
       const uploadRes = await base44.integrations.Core.UploadFile({ file });
-      const file_url = (uploadRes == null ? void 0 : uploadRes.file_url) || (uploadRes == null ? void 0 : uploadRes.url) || "";
+      const file_url = uploadRes?.file_url || uploadRes?.url || "";
       if (!file_url) throw new Error(dt.adminUploadLinkErr);
       if (type === "cover") {
         setForm((prev) => ({ ...prev, cover_image: file_url }));
@@ -161,14 +166,13 @@ function Admin() {
           inspectPdfFileForBook(file),
           new Promise((resolve) => setTimeout(() => resolve({ numPages: 0, outline: [] }), 4500))
         ]).then((extractedMeta) => {
-          var _a2;
           if (!extractedMeta) return;
           setForm((prev) => ({
             ...prev,
             toc: Array.isArray(extractedMeta.outline) ? extractedMeta.outline : prev.toc || [],
             pages_count: prev.pages_count || (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : "")
           }));
-          if (((_a2 = extractedMeta.outline) == null ? void 0 : _a2.length) > 0) {
+          if (extractedMeta.outline?.length > 0) {
             toast.success(
               (dt.adminTocExtracted || "").replace(
                 "{count}",
@@ -180,7 +184,7 @@ function Admin() {
         });
       }
     } catch (err) {
-      toast.error(dt.adminUploadFailed + ((err == null ? void 0 : err.message) || dt.adminUnknownErr));
+      toast.error(dt.adminUploadFailed + (err?.message || dt.adminUnknownErr));
       if (type === "cover") setUploadingCover(false);
       else setUploadingPdf(false);
     } finally {

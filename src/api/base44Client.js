@@ -803,9 +803,10 @@ async function fetchServerCatalogStore(collectionName) {
     return { items: [], deletedIds: [], updatedAt: "", ok: false };
   }
   const urls = getCatalogStoreUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
+  const catalogTimeoutMs = IS_NATIVE_APP ? 6500 : 4500;
   for (const url of urls) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 1800) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), catalogTimeoutMs) : null;
     try {
       const res = await fetch(url, {
         cache: "no-store",
@@ -2859,6 +2860,49 @@ function writeCurrentUserProfile(profile) {
 // Complete any pending mobile redirect sign-in on boot
 getRedirectResult(auth).catch(() => {});
 
+let _lastExchangedUid = "";
+async function exchangeFirebaseTokenForServerSession(fbUser, force = false) {
+  if (!fbUser || !fbUser.emailVerified || typeof fbUser.getIdToken !== "function") return "";
+  try {
+    const existing = typeof localStorage !== "undefined" ? localStorage.getItem("dau_session_token") || "" : "";
+    if (!force && existing && _lastExchangedUid === fbUser.uid) {
+      return existing;
+    }
+    const idToken = await fbUser.getIdToken();
+    if (!idToken) return "";
+    for (const url of getApiCandidateUrls("/api/auth/exchange-firebase-token")) {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ idToken }),
+          signal: controller ? controller.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (!res.ok) continue;
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("application/json")) continue;
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data?.sessionToken) {
+          _lastExchangedUid = fbUser.uid;
+          try {
+            localStorage.setItem("dau_session_token", data.sessionToken);
+          } catch {}
+          return data.sessionToken;
+        }
+      } catch {
+        if (timer) clearTimeout(timer);
+      }
+    }
+  } catch {}
+  return "";
+}
+
 // Keep user profile synced when Firebase Auth state changes
 onAuthStateChanged(auth, async (fbUser) => {
   if (!fbUser) {
@@ -2900,6 +2944,10 @@ onAuthStateChanged(auth, async (fbUser) => {
   };
   writeCurrentUserProfile(syncedProfile);
   await UserEntity.update(syncedProfile.id, syncedProfile).catch(() => {});
+
+  if (fbUser.emailVerified) {
+    exchangeFirebaseTokenForServerSession(fbUser).catch(() => {});
+  }
 
   if (navigator.onLine && fbUser.emailVerified) {
     if (canAttemptFirestoreRead() && canAttemptFirestoreWrite()) {
@@ -3165,11 +3213,13 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
 
   // Self-heal server disk storage (/api/upload-pdf) in background so future reads are served directly from disk
   (async () => {
+    const authHeaders = getAuthHeaders({ "Content-Type": "application/pdf" });
+    if (!authHeaders["X-Session-Token"]) return;
     for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
       try {
         const res = await fetch(uploadUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/pdf" },
+          headers: authHeaders,
           body: finalBuffer,
         });
         if (res.ok) break;
@@ -3607,6 +3657,11 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
 
     // 1. Store immediately in local IndexedDB so the book is 100% ready to read right away
     await offlineDB.cachePdf(pdfUrl, buffer, pdfUrl, safeFileName).catch(() => {});
+
+    // Ensure server session token is populated for Firebase-authenticated admins before server disk upload
+    if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
+      await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => {});
+    }
 
     // 2. Persist complete PDF on the server disk (/api/upload-pdf) synchronously so all devices can read it for free forever
     let uploadedToServer = false;
@@ -4121,6 +4176,7 @@ export const base44 = {
           }
         } catch {}
       }
+      await exchangeFirebaseTokenForServerSession(fbUser, true).catch(() => {});
       return await this.signInWithVerifiedEmail(fbUser.email, fbUser.displayName);
     },
 

@@ -1,449 +1,11 @@
-import { o as createLucideIcon, r as reactExports, j as jsxRuntimeExports, d as catLabel, R as RefreshCw, c as BookOpen, p as Star, F as FileText, V as Video, q as Tv, H as Heart, C as Clock, b as base44, s as getSetting, B as Button, T as Trash2, u as Search, I as Input, e as Pencil, L as Label, k as Textarea, v as Check, U as Upload, m as Switch, t as toast, w as deleteCachedBook, x as deleteCachedPdf, y as deleteFirestorePdfChunks, n as inspectPdfFileForBook, z as useComposedRefs, A as useControllableState, D as composeEventHandlers, E as useDirection, G as Primitive, J as clamp, K as createContextScope, M as createCollection, N as useSize, O as cn, Q as FONT_ROLES, W as subscribeToSettings, X as FONT_PRESETS, Y as Eye, Z as SlidersHorizontal, _ as Type, $ as RotateCcw, a0 as setSetting, a1 as flushAllPendingSettings, a2 as setSettings, a3 as getThemeState, a4 as Sun, a5 as setThemeMode, a6 as Moon, a7 as Palette, a8 as X, a9 as Download, aa as Layers, ab as useTheme, ac as Globe, a as Plus, ad as readNavItems, ae as NAV_ICONS, af as GripVertical, ag as EyeOff, ah as DEFAULT_NAV_ITEMS, ai as apiClient, aj as INDEPENDENT_API_ENABLED, ak as Sparkles, al as Youtube, am as ExternalLink, an as Mail, ao as User, ap as getStorageEstimate, aq as Database, ar as formatBytes, as as ShieldCheck, at as LoaderCircle, au as HardDrive, av as clearAllCache, aw as getAllSettings, ax as KeyRound, ay as Lock, az as Settings, aA as DEFAULT_SETTINGS, aB as HeroBanner, aC as BLEND_MODES, aD as MOTIONS, aE as USER_LAYER_EFFECTS, aF as MediaLayer, aG as UserLayer, aH as Film, aI as Maximize2, aJ as Monitor, aK as React2, aL as useCallbackRef, aM as useId, aN as useLayoutEffect2, aO as Presence, aP as fetchChannelVideos, aQ as extractYoutubeId, aR as Square, aS as CircleCheck, aT as getThumbnail, aU as CircleAlert, aV as Flame, aW as fetchVideoMetadata, S as Select, f as SelectTrigger, g as SelectValue, h as SelectContent, i as SelectItem, aX as Save, aY as Play, aZ as ShortsPlayerModal, a_ as normalizeChannelUrl, a$ as fetchChannelMetadata, b0 as autoUploadChannelLogo, b1 as onSaveStatus, b2 as MessageCircle, b3 as useOnlineStatus, b4 as isOfflineModeEnabled, b5 as getAllCachedPdfs, b6 as WifiOff, b7 as motion, b8 as AnimatePresence, b9 as Smartphone, ba as CircleCheckBig, bb as fullSync, bc as checkForUpdates, bd as getCachedBooks, be as downloadMultiplePdfs, bf as TriangleAlert, bg as useT, bh as clearPageAnnotations, bi as savePageAnnotations, bj as loadPageAnnotations, bk as undoPageAnnotation, bl as redoPageAnnotation, bm as getCachedVideos, bn as getCachedVideoChannels, bo as getCachedSocialChannels, bp as getCachedSettings, bq as getSavedOfflineVideoIds, br as LANG_META, bs as auth, bt as getSaveStatus, bu as Share2, bv as onAuthStateChanged, bw as DevSocialChannels, bx as apiUrl, by as forceSyncNow, bz as ChevronRight } from "./index-OavllUIA.js";
-import { u as useDevT, D as Dialog, a as DialogContent, b as DialogHeader, c as DialogTitle, d as DialogDescription, e as DialogFooter } from "./i18n-dev-C-2j-nhu.js";
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$t = [
-  [
-    "path",
-    {
-      d: "M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2",
-      key: "169zse"
-    }
-  ]
-];
-const Activity = createLucideIcon("Activity", __iconNode$t);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$s = [
-  ["rect", { width: "20", height: "5", x: "2", y: "3", rx: "1", key: "1wp1u1" }],
-  ["path", { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8", key: "1s80jp" }],
-  ["path", { d: "M10 12h4", key: "a56b0p" }]
-];
-const Archive = createLucideIcon("Archive", __iconNode$s);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$r = [
-  ["path", { d: "M12 7v6", key: "lw1j43" }],
-  [
-    "path",
-    {
-      d: "M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20",
-      key: "k3hazp"
-    }
-  ],
-  ["path", { d: "M9 10h6", key: "9gxzsh" }]
-];
-const BookPlus = createLucideIcon("BookPlus", __iconNode$r);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$q = [
-  [
-    "path",
-    {
-      d: "M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z",
-      key: "pzmjnu"
-    }
-  ],
-  ["path", { d: "M21.21 15.89A10 10 0 1 1 8 2.83", key: "k2fpak" }]
-];
-const ChartPie = createLucideIcon("ChartPie", __iconNode$q);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$p = [
-  ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
-  ["path", { d: "m15 9-6 6", key: "1uzhvr" }],
-  ["path", { d: "m9 9 6 6", key: "z0biqf" }]
-];
-const CircleX = createLucideIcon("CircleX", __iconNode$p);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$o = [
-  ["path", { d: "M12 13v8l-4-4", key: "1f5nwf" }],
-  ["path", { d: "m12 21 4-4", key: "1lfcce" }],
-  ["path", { d: "M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284", key: "ui1hmy" }]
-];
-const CloudDownload = createLucideIcon("CloudDownload", __iconNode$o);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$n = [
-  ["path", { d: "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z", key: "p7xjir" }]
-];
-const Cloud = createLucideIcon("Cloud", __iconNode$n);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$m = [
-  ["rect", { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2", key: "17jyea" }],
-  ["path", { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2", key: "zix9uf" }]
-];
-const Copy = createLucideIcon("Copy", __iconNode$m);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$l = [
-  ["rect", { width: "16", height: "16", x: "4", y: "4", rx: "2", key: "14l7u7" }],
-  ["rect", { width: "6", height: "6", x: "9", y: "9", rx: "1", key: "5aljv4" }],
-  ["path", { d: "M15 2v2", key: "13l42r" }],
-  ["path", { d: "M15 20v2", key: "15mkzm" }],
-  ["path", { d: "M2 15h2", key: "1gxd5l" }],
-  ["path", { d: "M2 9h2", key: "1bbxkp" }],
-  ["path", { d: "M20 15h2", key: "19e6y8" }],
-  ["path", { d: "M20 9h2", key: "19tzq7" }],
-  ["path", { d: "M9 2v2", key: "165o2o" }],
-  ["path", { d: "M9 20v2", key: "i2bqo8" }]
-];
-const Cpu = createLucideIcon("Cpu", __iconNode$l);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$k = [
-  [
-    "path",
-    {
-      d: "M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2",
-      key: "18mbvz"
-    }
-  ],
-  ["path", { d: "M6.453 15h11.094", key: "3shlmq" }],
-  ["path", { d: "M8.5 2h7", key: "csnxdl" }]
-];
-const FlaskConical = createLucideIcon("FlaskConical", __iconNode$k);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$j = [
-  ["path", { d: "M2 3v18", key: "pzttux" }],
-  ["rect", { width: "12", height: "18", x: "6", y: "3", rx: "2", key: "btr8bg" }],
-  ["path", { d: "M22 3v18", key: "6jf3v" }]
-];
-const GalleryHorizontal = createLucideIcon("GalleryHorizontal", __iconNode$j);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$i = [
-  ["path", { d: "m11 16-5 5", key: "j5f7ct" }],
-  ["path", { d: "M11 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6.5", key: "7s81lt" }],
-  [
-    "path",
-    {
-      d: "M15.765 22a.5.5 0 0 1-.765-.424V13.38a.5.5 0 0 1 .765-.424l5.878 3.674a1 1 0 0 1 0 1.696z",
-      key: "1omb6s"
-    }
-  ],
-  ["circle", { cx: "9", cy: "9", r: "2", key: "af1f0g" }]
-];
-const ImagePlay = createLucideIcon("ImagePlay", __iconNode$i);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$h = [
-  ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2", ry: "2", key: "1m3agn" }],
-  ["circle", { cx: "9", cy: "9", r: "2", key: "af1f0g" }],
-  ["path", { d: "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21", key: "1xmnt7" }]
-];
-const Image = createLucideIcon("Image", __iconNode$h);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$g = [
-  ["rect", { width: "7", height: "9", x: "3", y: "3", rx: "1", key: "10lvy0" }],
-  ["rect", { width: "7", height: "5", x: "14", y: "3", rx: "1", key: "16une8" }],
-  ["rect", { width: "7", height: "9", x: "14", y: "12", rx: "1", key: "1hutg5" }],
-  ["rect", { width: "7", height: "5", x: "3", y: "16", rx: "1", key: "ldoo1y" }]
-];
-const LayoutDashboard = createLucideIcon("LayoutDashboard", __iconNode$g);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$f = [
-  ["line", { x1: "4", x2: "20", y1: "12", y2: "12", key: "1e0a9i" }],
-  ["line", { x1: "4", x2: "20", y1: "6", y2: "6", key: "1owob3" }],
-  ["line", { x1: "4", x2: "20", y1: "18", y2: "18", key: "yk5zj1" }]
-];
-const Menu = createLucideIcon("Menu", __iconNode$f);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$e = [
-  ["polygon", { points: "3 11 22 2 13 21 11 13 3 11", key: "1ltx0t" }]
-];
-const Navigation = createLucideIcon("Navigation", __iconNode$e);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$d = [
-  ["path", { d: "m14.622 17.897-10.68-2.913", key: "vj2p1u" }],
-  [
-    "path",
-    {
-      d: "M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z",
-      key: "18tc5c"
-    }
-  ],
-  [
-    "path",
-    {
-      d: "M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15",
-      key: "ytzfxy"
-    }
-  ]
-];
-const Paintbrush = createLucideIcon("Paintbrush", __iconNode$d);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$c = [
-  [
-    "path",
-    {
-      d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
-      key: "oel41y"
-    }
-  ]
-];
-const Shield = createLucideIcon("Shield", __iconNode$c);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$b = [
-  ["line", { x1: "4", x2: "4", y1: "21", y2: "14", key: "1p332r" }],
-  ["line", { x1: "4", x2: "4", y1: "10", y2: "3", key: "gb41h5" }],
-  ["line", { x1: "12", x2: "12", y1: "21", y2: "12", key: "hf2csr" }],
-  ["line", { x1: "12", x2: "12", y1: "8", y2: "3", key: "1kfi7u" }],
-  ["line", { x1: "20", x2: "20", y1: "21", y2: "16", key: "1lhrwl" }],
-  ["line", { x1: "20", x2: "20", y1: "12", y2: "3", key: "16vvfq" }],
-  ["line", { x1: "2", x2: "6", y1: "14", y2: "14", key: "1uebub" }],
-  ["line", { x1: "10", x2: "14", y1: "8", y2: "8", key: "1yglbp" }],
-  ["line", { x1: "18", x2: "22", y1: "16", y2: "16", key: "1jxqpz" }]
-];
-const SlidersVertical = createLucideIcon("SlidersVertical", __iconNode$b);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$a = [
-  ["path", { d: "M21 10.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.5", key: "1uzm8b" }],
-  ["path", { d: "m9 11 3 3L22 4", key: "1pflzl" }]
-];
-const SquareCheckBig = createLucideIcon("SquareCheckBig", __iconNode$a);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$9 = [
-  ["path", { d: "M8.34 8.34 2 9.27l5 4.87L5.82 21 12 17.77 18.18 21l-.59-3.43", key: "16m0ql" }],
-  ["path", { d: "M18.42 12.76 22 9.27l-6.91-1L12 2l-1.44 2.91", key: "1vt8nq" }],
-  ["line", { x1: "2", x2: "22", y1: "2", y2: "22", key: "a6p6uj" }]
-];
-const StarOff = createLucideIcon("StarOff", __iconNode$9);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$8 = [
-  [
-    "path",
-    {
-      d: "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z",
-      key: "vktsd0"
-    }
-  ],
-  ["circle", { cx: "7.5", cy: "7.5", r: ".5", fill: "currentColor", key: "kqv944" }]
-];
-const Tag = createLucideIcon("Tag", __iconNode$8);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$7 = [
-  ["path", { d: "m15 5 6.3 6.3a2.4 2.4 0 0 1 0 3.4L17 19", key: "1cbfv1" }],
-  [
-    "path",
-    {
-      d: "M9.586 5.586A2 2 0 0 0 8.172 5H3a1 1 0 0 0-1 1v5.172a2 2 0 0 0 .586 1.414L8.29 18.29a2.426 2.426 0 0 0 3.42 0l3.58-3.58a2.426 2.426 0 0 0 0-3.42z",
-      key: "135mg7"
-    }
-  ],
-  ["circle", { cx: "6.5", cy: "9.5", r: ".5", fill: "currentColor", key: "5pm5xn" }]
-];
-const Tags = createLucideIcon("Tags", __iconNode$7);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$6 = [
-  ["polyline", { points: "22 7 13.5 15.5 8.5 10.5 2 17", key: "126l90" }],
-  ["polyline", { points: "16 7 22 7 22 13", key: "kwv8wd" }]
-];
-const TrendingUp = createLucideIcon("TrendingUp", __iconNode$6);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$5 = [
-  ["path", { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", key: "1yyitq" }],
-  ["circle", { cx: "9", cy: "7", r: "4", key: "nufk8" }],
-  ["line", { x1: "19", x2: "19", y1: "8", y2: "14", key: "1bvyxn" }],
-  ["line", { x1: "22", x2: "16", y1: "11", y2: "11", key: "1shjgl" }]
-];
-const UserPlus = createLucideIcon("UserPlus", __iconNode$5);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$4 = [
-  ["path", { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", key: "1yyitq" }],
-  ["circle", { cx: "9", cy: "7", r: "4", key: "nufk8" }],
-  ["path", { d: "M22 21v-2a4 4 0 0 0-3-3.87", key: "kshegd" }],
-  ["path", { d: "M16 3.13a4 4 0 0 1 0 7.75", key: "1da9ce" }]
-];
-const Users = createLucideIcon("Users", __iconNode$4);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$3 = [
-  [
-    "path",
-    {
-      d: "m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72",
-      key: "ul74o6"
-    }
-  ],
-  ["path", { d: "m14 7 3 3", key: "1r5n42" }],
-  ["path", { d: "M5 6v4", key: "ilb8ba" }],
-  ["path", { d: "M19 14v4", key: "blhpug" }],
-  ["path", { d: "M10 2v2", key: "7u0qdc" }],
-  ["path", { d: "M7 8H3", key: "zfb6yr" }],
-  ["path", { d: "M21 16h-4", key: "1cnmox" }],
-  ["path", { d: "M11 3H9", key: "1obp7u" }]
-];
-const WandSparkles = createLucideIcon("WandSparkles", __iconNode$3);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$2 = [
-  ["path", { d: "M12 20h.01", key: "zekei9" }],
-  ["path", { d: "M2 8.82a15 15 0 0 1 20 0", key: "dnpr2z" }],
-  ["path", { d: "M5 12.859a10 10 0 0 1 14 0", key: "1x1e6c" }],
-  ["path", { d: "M8.5 16.429a5 5 0 0 1 7 0", key: "1bycff" }]
-];
-const Wifi = createLucideIcon("Wifi", __iconNode$2);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode$1 = [
-  [
-    "path",
-    {
-      d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
-      key: "cbrjhi"
-    }
-  ]
-];
-const Wrench = createLucideIcon("Wrench", __iconNode$1);
-/**
- * @license lucide-react v0.475.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */
-const __iconNode = [
-  [
-    "path",
-    {
-      d: "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z",
-      key: "1xq2db"
-    }
-  ]
-];
-const Zap = createLucideIcon("Zap", __iconNode);
+import { j as jsxRuntimeExports, m as motion, A as AnimatePresence } from "./vendor-motion-Twd3POF1.js";
+import { a as reactExports, aY as ChartPie, N as RefreshCw, B as BookOpen, e as Star, aZ as Activity, ai as FileText, V as Video, T as Tv, H as Heart, a_ as Users, a$ as TrendingUp, a1 as Clock, u as Trash2, b0 as BookPlus, D as Search, t as Pencil, l as Check, o as Upload, E as Eye, ad as SlidersHorizontal, ar as Type, J as RotateCcw, an as Sun, aD as Moon, ac as Palette, X, aj as Download, a2 as Layers, G as Globe, b1 as Tags, P as Plus, b2 as Navigation, q as GripVertical, s as EyeOff, b3 as Image, w as Sparkles, Y as Youtube, v as ExternalLink, b4 as UserPlus, n as Mail, U as User, b5 as Shield, aX as Database, ae as ShieldCheck, ak as LoaderCircle, aS as HardDrive, b6 as Archive, b7 as Tag, aL as KeyRound, aT as Lock, b8 as Zap, b9 as Cpu, S as Settings, ba as WandSparkles, a8 as Film, aA as Maximize2, aQ as Monitor, b as React2, bb as SquareCheckBig, ah as Square, aJ as CircleCheck, aF as CircleAlert, bc as CloudDownload, a4 as Flame, p as Save, bd as StarOff, i as Play, M as MessageCircle, be as Inbox, bf as Wifi, a5 as WifiOff, aU as Smartphone, a6 as CircleCheckBig, bg as Wrench, K as TriangleAlert, bh as FlaskConical, bi as CircleX, bj as LayoutDashboard, bk as SlidersVertical, bl as Paintbrush, bm as ImagePlay, bn as GalleryHorizontal, bo as Share2, bp as Menu, bq as Cloud, br as Copy, av as ChevronRight } from "./vendor-icons-DzZG1Lhe.js";
+import { h as catLabel, d as base44, x as getSetting, B as Button, a1 as Input, a0 as Label, a7 as Textarea, a9 as Switch, j as toast, aa as deleteCachedBook, ab as deleteCachedPdf, ac as deleteFirestorePdfChunks, ad as useComposedRefs, ae as useControllableState, af as composeEventHandlers, ag as useDirection, ah as Primitive, ai as clamp, aj as createContextScope, ak as createCollection, al as useSize, am as cn, an as FONT_ROLES, y as subscribeToSettings, ao as FONT_PRESETS, N as setSetting, ap as flushAllPendingSettings, aq as setSettings, ar as getThemeState, U as setThemeMode, as as useTheme, at as readNavItems, au as NAV_ICONS, av as DEFAULT_NAV_ITEMS, aw as apiClient, ax as INDEPENDENT_API_ENABLED, ay as getStorageEstimate, az as formatBytes, aA as clearAllCache, aB as getAllSettings, aC as DEFAULT_SETTINGS, aD as HeroBanner, aE as BLEND_MODES, aF as MOTIONS, aG as USER_LAYER_EFFECTS, aH as MediaLayer, aI as UserLayer, aJ as useCallbackRef, aK as useId, aL as useLayoutEffect2, aM as Presence, aN as fetchChannelVideos, aO as extractYoutubeId, aP as getThumbnail, aQ as fetchVideoMetadata, a2 as Select, a3 as SelectTrigger, a4 as SelectValue, a5 as SelectContent, a6 as SelectItem, aR as ShortsPlayerModal, aS as normalizeChannelUrl, aT as fetchChannelMetadata, aU as autoUploadChannelLogo, aV as onSaveStatus, $ as apiUrl, aW as getAuthHeaders, c as useOnlineStatus, aX as isOfflineModeEnabled, aY as getAllCachedPdfs, aZ as fullSync, a_ as checkForUpdates, a$ as getCachedBooks, b0 as downloadMultiplePdfs, b as useT, b1 as getCachedVideos, b2 as getCachedVideoChannels, b3 as getCachedSocialChannels, b4 as getCachedSettings, b5 as getSavedOfflineVideoIds, b6 as LANG_META, b7 as auth, b8 as getSaveStatus, b9 as DevSocialChannels, ba as forceSyncNow } from "./index-CeqlJ7fh.js";
+import { u as useDevT, D as Dialog, a as DialogContent, b as DialogHeader, c as DialogTitle, d as DialogDescription, e as DialogFooter } from "./i18n-dev-Cnw_WiHx.js";
+import { o as onAuthStateChanged } from "./vendor-firebase-eDa9uAq2.js";
+import { inspectPdfFileForBook } from "./pdfLoader-BhR6WryN.js";
+import { a as clearPageAnnotations, s as savePageAnnotations, l as loadPageAnnotations, u as undoPageAnnotation, r as redoPageAnnotation } from "./PageAnnotationLayer-YMGO7o7Q.js";
+import "./vendor-pdf-O0qT2I8z.js";
 const DEV_EXTRA_PHRASES = {
   // Modes, counts & technical labels
   "(الوضع الليلي)": ["(Dark Mode)", "(Mode sombre)", "(نائٹ موڈ)", "(डार्क मोड)", "(Karanlık Mod)"],
@@ -1917,9 +1479,8 @@ const PHRASES = { ...BASE_PHRASES, ...DEV_EXTRA_PHRASES };
 const LANG_INDEX = { en: 0, fr: 1, ur: 2, hi: 3, tr: 4 };
 const PORTAL_SELECTOR = '[role="dialog"], [role="listbox"], [role="menu"], [data-radix-popper-content-wrapper], [data-sonner-toaster]';
 function lookupPhrase(trimmed, idx) {
-  var _a, _b;
   if (!trimmed || !/[\u0600-\u06FF]/.test(trimmed)) return null;
-  if ((_a = PHRASES[trimmed]) == null ? void 0 : _a[idx]) return PHRASES[trimmed][idx];
+  if (PHRASES[trimmed]?.[idx]) return PHRASES[trimmed][idx];
   for (const pat of DEV_DYNAMIC_PATTERNS) {
     const m = trimmed.match(pat.re);
     if (m) {
@@ -1931,7 +1492,7 @@ function lookupPhrase(trimmed, idx) {
   if (trailMatch) {
     const base = trailMatch[1].trim();
     const suffix = trailMatch[2];
-    if ((_b = PHRASES[base]) == null ? void 0 : _b[idx]) return PHRASES[base][idx] + suffix;
+    if (PHRASES[base]?.[idx]) return PHRASES[base][idx] + suffix;
   }
   const leadSym = trimmed.match(/^([^\u0600-\u06FFA-Za-z0-9\s]+\s+)(.+)$/);
   if (leadSym) {
@@ -1956,7 +1517,6 @@ function lookupPhrase(trimmed, idx) {
   return null;
 }
 function translateText(raw, lang) {
-  var _a, _b;
   if (!raw || lang === "ar") return raw;
   const idx = LANG_INDEX[lang];
   if (idx === void 0) return raw;
@@ -1964,8 +1524,8 @@ function translateText(raw, lang) {
   if (!trimmed || !/[\u0600-\u06FF]/.test(trimmed)) return raw;
   const translated = lookupPhrase(trimmed, idx);
   if (translated) {
-    const lead = ((_a = raw.match(/^\s*/)) == null ? void 0 : _a[0]) || "";
-    const trail = ((_b = raw.match(/\s*$/)) == null ? void 0 : _b[0]) || "";
+    const lead = raw.match(/^\s*/)?.[0] || "";
+    const trail = raw.match(/\s*$/)?.[0] || "";
     return lead + translated + trail;
   }
   return raw;
@@ -1978,10 +1538,9 @@ function DevAutoTranslate({ lang, children }) {
     const root = containerRef.current;
     if (!root) return;
     const processNode = (node) => {
-      var _a;
       if (!node) return;
       if (node.nodeType === Node.TEXT_NODE) {
-        const parentTag = (_a = node.parentElement) == null ? void 0 : _a.tagName;
+        const parentTag = node.parentElement?.tagName;
         if (parentTag === "SCRIPT" || parentTag === "STYLE" || parentTag === "CODE" || parentTag === "PRE" || parentTag === "TEXTAREA") {
           return;
         }
@@ -2253,8 +1812,7 @@ function DevBooks() {
     setLoading(false);
   };
   const filtered = books.filter((b) => {
-    var _a, _b;
-    const matchSearch = !search || ((_a = b.title) == null ? void 0 : _a.includes(search)) || ((_b = b.author) == null ? void 0 : _b.includes(search));
+    const matchSearch = !search || b.title?.includes(search) || b.author?.includes(search);
     const matchFilter = filter === "all" || filter === "featured" && b.is_featured || filter === "pdf" && b.pdf_url || filter === "no_pdf" && !b.pdf_url;
     return matchSearch && matchFilter;
   });
@@ -2317,7 +1875,7 @@ function DevBooks() {
       setShowAdd(false);
       await loadBooks();
     } catch (err) {
-      toast.error("فشل الحفظ: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+      toast.error("فشل الحفظ: " + (err?.message || "خطأ غير معروف"));
     } finally {
       setSaving(false);
     }
@@ -2341,7 +1899,7 @@ function DevBooks() {
       setBooks((prev) => prev.filter((b) => b.id !== book.id));
       toast.success("تم الحذف ✓");
     } catch (err) {
-      toast.error("فشل الحذف: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+      toast.error("فشل الحذف: " + (err?.message || "خطأ غير معروف"));
     }
   };
   const handleBulkDelete = async () => {
@@ -2370,8 +1928,7 @@ function DevBooks() {
     else toast.success(`تم حذف ${count} كتاب ✓`);
   };
   const uploadFile = async (e, field, setUploading) => {
-    var _a;
-    const file = (_a = e.target.files) == null ? void 0 : _a[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     const isPdf = field === "pdf_url";
     if (isPdf) {
@@ -2393,7 +1950,7 @@ function DevBooks() {
           if (speedText) setPdfSpeed(speedText);
         } : void 0
       });
-      const file_url = (uploadRes == null ? void 0 : uploadRes.file_url) || (uploadRes == null ? void 0 : uploadRes.url) || "";
+      const file_url = uploadRes?.file_url || uploadRes?.url || "";
       if (!file_url) {
         throw new Error("تعذر إنشاء رابط الملف");
       }
@@ -2402,7 +1959,7 @@ function DevBooks() {
         [field]: file_url,
         ...isPdf && derivedTitle && !p.title ? { title: derivedTitle } : {}
       }));
-      if (editBook == null ? void 0 : editBook.id) {
+      if (editBook?.id) {
         base44.entities.Book.update(editBook.id, {
           [field]: file_url,
           ...isPdf && derivedTitle && !form.title ? { title: derivedTitle } : {}
@@ -2419,21 +1976,20 @@ function DevBooks() {
           inspectPdfFileForBook(file),
           new Promise((resolve) => setTimeout(() => resolve({ numPages: 0, outline: [] }), 4500))
         ]).then((extractedMeta) => {
-          var _a2, _b;
           if (!extractedMeta) return;
           setForm((p) => ({
             ...p,
             toc: Array.isArray(extractedMeta.outline) ? extractedMeta.outline : p.toc || [],
             pages_count: p.pages_count || (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : "")
           }));
-          if ((editBook == null ? void 0 : editBook.id) && (extractedMeta.numPages > 0 || ((_a2 = extractedMeta.outline) == null ? void 0 : _a2.length) > 0)) {
+          if (editBook?.id && (extractedMeta.numPages > 0 || extractedMeta.outline?.length > 0)) {
             base44.entities.Book.update(editBook.id, {
               ...Array.isArray(extractedMeta.outline) && extractedMeta.outline.length > 0 ? { toc: extractedMeta.outline } : {},
               ...extractedMeta.numPages > 0 ? { pages_count: Number(extractedMeta.numPages) } : {}
             }).then(() => loadBooks()).catch(() => {
             });
           }
-          if (((_b = extractedMeta.outline) == null ? void 0 : _b.length) > 0) {
+          if (extractedMeta.outline?.length > 0) {
             toast.success(`تم استخراج الفهرس الأصلي للكتاب (${extractedMeta.outline.length} قسم) ✓`);
           }
         }).catch(() => {
@@ -2443,7 +1999,7 @@ function DevBooks() {
         toast.success("تم رفع وحفظ الغلاف ✓");
       }
     } catch (err) {
-      toast.error("فشل الرفع: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+      toast.error("فشل الرفع: " + (err?.message || "خطأ غير معروف"));
       if (isPdf) {
         setPdfUploading(false);
         setPdfProgress(0);
@@ -2770,9 +2326,8 @@ var Slider$1 = /* @__PURE__ */ reactExports.forwardRef(
       prop: value,
       defaultProp: defaultValue,
       onChange: /* @__PURE__ */ __name$3((value2) => {
-        var _a;
         const thumbs = [...thumbRefs.current];
-        (_a = thumbs[valueIndexToChangeRef.current]) == null ? void 0 : _a.focus({
+        thumbs[valueIndexToChangeRef.current]?.focus({
           preventScroll: true,
           focusVisible: isKeyboardInteractionRef.current
         });
@@ -2783,7 +2338,7 @@ var Slider$1 = /* @__PURE__ */ reactExports.forwardRef(
     const valuesBeforeSlideStartRef = reactExports.useRef(values);
     const initialValuesRef = reactExports.useRef(values);
     reactExports.useEffect(() => {
-      const associatedForm = form ? control == null ? void 0 : control.ownerDocument.getElementById(form) : control == null ? void 0 : control.closest("form");
+      const associatedForm = form ? control?.ownerDocument.getElementById(form) : control?.closest("form");
       if (associatedForm instanceof HTMLFormElement) {
         const reset = /* @__PURE__ */ __name$3(() => setValues(initialValuesRef.current), "reset");
         associatedForm.addEventListener("reset", reset);
@@ -2826,7 +2381,7 @@ var Slider$1 = /* @__PURE__ */ reactExports.forwardRef(
       }
       __name$3(getNextValues, "getNextValues");
       const requested = getNextValues(values);
-      if (requested == null ? void 0 : requested.hasChanged) {
+      if (requested?.hasChanged) {
         setUserRequestedValues(requested.nextValues);
       }
       setValues((prevValues = []) => {
@@ -2966,20 +2521,20 @@ var SliderHorizontal = /* @__PURE__ */ reactExports.forwardRef(
             },
             onSlideStart: (event) => {
               const value = getValueFromPointer(event.clientX);
-              onSlideStart == null ? void 0 : onSlideStart(value);
+              onSlideStart?.(value);
             },
             onSlideMove: (event) => {
               const value = getValueFromPointer(event.clientX);
-              onSlideMove == null ? void 0 : onSlideMove(value);
+              onSlideMove?.(value);
             },
             onSlideEnd: () => {
               rectRef.current = void 0;
-              onSlideEnd == null ? void 0 : onSlideEnd();
+              onSlideEnd?.();
             },
             onStepKeyDown: (event) => {
               const slideDirection = isSlidingFromLeft ? "from-left" : "from-right";
               const isBackKey = BACK_KEYS[slideDirection].includes(event.key);
-              onStepKeyDown == null ? void 0 : onStepKeyDown({ event, direction: isBackKey ? -1 : 1 });
+              onStepKeyDown?.({ event, direction: isBackKey ? -1 : 1 });
             }
           }
         )
@@ -3032,20 +2587,20 @@ var SliderVertical = /* @__PURE__ */ reactExports.forwardRef(
             },
             onSlideStart: (event) => {
               const value = getValueFromPointer(event.clientY);
-              onSlideStart == null ? void 0 : onSlideStart(value);
+              onSlideStart?.(value);
             },
             onSlideMove: (event) => {
               const value = getValueFromPointer(event.clientY);
-              onSlideMove == null ? void 0 : onSlideMove(value);
+              onSlideMove?.(value);
             },
             onSlideEnd: () => {
               rectRef.current = void 0;
-              onSlideEnd == null ? void 0 : onSlideEnd();
+              onSlideEnd?.();
             },
             onStepKeyDown: (event) => {
               const slideDirection = isSlidingFromBottom ? "from-bottom" : "from-top";
               const isBackKey = BACK_KEYS[slideDirection].includes(event.key);
-              onStepKeyDown == null ? void 0 : onStepKeyDown({ event, direction: isBackKey ? -1 : 1 });
+              onStepKeyDown?.({ event, direction: isBackKey ? -1 : 1 });
             }
           }
         )
@@ -3212,7 +2767,7 @@ var SliderThumbTrigger = /* @__PURE__ */ reactExports.forwardRef(
     );
     const composedRefs = useComposedRefs(forwardedRef, onThumbChange);
     const label = getLabel(index, context.values.length);
-    const orientationSize = size == null ? void 0 : size[orientation.size];
+    const orientationSize = size?.[orientation.size];
     const thumbInBoundsOffset = orientationSize ? getThumbInBoundsOffset(orientationSize, percent, orientation.direction) : 0;
     return /* @__PURE__ */ jsxRuntimeExports.jsx(
       "span",
@@ -3303,7 +2858,7 @@ var SliderBubbleInput = /* @__PURE__ */ reactExports.forwardRef(
       if (valueChanged && setValue) {
         const hasUnhandledUserRequest = userRequestedValues !== handledUserRequestedValuesRef.current;
         handledUserRequestedValuesRef.current = userRequestedValues;
-        const requestedValue = userRequestedValues == null ? void 0 : userRequestedValues[index];
+        const requestedValue = userRequestedValues?.[index];
         const isUserInteraction = hasUnhandledUserRequest && (isUserRequestFromThisRender && requestedValue !== prevValue || requestedValue === value);
         shouldStopInputPropagationRef.current = !isUserInteraction;
         const event = new Event("input", { bubbles: true });
@@ -3559,8 +3114,7 @@ function DevFonts() {
     }
   };
   const handleCustomFontUpload = async (e) => {
-    var _a;
-    const file = (_a = e.target.files) == null ? void 0 : _a[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
     try {
@@ -3580,7 +3134,7 @@ function DevFonts() {
       if (res.ok) toast.success(`تم رفع وحفظ الخط "${fontName}" ✓`);
       else toast.warning(`تم رفع الخط "${fontName}" محلياً — تعذر الحفظ السحابي`);
     } catch (err) {
-      toast.error((err == null ? void 0 : err.message) || "فشل رفع ملف الخط");
+      toast.error(err?.message || "فشل رفع ملف الخط");
     } finally {
       setUploading(false);
       e.target.value = "";
@@ -3628,10 +3182,7 @@ function DevFonts() {
   const allFonts = [...FONT_PRESETS, ...customFonts];
   const filtered = allFonts.filter((p) => fontCat === "الكل" || p.category === fontCat);
   const currentRole = FONT_ROLES.find((r2) => r2.key === activeRole);
-  const familyOf = (roleKey) => {
-    var _a;
-    return ((_a = allFonts.find((f) => f.name === roleFonts[roleKey])) == null ? void 0 : _a.value) || void 0;
-  };
+  const familyOf = (roleKey) => allFonts.find((f) => f.name === roleFonts[roleKey])?.value || void 0;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-6", dir: "rtl", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-card border border-border rounded-2xl p-5", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2 mb-4", children: [
@@ -3760,7 +3311,7 @@ function DevFonts() {
               /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-10 h-10 rounded-lg bg-muted flex items-center justify-center shrink-0 border border-border", children: /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xl", style: { fontFamily: preset.value }, children: preset.category === "أوردو" ? "ا" : "أ" }) }),
               /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex-1 min-w-0", children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs font-bold truncate", style: { fontFamily: preset.value }, children: preset.label }),
-                /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-[10px] text-muted-foreground truncate", style: { fontFamily: preset.value }, children: currentRole == null ? void 0 : currentRole.sample })
+                /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-[10px] text-muted-foreground truncate", style: { fontFamily: preset.value }, children: currentRole?.sample })
               ] }),
               isActive && /* @__PURE__ */ jsxRuntimeExports.jsx(Check, { className: "w-4 h-4 text-primary shrink-0" })
             ]
@@ -3864,7 +3415,6 @@ const COLOR_FIELDS = [
 const DARK_FIELDS = COLOR_FIELDS.map((f) => ({ ...f, key: f.key.replace("color_", "color_dark_") }));
 const ALL_KEYS = [...COLOR_FIELDS.map((f) => f.key), ...DARK_FIELDS.map((f) => f.key)];
 function DevColors() {
-  var _a;
   const [colors, setColors] = reactExports.useState(() => Object.fromEntries(ALL_KEYS.map((k) => [k, getSetting(k)])));
   const [mode, setMode] = reactExports.useState(() => getThemeState().isDark ? "dark" : "light");
   const [activePreset, setActivePreset] = reactExports.useState(null);
@@ -3930,9 +3480,8 @@ function DevColors() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (ev) => {
-      var _a2;
       try {
-        if (typeof ((_a2 = ev.target) == null ? void 0 : _a2.result) !== "string") throw new Error("Invalid file");
+        if (typeof ev.target?.result !== "string") throw new Error("Invalid file");
         const data = JSON.parse(ev.target.result);
         setColors((prev) => ({ ...prev, ...data }));
         setSettings(data);
@@ -3953,9 +3502,9 @@ function DevColors() {
   const fields = mode === "dark" ? DARK_FIELDS : COLOR_FIELDS;
   const presets = mode === "dark" ? DARK_PRESETS : COLOR_PRESETS;
   const prefix = mode === "dark" ? "color_dark_" : "color_";
-  const matchedPreset = (_a = presets.find(
+  const matchedPreset = presets.find(
     (pr) => pr.bg === colors[prefix + "bg"] && pr.primary === colors[prefix + "primary"] && pr.card === colors[prefix + "card"]
-  )) == null ? void 0 : _a.name;
+  )?.name;
   const selectedPreset = activePreset || matchedPreset;
   const p = mode === "dark" ? { bg: colors.color_dark_bg, fg: colors.color_dark_fg, primary: colors.color_dark_primary, card: colors.color_dark_card, border: colors.color_dark_border } : { bg: colors.color_bg, fg: colors.color_fg, primary: colors.color_primary, card: colors.color_card, border: colors.color_border };
   const darkFallback = mode === "dark";
@@ -4113,7 +3662,6 @@ const HOVER_OPTIONS = [
   { id: "tilt", label: "ميلان", css: "hover:rotate-1 hover:scale-105" }
 ];
 function DevCards() {
-  var _a;
   const [borderRadius, setBorderRadius] = reactExports.useState(() => Number(getSetting("card_radius")) || 16);
   const [padding, setPadding] = reactExports.useState(() => Number(getSetting("card_padding")) || 16);
   const [cardStyle, setCardStyle] = reactExports.useState(() => getSetting("card_style") || "modern");
@@ -4164,7 +3712,7 @@ function DevCards() {
     });
     toast.success("تم إعادة إعدادات البطاقات للافتراضي ✓");
   };
-  const previewShadow = ((_a = SHADOW_OPTIONS.find((s) => s.id === shadow)) == null ? void 0 : _a.value) || "";
+  const previewShadow = SHADOW_OPTIONS.find((s) => s.id === shadow)?.value || "";
   const getStyleClasses = (style) => {
     switch (style) {
       case "glass":
@@ -4187,23 +3735,20 @@ function DevCards() {
         /* @__PURE__ */ jsxRuntimeExports.jsx(Eye, { className: "w-4 h-4 text-primary" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "font-bold text-sm", children: "معاينة مباشرة للبطاقات" })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "grid grid-cols-3", style: { gap: `${gap}px` }, children: [1, 2, 3].map((i) => {
-        var _a2;
-        return /* @__PURE__ */ jsxRuntimeExports.jsxs(
-          "div",
-          {
-            className: `overflow-hidden transition-all duration-300 ${getStyleClasses(cardStyle)} ${((_a2 = HOVER_OPTIONS.find((h) => h.id === hover)) == null ? void 0 : _a2.css) || ""}`,
-            style: { borderRadius: `${borderRadius}px`, padding: `${padding}px`, boxShadow: previewShadow },
-            children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-primary/20 rounded-lg mb-3", style: { height: "80px" } }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-foreground/20 rounded h-2 w-3/4 mb-1.5" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-foreground/10 rounded h-1.5 w-1/2 mb-2" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-primary rounded-lg h-7 text-[10px] text-primary-foreground flex items-center justify-center", style: { borderRadius: `${Math.max(4, borderRadius / 2)}px` }, children: "قراءة" })
-            ]
-          },
-          i
-        );
-      }) })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "grid grid-cols-3", style: { gap: `${gap}px` }, children: [1, 2, 3].map((i) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "div",
+        {
+          className: `overflow-hidden transition-all duration-300 ${getStyleClasses(cardStyle)} ${HOVER_OPTIONS.find((h) => h.id === hover)?.css || ""}`,
+          style: { borderRadius: `${borderRadius}px`, padding: `${padding}px`, boxShadow: previewShadow },
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-primary/20 rounded-lg mb-3", style: { height: "80px" } }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-foreground/20 rounded h-2 w-3/4 mb-1.5" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-foreground/10 rounded h-1.5 w-1/2 mb-2" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "bg-primary rounded-lg h-7 text-[10px] text-primary-foreground flex items-center justify-center", style: { borderRadius: `${Math.max(4, borderRadius / 2)}px` }, children: "قراءة" })
+          ]
+        },
+        i
+      )) })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-card border border-border rounded-2xl p-5", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("h3", { className: "font-bold text-sm mb-4 flex items-center gap-2", children: [
@@ -4723,7 +4268,7 @@ function DevBranding() {
         youtube_sub: youtubeSub
       });
       const res = await flushAllPendingSettings();
-      if (res == null ? void 0 : res.ok) {
+      if (res?.ok) {
         setSaved(true);
         setTimeout(() => setSaved(false), 2e3);
         toast.success("تم حفظ الهوية البصرية ومزامنتها لجميع الأجهزة ✓");
@@ -4731,7 +4276,7 @@ function DevBranding() {
         toast.warning("تم الحفظ محلياً — تعذر المزامنة السحابية حالياً، حاول مرة أخرى");
       }
     } catch (err) {
-      toast.error((err == null ? void 0 : err.message) || "فشل حفظ الهوية البصرية");
+      toast.error(err?.message || "فشل حفظ الهوية البصرية");
     } finally {
       setSaving(false);
     }
@@ -5015,7 +4560,7 @@ function DevUsers() {
     loadUsers();
   };
   const changeRole = async (u) => {
-    if ((confirmAction == null ? void 0 : confirmAction.id) !== u.id || (confirmAction == null ? void 0 : confirmAction.type) !== "role") {
+    if (confirmAction?.id !== u.id || confirmAction?.type !== "role") {
       setConfirmAction({ id: u.id, type: "role" });
       return;
     }
@@ -5030,7 +4575,7 @@ function DevUsers() {
     }
   };
   const removeUser = async (u) => {
-    if ((confirmAction == null ? void 0 : confirmAction.id) !== u.id || (confirmAction == null ? void 0 : confirmAction.type) !== "remove") {
+    if (confirmAction?.id !== u.id || confirmAction?.type !== "remove") {
       setConfirmAction({ id: u.id, type: "remove" });
       return;
     }
@@ -5044,10 +4589,7 @@ function DevUsers() {
     }
   };
   const filtered = users.filter(
-    (u) => {
-      var _a, _b;
-      return !search || ((_a = u.email) == null ? void 0 : _a.includes(search)) || ((_b = u.full_name) == null ? void 0 : _b.includes(search));
-    }
+    (u) => !search || u.email?.includes(search) || u.full_name?.includes(search)
   );
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-6", dir: "rtl", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "grid grid-cols-3 gap-4", children: [
@@ -5103,7 +4645,7 @@ function DevUsers() {
             /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-bold truncate", children: user.full_name || "—" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-muted-foreground truncate", children: user.email })
           ] }),
-          (confirmAction == null ? void 0 : confirmAction.id) === user.id && (confirmAction == null ? void 0 : confirmAction.type) === "role" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-1 shrink-0", children: [
+          confirmAction?.id === user.id && confirmAction?.type === "role" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-1 shrink-0", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => changeRole(user), className: "px-2 py-1 rounded-lg bg-primary text-primary-foreground text-[10px] font-bold", children: user.role === "admin" ? "تحويل لمستخدم" : "ترقية لمدير" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setConfirmAction(null), className: "px-2 py-1 rounded-lg border border-border text-[10px]", children: "إلغاء" })
           ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(
@@ -5118,7 +4660,7 @@ function DevUsers() {
               ]
             }
           ),
-          (confirmAction == null ? void 0 : confirmAction.id) === user.id && (confirmAction == null ? void 0 : confirmAction.type) === "remove" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-1 shrink-0", children: [
+          confirmAction?.id === user.id && confirmAction?.type === "remove" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-1 shrink-0", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => removeUser(user), className: "px-2 py-1 rounded-lg bg-destructive text-white text-[10px] font-bold", children: "تأكيد الإزالة" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setConfirmAction(null), className: "px-2 py-1 rounded-lg border border-border text-[10px]", children: "إلغاء" })
           ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -5163,16 +4705,14 @@ function DevStorage() {
     setEstLoading(false);
   };
   const checkPersist = async () => {
-    var _a;
     try {
-      if ((_a = navigator.storage) == null ? void 0 : _a.persisted) setPersisted(await navigator.storage.persisted());
+      if (navigator.storage?.persisted) setPersisted(await navigator.storage.persisted());
     } catch {
     }
   };
   const requestPersist = async () => {
-    var _a, _b;
     try {
-      const ok = await ((_b = (_a = navigator.storage) == null ? void 0 : _a.persist) == null ? void 0 : _b.call(_a));
+      const ok = await navigator.storage?.persist?.();
       setPersisted(ok);
       toast.success(ok ? "تم تفعيل التخزين الدائم" : "تعذّر تفعيل التخزين الدائم");
     } catch {
@@ -5194,10 +4734,10 @@ function DevStorage() {
   const withCover = books.filter((b) => b.cover_image);
   const withBoth = books.filter((b) => b.pdf_url && b.cover_image);
   const incomplete = books.filter((b) => !b.pdf_url);
-  const quota = (estimate == null ? void 0 : estimate.quota) || 0;
-  const usage = (estimate == null ? void 0 : estimate.usage) || 0;
+  const quota = estimate?.quota || 0;
+  const usage = estimate?.usage || 0;
   const usagePct = quota > 0 ? Math.min(100, usage / quota * 100) : 0;
-  const cachedSize = (estimate == null ? void 0 : estimate.totalSize) || 0;
+  const cachedSize = estimate?.totalSize || 0;
   const StatBar = ({ label, count, total, color }) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-1.5", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex justify-between text-xs", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "font-medium text-muted-foreground", children: label }),
@@ -5239,11 +4779,11 @@ function DevStorage() {
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "grid grid-cols-3 gap-2 text-center", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "rounded-xl bg-muted/50 p-2", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-lg font-black", children: (estimate == null ? void 0 : estimate.pdfsCount) ?? 0 }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-lg font-black", children: estimate?.pdfsCount ?? 0 }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-[10px] text-muted-foreground", children: "PDF محفوظ" })
           ] }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "rounded-xl bg-muted/50 p-2", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-lg font-black", children: (estimate == null ? void 0 : estimate.imagesCount) ?? 0 }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-lg font-black", children: estimate?.imagesCount ?? 0 }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-[10px] text-muted-foreground", children: "صورة محفوظة" })
           ] }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "rounded-xl bg-muted/50 p-2", children: [
@@ -5356,9 +4896,8 @@ function DevBackup() {
     setImporting(true);
     const reader = new FileReader();
     reader.onload = async (ev) => {
-      var _a;
       try {
-        if (typeof ((_a = ev.target) == null ? void 0 : _a.result) !== "string") throw new Error("Invalid file");
+        if (typeof ev.target?.result !== "string") throw new Error("Invalid file");
         const parsed = JSON.parse(ev.target.result);
         const settings = parsed.data || parsed;
         setSettings(settings);
@@ -5377,9 +4916,8 @@ function DevBackup() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (ev) => {
-      var _a;
       try {
-        if (typeof ((_a = ev.target) == null ? void 0 : _a.result) !== "string") throw new Error("Invalid file");
+        if (typeof ev.target?.result !== "string") throw new Error("Invalid file");
         const parsed = JSON.parse(ev.target.result);
         const books = parsed.data || parsed;
         if (!Array.isArray(books)) {
@@ -5466,10 +5004,7 @@ function DevLogs() {
     setLoading(false);
   };
   const filtered = logs.filter(
-    (l) => {
-      var _a, _b, _c;
-      return !search || ((_a = l.setting_key) == null ? void 0 : _a.includes(search)) || ((_b = l.setting_value) == null ? void 0 : _b.includes(search)) || ((_c = l.changed_by) == null ? void 0 : _c.includes(search));
-    }
+    (l) => !search || l.setting_key?.includes(search) || l.setting_value?.includes(search) || l.changed_by?.includes(search)
   );
   const keyLabel = (key) => {
     const map = {
@@ -5718,10 +5253,10 @@ function DevPerformance() {
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: collectMetrics, className: "p-1.5 rounded-lg hover:bg-muted transition-colors", children: /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { className: "w-4 h-4 text-muted-foreground" }) })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "grid grid-cols-2 gap-3", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Globe, label: "زمن التحميل", value: metrics == null ? void 0 : metrics.loadTime, unit: "ms", color: (metrics == null ? void 0 : metrics.loadTime) < 2e3 ? "text-green-600" : "text-amber-600", desc: "إجمالي تحميل الصفحة" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Clock, label: "DOM جاهز", value: metrics == null ? void 0 : metrics.domReady, unit: "ms", color: (metrics == null ? void 0 : metrics.domReady) < 1e3 ? "text-green-600" : "text-amber-600", desc: "اكتمال بناء الصفحة" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Zap, label: "TTFB", value: metrics == null ? void 0 : metrics.ttfb, unit: "ms", color: (metrics == null ? void 0 : metrics.ttfb) < 500 ? "text-green-600" : "text-red-500", desc: "وقت أول استجابة" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Cpu, label: "ذاكرة JS", value: metrics == null ? void 0 : metrics.memUsed, unit: "MB", color: "text-primary", desc: (metrics == null ? void 0 : metrics.memLimit) ? `من ${metrics.memLimit} MB` : "" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Globe, label: "زمن التحميل", value: metrics?.loadTime, unit: "ms", color: metrics?.loadTime < 2e3 ? "text-green-600" : "text-amber-600", desc: "إجمالي تحميل الصفحة" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Clock, label: "DOM جاهز", value: metrics?.domReady, unit: "ms", color: metrics?.domReady < 1e3 ? "text-green-600" : "text-amber-600", desc: "اكتمال بناء الصفحة" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Zap, label: "TTFB", value: metrics?.ttfb, unit: "ms", color: metrics?.ttfb < 500 ? "text-green-600" : "text-red-500", desc: "وقت أول استجابة" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(MetricCard, { icon: Cpu, label: "ذاكرة JS", value: metrics?.memUsed, unit: "MB", color: "text-primary", desc: metrics?.memLimit ? `من ${metrics.memLimit} MB` : "" })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-card border border-border rounded-2xl p-5", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("h3", { className: "font-bold text-sm mb-4 flex items-center gap-2", children: [
@@ -6414,7 +5949,6 @@ const LUXE = [
   { id: "ultra", label: "فخم جداً" }
 ];
 function AiLayerStudio({ layerForm, setLayerForm }) {
-  var _a;
   const [seed, setSeed] = reactExports.useState(() => Date.now());
   const luxe = layerForm.aiLuxe || "rich";
   const palette = layerForm.aiPalette || "emerald_gold";
@@ -6432,7 +5966,7 @@ function AiLayerStudio({ layerForm, setLayerForm }) {
     setLayerForm((f) => ({ ...f, html: out.html, label: f.label || out.name }));
     toast.success(variation ? "تنويع جديد جاهز ✓" : "تم إنشاء الطبقة ✓ شاهد المعاينة");
   };
-  const autoEffect = (_a = EFFECTS[pickEffect(desc)]) == null ? void 0 : _a.label;
+  const autoEffect = EFFECTS[pickEffect(desc)]?.label;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-3", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs(Label, { className: "text-xs flex items-center gap-1.5", children: [
@@ -6817,7 +6351,7 @@ function DevBackgroundManager() {
       customLayers: st.customLayers.filter((l) => l.id !== id),
       extraLayers: st.extraLayers.filter((x) => x !== "custom:" + id)
     });
-    if ((layerForm == null ? void 0 : layerForm.id) === id) setLayerForm(null);
+    if (layerForm?.id === id) setLayerForm(null);
   };
   const NEW_LAYER = {
     id: "",
@@ -6870,9 +6404,9 @@ function DevBackgroundManager() {
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-card border border-border rounded-2xl p-5", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-start justify-between gap-4", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center text-2xl", children: (typeInfo == null ? void 0 : typeInfo.icon) || "🎨" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center text-2xl", children: typeInfo?.icon || "🎨" }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "font-bold", children: (typeInfo == null ? void 0 : typeInfo.label) || "خلفية" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "font-bold", children: typeInfo?.label || "خلفية" }),
               /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-xs text-muted-foreground mt-0.5", children: [
                 "آخر تعديل: ",
                 now
@@ -7135,10 +6669,7 @@ function DevBackgroundManager() {
                   variant: "outline",
                   className: "w-full gap-2 h-10 text-xs",
                   disabled: uploading,
-                  onClick: () => {
-                    var _a;
-                    return (_a = layerFileRef.current) == null ? void 0 : _a.click();
-                  },
+                  onClick: () => layerFileRef.current?.click(),
                   children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsx(Upload, { className: "w-4 h-4" }),
                     uploading ? `جارٍ الرفع... ${uploadPct}%` : layerForm.url ? "تغيير الملف" : "ارفع صورة شفافة / GIF / فيديو"
@@ -7341,10 +6872,7 @@ function DevBackgroundManager() {
             onChange: (e) => uploadFile(e.target.files[0], (url) => update({ bgUrl: url }), isVideo ? "الفيديو" : "الصورة")
           }
         ),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs(Button, { variant: "outline", className: "w-full gap-2 h-12", onClick: () => {
-          var _a;
-          return (_a = fileRef.current) == null ? void 0 : _a.click();
-        }, disabled: uploading, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs(Button, { variant: "outline", className: "w-full gap-2 h-12", onClick: () => fileRef.current?.click(), disabled: uploading, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx(Upload, { className: "w-4 h-4" }),
           uploading ? `جارٍ رفع ${uploadLabel}...` : `اختر ${isVideo ? "فيديو" : "صورة"} من جهازك`
         ] }),
@@ -7378,10 +6906,7 @@ function DevBackgroundManager() {
         /* @__PURE__ */ jsxRuntimeExports.jsxs(
           "button",
           {
-            onClick: () => {
-              var _a;
-              return (_a = slideRef.current) == null ? void 0 : _a.click();
-            },
+            onClick: () => slideRef.current?.click(),
             disabled: uploading,
             className: "flex items-center gap-1.5 text-xs text-primary font-bold hover:underline",
             children: [
@@ -7409,10 +6934,7 @@ function DevBackgroundManager() {
           /* @__PURE__ */ jsxRuntimeExports.jsxs(
             "button",
             {
-              onClick: () => {
-                var _a;
-                return (_a = slideRef.current) == null ? void 0 : _a.click();
-              },
+              onClick: () => slideRef.current?.click(),
               disabled: uploading,
               className: "flex flex-col items-center justify-center h-24 rounded-xl border-2 border-dashed border-primary/30 hover:border-primary text-muted-foreground hover:text-primary transition-all",
               children: [
@@ -7765,12 +7287,11 @@ function ThemePreviewCard({ isDark }) {
   ] });
 }
 function DevTheme() {
-  var _a;
   const { mode, isDark, setMode } = useTheme();
   const handleApply = async (modeId) => {
     setMode(modeId);
     const res = await flushAllPendingSettings();
-    if (res == null ? void 0 : res.ok) {
+    if (res?.ok) {
       toast.success(
         modeId === "dark" ? "🌙 تم تفعيل الوضع الليلي ومزامنته لجميع الأجهزة ✓" : modeId === "light" ? "☀️ تم تفعيل الوضع الفاتح ومزامنته لجميع الأجهزة ✓" : "🔄 تم تفعيل الوضع التلقائي ومزامنته لجميع الأجهزة ✓"
       );
@@ -7791,7 +7312,7 @@ function DevTheme() {
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex-1", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-sm font-bold", children: [
           "الوضع الحالي: ",
-          ((_a = MODES.find((m) => m.id === mode)) == null ? void 0 : _a.label) || "فاتح"
+          MODES.find((m) => m.id === mode)?.label || "فاتح"
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-muted-foreground", children: isDark ? "الواجهة تعرض الثيم الداكن حالياً" : "الواجهة تعرض الثيم الفاتح حالياً" })
       ] }),
@@ -8399,7 +7920,7 @@ function ChannelVideosImportModal({
   const existingSetRef = reactExports.useRef(/* @__PURE__ */ new Set());
   const handleFetchVideos = reactExports.useCallback(
     async (overrideType, overrideExistingSet) => {
-      if (!(channel == null ? void 0 : channel.youtube_url)) {
+      if (!channel?.youtube_url) {
         toast.error("القناة لا تحتوي على رابط يوتيوب صالح");
         return;
       }
@@ -8453,11 +7974,11 @@ function ChannelVideosImportModal({
       });
       existingSetRef.current = set;
       setExistingVideoUrls(set);
-      if (channel == null ? void 0 : channel.youtube_url) {
+      if (channel?.youtube_url) {
         handleFetchVideos(startType, set);
       }
     }).catch(() => {
-      if (channel == null ? void 0 : channel.youtube_url) {
+      if (channel?.youtube_url) {
         handleFetchVideos(startType, /* @__PURE__ */ new Set());
       }
     });
@@ -8484,7 +8005,6 @@ function ChannelVideosImportModal({
     setSelectedIds(all);
   };
   const handleStartImport = async () => {
-    var _a;
     const toImport = videos.filter((v) => {
       const id = extractYoutubeId(v.youtube_url);
       return id && selectedIds.has(id);
@@ -8498,7 +8018,7 @@ function ChannelVideosImportModal({
     let successCount = 0;
     for (let i = 0; i < toImport.length; i++) {
       const v = toImport[i];
-      const isShort = v.video_type === "short" || contentType === "shorts" || ((_a = v.youtube_url) == null ? void 0 : _a.includes("/shorts/"));
+      const isShort = v.video_type === "short" || contentType === "shorts" || v.youtube_url?.includes("/shorts/");
       try {
         await base44.entities.Video.create({
           title: v.title,
@@ -8728,11 +8248,10 @@ function ChannelVideosImportModal({
           ] })
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "space-y-2 max-h-[350px] overflow-y-auto pr-1", children: videos.map((v) => {
-          var _a;
           const vId = extractYoutubeId(v.youtube_url);
           const isExisting = vId && existingVideoUrls.has(vId);
           const isSelected = vId && selectedIds.has(vId);
-          const isShortItem = v.video_type === "short" || ((_a = v.youtube_url) == null ? void 0 : _a.includes("/shorts/"));
+          const isShortItem = v.video_type === "short" || v.youtube_url?.includes("/shorts/");
           return /* @__PURE__ */ jsxRuntimeExports.jsxs(
             "div",
             {
@@ -8993,7 +8512,7 @@ function ChannelsTab() {
         await load();
       }
     } catch (e) {
-      toast.error("فشل الحفظ: " + ((e == null ? void 0 : e.message) || "خطأ غير معروف"));
+      toast.error("فشل الحفظ: " + (e?.message || "خطأ غير معروف"));
     } finally {
       setSavingAndImporting(false);
     }
@@ -9283,7 +8802,7 @@ function ChannelsTab() {
           await base44.entities.VideoChannel.update(ch.id, { visible: !ch.visible });
           await load();
         } catch (err) {
-          toast.error("فشل التحديث: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+          toast.error("فشل التحديث: " + (err?.message || "خطأ غير معروف"));
         }
       }, children: ch.visible ? /* @__PURE__ */ jsxRuntimeExports.jsx(Eye, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ jsxRuntimeExports.jsx(EyeOff, { className: "w-3.5 h-3.5" }) }),
       /* @__PURE__ */ jsxRuntimeExports.jsx(Button, { size: "icon", variant: "ghost", className: "h-8 w-8", onClick: () => {
@@ -9308,7 +8827,7 @@ function ChannelsTab() {
             toast.success("تم حذف القناة بنجاح ✓");
             await load();
           } catch (err) {
-            toast.error("فشل الحذف: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+            toast.error("فشل الحذف: " + (err?.message || "خطأ غير معروف"));
           }
         }, children: "تأكيد" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(Button, { size: "sm", variant: "outline", className: "h-7 px-2 text-[11px]", onClick: () => setConfirmDeleteChannelId(null), children: "إلغاء" })
@@ -9391,9 +8910,9 @@ function ShortsTab() {
           ...prev,
           title: meta.title || prev.title,
           thumbnail: meta.thumbnail || prev.thumbnail,
-          channel_name: (matchedChannel == null ? void 0 : matchedChannel.name) || meta.channel_name || prev.channel_name,
+          channel_name: matchedChannel?.name || meta.channel_name || prev.channel_name,
           channel_id: matchedChannel ? matchedChannel.id : prev.channel_id,
-          category: (matchedChannel == null ? void 0 : matchedChannel.category) || prev.category || "عام"
+          category: matchedChannel?.category || prev.category || "عام"
         }));
         setFetchSuccess(true);
         toast.success(`تم جلب اسم المقطع القصير والقناة تلقائياً ✓`);
@@ -9416,13 +8935,12 @@ function ShortsTab() {
     return () => clearTimeout(timer);
   }, [form.youtube_url, showAddForm, fetchShortMeta]);
   const handleUploadShortFile = async (e) => {
-    var _a;
-    const file = (_a = e.target.files) == null ? void 0 : _a[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     setUploadingVideo(true);
     try {
       const res = await base44.integrations.Core.UploadFile({ file });
-      const fileUrl = (res == null ? void 0 : res.file_url) || URL.createObjectURL(file);
+      const fileUrl = res?.file_url || URL.createObjectURL(file);
       const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/[-_]+/g, " ");
       setForm((prev) => ({
         ...prev,
@@ -9432,7 +8950,7 @@ function ShortsTab() {
       }));
       toast.success("تم رفع ملف الشورت بنجاح ✓");
     } catch (err) {
-      toast.error("تعذر رفع ملف الفيديو: " + ((err == null ? void 0 : err.message) || ""));
+      toast.error("تعذر رفع ملف الفيديو: " + (err?.message || ""));
     } finally {
       setUploadingVideo(false);
       e.target.value = "";
@@ -9456,8 +8974,8 @@ function ShortsTab() {
             fetchVideoMetadata(rawUrl),
             new Promise((resolve) => setTimeout(() => resolve(null), 1500))
           ]);
-          if (meta == null ? void 0 : meta.title) resolvedTitle = meta.title.trim();
-          if ((meta == null ? void 0 : meta.channel_name) && !resolvedChannelName) resolvedChannelName = meta.channel_name.trim();
+          if (meta?.title) resolvedTitle = meta.title.trim();
+          if (meta?.channel_name && !resolvedChannelName) resolvedChannelName = meta.channel_name.trim();
         } catch {
         }
       }
@@ -9474,7 +8992,7 @@ function ShortsTab() {
         youtube_url: normalizedUrl,
         file_url: form.file_url || "",
         thumbnail,
-        channel_name: (ch == null ? void 0 : ch.name) || resolvedChannelName || "",
+        channel_name: ch?.name || resolvedChannelName || "",
         video_type: "short",
         duration: "0:60",
         is_featured: false
@@ -9506,7 +9024,7 @@ function ShortsTab() {
       });
       await load();
     } catch (err) {
-      toast.error("فشل الحفظ: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+      toast.error("فشل الحفظ: " + (err?.message || "خطأ غير معروف"));
     } finally {
       setSaving(false);
     }
@@ -9519,7 +9037,7 @@ function ShortsTab() {
       await base44.entities.Video.delete(id);
       toast.success("تم حذف الشورت نهائياً ✓");
     } catch (err) {
-      toast.error("فشل الحذف: " + ((err == null ? void 0 : err.message) || ""));
+      toast.error("فشل الحذف: " + (err?.message || ""));
       await load();
     }
   };
@@ -9560,9 +9078,9 @@ function ShortsTab() {
       const meta = await fetchChannelMetadata(url);
       setImportTargetChannel({
         id: "",
-        name: (meta == null ? void 0 : meta.name) || "قناة يوتيوب",
-        channel_logo: (meta == null ? void 0 : meta.channel_logo) || "",
-        youtube_url: (meta == null ? void 0 : meta.youtube_url) || normalizeChannelUrl(url),
+        name: meta?.name || "قناة يوتيوب",
+        channel_logo: meta?.channel_logo || "",
+        youtube_url: meta?.youtube_url || normalizeChannelUrl(url),
         category: "عام"
       });
     } catch {
@@ -9578,10 +9096,7 @@ function ShortsTab() {
     }
   };
   const filteredShorts = shorts.filter(
-    (s) => {
-      var _a, _b, _c;
-      return !search || ((_a = s.title) == null ? void 0 : _a.toLowerCase().includes(search.toLowerCase())) || ((_b = s.channel_name) == null ? void 0 : _b.toLowerCase().includes(search.toLowerCase())) || ((_c = s.category) == null ? void 0 : _c.toLowerCase().includes(search.toLowerCase()));
-    }
+    (s) => !search || s.title?.toLowerCase().includes(search.toLowerCase()) || s.channel_name?.toLowerCase().includes(search.toLowerCase()) || s.category?.toLowerCase().includes(search.toLowerCase())
   );
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-4", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-purple-500/5 border border-purple-500/25 rounded-2xl p-4 space-y-3", children: [
@@ -9602,7 +9117,7 @@ function ShortsTab() {
               onValueChange: (val) => {
                 setSelectedChannelIdForImport(val);
                 const ch = channels.find((c) => c.id === val);
-                if (ch == null ? void 0 : ch.youtube_url) setCustomChannelUrl(ch.youtube_url);
+                if (ch?.youtube_url) setCustomChannelUrl(ch.youtube_url);
               },
               children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx(SelectTrigger, { className: "h-9 text-xs bg-background", children: /* @__PURE__ */ jsxRuntimeExports.jsx(SelectValue, { placeholder: "اختر قناة..." }) }),
@@ -9828,7 +9343,7 @@ function ShortsTab() {
                       ...form,
                       channel_id: v,
                       channel_name: ch ? ch.name : form.channel_name,
-                      category: (ch == null ? void 0 : ch.category) || form.category
+                      category: ch?.category || form.category
                     });
                   },
                   children: [
@@ -10108,7 +9623,6 @@ function VideosTab() {
     load();
   }, [load]);
   const fetchVideoData = reactExports.useCallback(async (urlToFetch) => {
-    var _a;
     const videoId = extractYoutubeId(urlToFetch);
     if (!videoId) return;
     if (lastFetchedVideoId.current === videoId) return;
@@ -10131,7 +9645,7 @@ function VideosTab() {
           description: prev.description ? prev.description : meta.description || prev.description
         }));
         setFetchSuccess(true);
-        toast.success(`تم جلب بيانات الفيديو: ${((_a = meta.title) == null ? void 0 : _a.slice(0, 30)) || "بنجاح"}`);
+        toast.success(`تم جلب بيانات الفيديو: ${meta.title?.slice(0, 30) || "بنجاح"}`);
       }
     } catch (err) {
       console.warn("Video auto-fetch error:", err);
@@ -10164,20 +9678,20 @@ function VideosTab() {
             fetchVideoMetadata(rawUrl),
             new Promise((resolve) => setTimeout(() => resolve(null), 1500))
           ]);
-          if (meta == null ? void 0 : meta.title) resolvedTitle = meta.title.trim();
+          if (meta?.title) resolvedTitle = meta.title.trim();
         } catch {
         }
       }
       const ch = channels.find((c) => c.id === form.channel_id);
       if (!resolvedTitle) {
-        resolvedTitle = (ch == null ? void 0 : ch.name) ? `درس — ${ch.name}` : "درس ومحاضرة علمية";
+        resolvedTitle = ch?.name ? `درس — ${ch.name}` : "درس ومحاضرة علمية";
       }
       const thumbnail = getThumbnail(rawUrl);
       const data = {
         ...form,
         title: resolvedTitle,
         thumbnail,
-        channel_name: (ch == null ? void 0 : ch.name) || form.channel_name || "",
+        channel_name: ch?.name || form.channel_name || "",
         video_type: form.video_type || "normal"
       };
       if (editing) {
@@ -10205,7 +9719,7 @@ function VideosTab() {
       });
       await load();
     } catch (e) {
-      toast.error("فشل الحفظ: " + ((e == null ? void 0 : e.message) || "خطأ غير معروف"));
+      toast.error("فشل الحفظ: " + (e?.message || "خطأ غير معروف"));
     } finally {
       setSaving(false);
     }
@@ -10225,10 +9739,7 @@ function VideosTab() {
     }
   };
   const filtered = videos.filter(
-    (v) => {
-      var _a, _b, _c;
-      return !search || ((_a = v.title) == null ? void 0 : _a.includes(search)) || ((_b = v.category) == null ? void 0 : _b.includes(search)) || ((_c = v.channel_name) == null ? void 0 : _c.includes(search));
-    }
+    (v) => !search || v.title?.includes(search) || v.category?.includes(search) || v.channel_name?.includes(search)
   );
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-4", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-wrap items-center justify-between gap-2", children: [
@@ -10573,7 +10084,7 @@ function VideosTab() {
                 try {
                   await base44.entities.Video.update(v.id, { is_featured: nextFeat });
                 } catch (err) {
-                  toast.error("فشل التحديث: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+                  toast.error("فشل التحديث: " + (err?.message || "خطأ غير معروف"));
                   await load();
                 }
               }, children: v.is_featured ? /* @__PURE__ */ jsxRuntimeExports.jsx(Star, { className: "w-3 h-3 text-amber-500 fill-amber-500" }) : /* @__PURE__ */ jsxRuntimeExports.jsx(StarOff, { className: "w-3 h-3" }) }),
@@ -10583,7 +10094,7 @@ function VideosTab() {
                 try {
                   await base44.entities.Video.update(v.id, { visible: nextVis });
                 } catch (err) {
-                  toast.error("فشل التحديث: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+                  toast.error("فشل التحديث: " + (err?.message || "خطأ غير معروف"));
                   await load();
                 }
               }, children: v.visible ? /* @__PURE__ */ jsxRuntimeExports.jsx(Eye, { className: "w-3 h-3" }) : /* @__PURE__ */ jsxRuntimeExports.jsx(EyeOff, { className: "w-3 h-3" }) }),
@@ -10613,7 +10124,7 @@ function VideosTab() {
                     await base44.entities.Video.delete(v.id);
                     toast.success("تم حذف الفيديو بنجاح ✓");
                   } catch (err) {
-                    toast.error("فشل الحذف: " + ((err == null ? void 0 : err.message) || "خطأ غير معروف"));
+                    toast.error("فشل الحذف: " + (err?.message || "خطأ غير معروف"));
                     await load();
                   }
                 }, children: "تأكيد" }),
@@ -10721,8 +10232,26 @@ function DevContactSettings() {
   const [showForm, setShowForm] = reactExports.useState(() => getSetting("contact_show_form") !== "false");
   const [intro, setIntro] = reactExports.useState(() => getSetting("contact_intro") || "");
   const [saving, setSaving] = reactExports.useState(false);
+  const [messages, setMessages] = reactExports.useState([]);
+  const [loadingMessages, setLoadingMessages] = reactExports.useState(true);
   const isEditingRef = reactExports.useRef(false);
+  const loadIncomingMessages = async () => {
+    setLoadingMessages(true);
+    try {
+      const res = await fetch(apiUrl("/api/catalog-store/contact_messages"), {
+        headers: getAuthHeaders()
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.ok && Array.isArray(data.items)) {
+        setMessages(data.items);
+      }
+    } catch {
+    } finally {
+      setLoadingMessages(false);
+    }
+  };
   reactExports.useEffect(() => {
+    loadIncomingMessages();
     const unsubStatus = onSaveStatus((s) => setStatus(s));
     const unsubSettings = subscribeToSettings((s) => {
       if (isEditingRef.current) return;
@@ -10737,6 +10266,21 @@ function DevContactSettings() {
       });
     };
   }, []);
+  const handleDeleteMessage = async (msgId) => {
+    if (!msgId) return;
+    try {
+      const res = await fetch(apiUrl(`/api/catalog-store/contact_messages/${encodeURIComponent(msgId)}`), {
+        method: "DELETE",
+        headers: getAuthHeaders()
+      });
+      if (res.ok) {
+        setMessages((prev) => prev.filter((m) => m.id !== msgId));
+        toast.success("تم حذف الرسالة ✓");
+      }
+    } catch {
+      toast.error("تعذر حذف الرسالة");
+    }
+  };
   const handleFieldChange = (key, value) => {
     isEditingRef.current = true;
     setValues((prev) => ({ ...prev, [key]: value }));
@@ -10761,7 +10305,7 @@ function DevContactSettings() {
       });
       toast.success("تم حفظ إعدادات التواصل ✓");
     } catch (err) {
-      toast.error((err == null ? void 0 : err.message) || "تعذر حفظ إعدادات التواصل");
+      toast.error(err?.message || "تعذر حفظ إعدادات التواصل");
     } finally {
       setSaving(false);
     }
@@ -10839,6 +10383,82 @@ function DevContactSettings() {
           "حفظ التغييرات"
         ] })
       ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "space-y-4 bg-card border border-border rounded-2xl p-5", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center justify-between gap-3", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2.5", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center", children: /* @__PURE__ */ jsxRuntimeExports.jsx(Inbox, { className: "w-4 h-4" }) }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("h3", { className: "text-sm font-bold text-foreground", children: [
+              "الرسائل الواردة من الزوار (",
+              messages.length,
+              ")"
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-muted-foreground", children: "جميع الرسائل المرسلة عبر نموذج تواصل معنا" })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          Button,
+          {
+            type: "button",
+            variant: "outline",
+            size: "sm",
+            onClick: loadIncomingMessages,
+            disabled: loadingMessages,
+            className: "rounded-xl gap-1.5 text-xs",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { className: `w-3.5 h-3.5 ${loadingMessages ? "animate-spin" : ""}` }),
+              "تحديث"
+            ]
+          }
+        )
+      ] }),
+      loadingMessages ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "py-6 flex justify-center", children: /* @__PURE__ */ jsxRuntimeExports.jsx(LoaderCircle, { className: "w-5 h-5 animate-spin text-primary" }) }) : messages.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "p-6 rounded-xl bg-muted/30 border border-border text-center text-xs text-muted-foreground", children: "لا توجد رسائل واردة حتى الآن" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "space-y-3 max-h-96 overflow-y-auto pe-1", children: messages.map((msg) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "div",
+        {
+          className: "p-4 rounded-xl bg-muted/30 border border-border space-y-2",
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-start justify-between gap-2", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2 flex-wrap", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-sm font-bold text-foreground", children: msg.name || "زائر" }),
+                  msg.subject && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "px-2 py-0.5 rounded-md bg-primary/10 text-primary text-[11px] font-semibold", children: msg.subject })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3 text-xs text-muted-foreground mt-1 flex-wrap", children: [
+                  msg.email && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                    "a",
+                    {
+                      href: `mailto:${msg.email}`,
+                      className: "inline-flex items-center gap-1 text-primary hover:underline",
+                      dir: "ltr",
+                      children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsx(Mail, { className: "w-3 h-3" }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: msg.email })
+                      ]
+                    }
+                  ),
+                  msg.created_date && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "inline-flex items-center gap-1", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(Clock, { className: "w-3 h-3" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: new Date(msg.created_date).toLocaleString("ar-SA") })
+                  ] })
+                ] })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => handleDeleteMessage(msg.id),
+                  className: "p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors",
+                  title: "حذف الرسالة",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsx(Trash2, { className: "w-4 h-4" })
+                }
+              )
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs sm:text-sm text-foreground whitespace-pre-wrap leading-relaxed pt-1 border-t border-border/60", children: msg.message })
+          ]
+        },
+        msg.id
+      )) })
     ] })
   ] });
 }
@@ -11534,7 +11154,7 @@ function DevTesting() {
         return {
           pass: Array.isArray(vChannels) && Array.isArray(sChannels),
           ms,
-          detail: `${(vChannels == null ? void 0 : vChannels.length) || 0} قناة فيديو • ${(sChannels == null ? void 0 : sChannels.length) || 0} قناة تواصل (${ms}ms)`
+          detail: `${vChannels?.length || 0} قناة فيديو • ${sChannels?.length || 0} قناة تواصل (${ms}ms)`
         };
       }
     },
@@ -11553,7 +11173,7 @@ function DevTesting() {
         return {
           pass: Array.isArray(settings) && Array.isArray(favs),
           ms,
-          detail: `${(settings == null ? void 0 : settings.length) || 0} إعداد • ${(favs == null ? void 0 : favs.length) || 0} عنصر مفضلة (${ms}ms)`
+          detail: `${settings?.length || 0} إعداد • ${favs?.length || 0} عنصر مفضلة (${ms}ms)`
         };
       }
     },
@@ -11626,7 +11246,7 @@ function DevTesting() {
         ]);
         const ov = getSavedOfflineVideoIds();
         const ms = Math.round(performance.now() - t0);
-        const usedMB = (est == null ? void 0 : est.usage) ? (est.usage / (1024 * 1024)).toFixed(1) : "0.0";
+        const usedMB = est?.usage ? (est.usage / (1024 * 1024)).toFixed(1) : "0.0";
         return {
           pass: Array.isArray(b) && Array.isArray(v) && Array.isArray(vc) && Array.isArray(sc) && Array.isArray(st),
           ms,
@@ -11741,7 +11361,7 @@ function DevTesting() {
           name: test.name,
           icon: test.icon,
           pass: false,
-          detail: (e == null ? void 0 : e.message) || "خطأ غير متوقع"
+          detail: e?.message || "خطأ غير متوقع"
         });
         setResults([...newResults]);
       }
@@ -11757,7 +11377,7 @@ function DevTesting() {
       let cleaned = 0;
       if (Array.isArray(allVids)) {
         for (const v of allVids) {
-          if ((v == null ? void 0 : v._diag_test) || (v == null ? void 0 : v.title) === "__اختبار_شورت_تلقائي__" || (v == null ? void 0 : v.title) === "__اختبار_شورت_محدث__") {
+          if (v?._diag_test || v?.title === "__اختبار_شورت_تلقائي__" || v?.title === "__اختبار_شورت_محدث__") {
             await base44.entities.Video.delete(v.id);
             cleaned++;
           }
@@ -11769,7 +11389,7 @@ function DevTesting() {
       );
       await runAllTests();
     } catch (err) {
-      toast.error("حدث خطأ أثناء الإصلاح التلقائي: " + ((err == null ? void 0 : err.message) || ""));
+      toast.error("حدث خطأ أثناء الإصلاح التلقائي: " + (err?.message || ""));
     } finally {
       setRepairing(false);
     }
@@ -11959,7 +11579,7 @@ function DevPanel() {
       if (res.ok) {
         const data = await res.json();
         setAabInfo(data);
-        if (data == null ? void 0 : data.versionCode) {
+        if (data?.versionCode) {
           setCustomVersionCode(String(Number(data.versionCode) + 1));
         }
       }
@@ -11970,10 +11590,10 @@ function DevPanel() {
     if (bumpingVersion) return;
     setBumpingVersion(true);
     try {
-      const nextCode = Number(targetVersionCode || customVersionCode) || (Number(aabInfo == null ? void 0 : aabInfo.versionCode) || 4) + 1;
+      const nextCode = Number(targetVersionCode || customVersionCode) || (Number(aabInfo?.versionCode) || 4) + 1;
       const res = await fetch(apiUrl("/api/update-aab-version"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           versionCode: nextCode,
           versionName: `1.${nextCode}`
@@ -11988,7 +11608,7 @@ function DevPanel() {
         (dt.aabBumpSuccess || "").replace("{code}", String(data.versionCode)).replace("{name}", String(data.versionName))
       );
     } catch (err) {
-      toast.error((err == null ? void 0 : err.message) || dt.aabBumpErr);
+      toast.error(err?.message || dt.aabBumpErr);
     } finally {
       setBumpingVersion(false);
     }
@@ -12008,29 +11628,49 @@ function DevPanel() {
     return onAuthStateChanged(auth, (u) => setFbUser(u));
   }, []);
   const handleSyncCloud = async () => {
-    var _a, _b, _c, _d, _e, _f, _g, _h;
     setSyncingCloud(true);
     try {
       const settingsRes = await flushAllPendingSettings();
       await Promise.allSettled([
-        (_b = (_a = base44.entities.Book).flushPending) == null ? void 0 : _b.call(_a),
-        (_d = (_c = base44.entities.Video).flushPending) == null ? void 0 : _d.call(_c),
-        (_f = (_e = base44.entities.VideoChannel).flushPending) == null ? void 0 : _f.call(_e),
-        (_h = (_g = base44.entities.SocialChannel).flushPending) == null ? void 0 : _h.call(_g)
+        base44.entities.Book.flushPending?.(),
+        base44.entities.Video.flushPending?.(),
+        base44.entities.VideoChannel.flushPending?.(),
+        base44.entities.SocialChannel.flushPending?.()
       ]);
       await forceSyncNow();
-      if ((settingsRes == null ? void 0 : settingsRes.ok) === false) {
+      if (settingsRes?.ok === false) {
         toast.warning(dt.devSyncPartialWarn);
       } else {
         toast.success(dt.devSyncSuccess);
       }
     } catch (e) {
-      toast.error(dt.devSyncError + ((e == null ? void 0 : e.message) || ""));
+      toast.error(dt.devSyncError + (e?.message || ""));
     } finally {
       setSyncingCloud(false);
     }
   };
-  const handleUnlock = () => {
+  const handleUnlock = async () => {
+    try {
+      const res = await fetch(apiUrl("/api/dev/unlock"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: passwordInput })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data?.sessionToken) {
+        try {
+          localStorage.setItem("dau_session_token", data.sessionToken);
+        } catch {
+        }
+        setUnlocked(true);
+        return;
+      }
+      if (res.status === 401 || res.status === 429) {
+        toast.error(data?.error || dt.devWrongPassword);
+        return;
+      }
+    } catch {
+    }
     if (passwordInput === getPassword()) setUnlocked(true);
     else toast.error(dt.devWrongPassword);
   };
@@ -12093,7 +11733,7 @@ function DevPanel() {
       }, 4e3);
       toast.success(dt.aabDownloadStarted);
     } catch (err) {
-      toast.error((err == null ? void 0 : err.message) || dt.aabDownloadFallbackErr);
+      toast.error(err?.message || dt.aabDownloadFallbackErr);
     } finally {
       setAabDownloading(false);
     }
@@ -12110,8 +11750,7 @@ function DevPanel() {
     }
   };
   const handleResignAab = async (e) => {
-    var _a;
-    (_a = e == null ? void 0 : e.preventDefault) == null ? void 0 : _a.call(e);
+    e?.preventDefault?.();
     if (!keystoreFile) {
       toast.error(dt.aabSelectKeystoreErr);
       return;
@@ -12130,7 +11769,7 @@ function DevPanel() {
       });
       const res = await fetch(apiUrl("/api/resign-aab"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           keystoreBase64: base64,
           keystorePassword: keystorePass.trim(),
@@ -12149,7 +11788,7 @@ function DevPanel() {
         toast.warning((dt.aabResignShaWarn || "").replace("{sha1}", String(data.sha1 || "")));
       }
     } catch (err) {
-      toast.error((err == null ? void 0 : err.message) || dt.aabResignFailed);
+      toast.error(err?.message || dt.aabResignFailed);
     } finally {
       setResigningAab(false);
     }
@@ -12355,7 +11994,7 @@ function DevPanel() {
               children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx(Smartphone, { className: "w-3.5 h-3.5" }),
                 /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "hidden sm:inline", children: dt.devAabBtn }),
-                (aabInfo == null ? void 0 : aabInfo.available) && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-[10px] opacity-80 hidden md:inline", children: [
+                aabInfo?.available && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-[10px] opacity-80 hidden md:inline", children: [
                   "(",
                   aabInfo.sizeMB,
                   " MB)"
@@ -12396,7 +12035,7 @@ function DevPanel() {
         /* @__PURE__ */ jsxRuntimeExports.jsx(Smartphone, { className: "w-5 h-5 text-primary" }),
         dt.aabModalTitle
       ] }) }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "space-y-4 mt-1", children: (aabInfo == null ? void 0 : aabInfo.available) ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "space-y-4 mt-1", children: aabInfo?.available ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "p-3.5 rounded-xl bg-muted/60 border border-border text-xs space-y-1.5", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex justify-between", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-muted-foreground", children: dt.aabFileName }),
@@ -12519,10 +12158,7 @@ function DevPanel() {
               {
                 type: "file",
                 accept: ".keystore,.jks,.p12,.pfx",
-                onChange: (e) => {
-                  var _a;
-                  return setKeystoreFile(((_a = e.target.files) == null ? void 0 : _a[0]) || null);
-                },
+                onChange: (e) => setKeystoreFile(e.target.files?.[0] || null),
                 className: "h-9 text-xs bg-background cursor-pointer"
               }
             ),
