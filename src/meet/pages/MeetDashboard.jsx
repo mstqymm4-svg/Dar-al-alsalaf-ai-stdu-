@@ -78,10 +78,7 @@ export default function MeetDashboard() {
   const fetchHealth = useCallback(async (refresh = false) => {
     setCheckingHealth(true);
     try {
-      const url = refresh ? "/api/meet/health?refresh=1" : "/api/meet/health";
-      const data = await (refresh
-        ? fetch(url).then((r) => r.json())
-        : meetApi.getHealth());
+      const data = await meetApi.getHealth(refresh);
       setHealth(data);
     } catch {
       setHealth({ ok: false, livekitReady: false, livekitStatus: "unreachable" });
@@ -177,17 +174,17 @@ export default function MeetDashboard() {
     >
       {/* Top Workspace Header */}
       <header className="bg-white dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#155E75] text-[#A5F3FC] flex items-center justify-center shrink-0">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#155E75] text-[#A5F3FC] flex items-center justify-center shrink-0">
               <Video className="w-5 h-5" />
             </div>
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap truncate">
+            <h1 className="text-base sm:text-xl font-bold tracking-tight text-[#0F172A] dark:text-white leading-tight">
               {mt.brandTitle}
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
               <Globe className="w-4 h-4 text-[#0891B2] shrink-0" />
               <select
@@ -207,7 +204,7 @@ export default function MeetDashboard() {
 
             <Link
               to="/meet/create"
-              className="px-4 py-2 rounded-lg bg-[#155E75] hover:bg-[#0E7490] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
+              className="px-3.5 sm:px-4 py-2 rounded-lg bg-[#155E75] hover:bg-[#0E7490] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
             >
               <Video className="w-4 h-4" />
               <span>{mt.newMeeting}</span>
@@ -276,7 +273,7 @@ export default function MeetDashboard() {
                   value={quickCode}
                   onChange={(e) => setQuickCode(e.target.value)}
                   placeholder={mt.quickJoinPlaceholder}
-                  className="flex-1 rounded-xl bg-white/12 border border-white/25 px-4 py-3 text-sm font-mono text-white placeholder:text-cyan-100/70 focus:outline-none focus:ring-2 focus:ring-[#A5F3FC]"
+                  className="flex-1 rounded-xl bg-white border border-white/80 px-4 py-3 text-sm font-mono text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#A5F3FC]"
                 />
                 <button
                   type="submit"

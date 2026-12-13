@@ -91,8 +91,8 @@ async function meetFetch(path, { method = "GET", body, meetToken, requireAuth = 
 }
 
 export const meetApi = {
-  getHealth() {
-    return meetFetch("/api/meet/health");
+  getHealth(refresh = false) {
+    return meetFetch(refresh ? "/api/meet/health?refresh=1" : "/api/meet/health");
   },
 
   createMeeting(payload) {

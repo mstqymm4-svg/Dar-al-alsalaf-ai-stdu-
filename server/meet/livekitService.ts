@@ -34,9 +34,13 @@ const VERIFY_TTL_OK_MS = 30_000;
 const VERIFY_TTL_ERR_MS = 10_000;
 
 function readEnv() {
-  const wsUrl = String(process.env.LIVEKIT_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = String(process.env.LIVEKIT_API_KEY || '').trim();
-  const apiSecret = String(process.env.LIVEKIT_API_SECRET || '').trim();
+  const wsUrl = String(process.env.MEET_LIVEKIT_URL || process.env.LIVEKIT_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const apiKey = String(process.env.MEET_LIVEKIT_API_KEY || process.env.LIVEKIT_API_KEY || '').trim();
+  const apiSecret = String(
+    process.env.MEET_LIVEKIT_API_SECRET || process.env.LIVEKIT_API_SECRET || ''
+  ).trim();
   return { wsUrl, apiKey, apiSecret };
 }
 
@@ -88,8 +92,7 @@ function validateStaticConfig(): {
     return {
       ok: false,
       status: 'invalid_key_format',
-      error:
-        'LIVEKIT_API_KEY is set to a temporary JWT token instead of a LiveKit Project API Key (starts with API...).',
+      error: `LIVEKIT_API_KEY is still receiving a ${apiKey.length}-character JWT token (eyJ...) instead of the 15-character LiveKit Project API Key (API...). Check Secrets for duplicate LIVEKIT_API_KEY entries and click Apply changes.`,
       wsUrl,
       httpUrl,
     };
@@ -226,12 +229,11 @@ export async function verifyLiveKitConnection(forceRefresh = false): Promise<Liv
       /401|unauthor|invalid api key|signature|token/i.test(msg)
     ) {
       status = 'auth_failed';
-      error = 'LiveKit server rejected LIVEKIT_API_KEY / LIVEKIT_API_SECRET (401 Unauthorized).';
+      error = `LiveKit (${staticCheck.httpUrl.replace(/^https?:\/\//, '')}) rejected key ${apiKey.slice(0, 8)}... with 401 Unauthorized. Ensure MEET_LIVEKIT_API_KEY and MEET_LIVEKIT_API_SECRET are a newly generated matching pair from this same LiveKit Cloud project.`;
     } else {
       status = 'unreachable';
       error = `LiveKit server unreachable: ${msg.slice(0, 140)}`;
     }
-    console.warn(`[MEET LiveKit] verify failed (${status}): ${error}`);
   }
 
   verifyCache = { fingerprint: fp, status, error, checkedAt: Date.now() };

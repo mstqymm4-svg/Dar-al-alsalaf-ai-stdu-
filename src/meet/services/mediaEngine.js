@@ -628,7 +628,7 @@ export class MeetMediaController {
     };
 
     pc.onnegotiationneeded = async () => {
-      if (this.destroyed) return;
+      if (this.destroyed || entry.makingOffer || pc.signalingState !== "stable") return;
       try {
         entry.makingOffer = true;
         await pc.setLocalDescription();
@@ -680,8 +680,16 @@ export class MeetMediaController {
       rebuildRemote();
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "failed" && typeof pc.restartIce === "function") {
+        try {
+          pc.restartIce();
+        } catch {}
+      }
+    };
+
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      if (pc.connectionState === "closed") {
         this.removePeer(remoteId);
       }
     };
@@ -767,7 +775,9 @@ export class MeetMediaController {
       const remoteId = peer.participantId;
       if (!this.peers.has(remoteId)) {
         const entry = this._createPeerEntry(remoteId);
-        if (!entry.polite) {
+        // Only send a manual receive-only offer when no local senders triggered onnegotiationneeded
+        const hasSenders = entry.pc.getSenders().some((s) => Boolean(s.track));
+        if (!entry.polite && !hasSenders && !entry.makingOffer && entry.pc.signalingState === "stable") {
           try {
             entry.makingOffer = true;
             const offer = await entry.pc.createOffer({
