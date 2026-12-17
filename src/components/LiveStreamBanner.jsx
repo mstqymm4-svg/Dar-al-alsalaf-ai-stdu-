@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Radio, Play, Tv } from "lucide-react";
 import { getVideoChannels } from "@/lib/offlineSync";
 import { useT } from "@/lib/i18n";
@@ -10,46 +10,59 @@ let _liveCache = { ts: 0, data: [] };
 export default function LiveStreamBanner({ channelId = null }) {
   const t = useT();
   const [liveStreams, setLiveStreams] = useState(() => _liveCache.data || []);
-
-  const checkLive = async (force = false) => {
-    if (!force && Date.now() - _liveCache.ts < 60000) {
-      setLiveStreams(_liveCache.data);
-      return;
-    }
-    try {
-      const channels = await getVideoChannels();
-      if (!channels || channels.length === 0) return;
-
-      const res = await fetch(apiUrl("/api/check-live-streams"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          channels: channels.map((c) => ({
-            id: c.id,
-            name: c.name,
-            youtube_url: c.youtube_url,
-          })),
-        }),
-      });
-
-      if (!res.ok) return;
-      const data = await res.json();
-      const next = data.success && Array.isArray(data.liveStreams) ? data.liveStreams : [];
-      _liveCache = { ts: Date.now(), data: next };
-      setLiveStreams(next);
-    } catch {
-      // Ignore background fetch error
-    }
-  };
+  const abortRef = useRef(null);
 
   useEffect(() => {
-    const initialTimer = setTimeout(() => {
+    let mounted = true;
+    const checkLive = async (force = false) => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (!force && Date.now() - _liveCache.ts < 60000) {
+        if (mounted) setLiveStreams(_liveCache.data);
+        return;
+      }
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const channels = await getVideoChannels();
+        if (!channels || channels.length === 0 || !mounted) return;
+
+        const res = await fetch(apiUrl("/api/check-live-streams"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            channels: channels.map((c) => ({
+              id: c.id,
+              name: c.name,
+              youtube_url: c.youtube_url,
+            })),
+          }),
+        });
+
+        if (!res.ok || !mounted) return;
+        const data = await res.json();
+        const next = data.success && Array.isArray(data.liveStreams) ? data.liveStreams : [];
+        _liveCache = { ts: Date.now(), data: next };
+        if (mounted) setLiveStreams(next);
+      } catch {
+        // Ignore background fetch/timeout error
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
       checkLive(false);
     }, _liveCache.ts > 0 ? 0 : 2500);
-    const interval = setInterval(() => checkLive(true), 90000);
+    const interval = window.setInterval(() => checkLive(true), 90000);
     return () => {
+      mounted = false;
       clearTimeout(initialTimer);
       clearInterval(interval);
+      abortRef.current?.abort();
     };
   }, []);
 

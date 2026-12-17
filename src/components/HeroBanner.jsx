@@ -7,6 +7,7 @@ import { useT } from "@/lib/i18n";
 import ExtraEffectLayers, {
   ParticlesCanvas, StarsCanvas, IslamicPatternSvg, WavesAnimation, FloatingShapes
 } from "@/components/hero/EffectLayers";
+import { sanitizeHtml } from "@/lib/sanitizeHtml";
 
 function GradientAnimation({ from, to, speed }) {
   const dur = 8 / speed;
@@ -164,14 +165,22 @@ export default function HeroBanner() {
       duration={s.slideDuration} blur={s.blur} brightness={s.brightness} />;
     }
     if (bgType === "lottie") {
-      return s.lottieUrl ?
-      <iframe src={`https://lottiefiles.com/preview/${s.lottieUrl}`}
-      className="absolute inset-0 w-full h-full border-0" title="lottie" style={{ opacity: s.opacity / 100 }} /> :
+      const safeLottiePath = String(s.lottieUrl || "").trim().replace(/^\/+/, "");
+      const validLottie = /^[a-zA-Z0-9_/-]{1,160}$/.test(safeLottiePath);
+      return validLottie ?
+      <iframe
+        src={`https://lottiefiles.com/preview/${safeLottiePath}`}
+        sandbox="allow-scripts allow-same-origin"
+        referrerPolicy="no-referrer"
+        className="absolute inset-0 w-full h-full border-0"
+        title="lottie"
+        style={{ opacity: s.opacity / 100 }}
+      /> :
       <GradientAnimation from={gradFrom} to={gradTo} speed={animSpeed} />;
     }
     if (bgType === "custom_html") {
       return s.customHtml ?
-      <div className="absolute inset-0" dangerouslySetInnerHTML={{ __html: s.customHtml }} /> :
+      <div className="absolute inset-0" dangerouslySetInnerHTML={{ __html: sanitizeHtml(s.customHtml) }} /> :
       <GradientAnimation from={gradFrom} to={gradTo} speed={animSpeed} />;
     }
     if (bgType === "gradient_anim") return <GradientAnimation from={gradFrom} to={gradTo} speed={animSpeed} />;
@@ -225,11 +234,18 @@ export default function HeroBanner() {
               <ArrowLeft className="w-4 h-4 shrink-0" />
             </Link>
             {(() => {
-              const yt = read("youtube_url");
+              const rawYt = String(read("youtube_url") || "").trim();
+              let safeYt = "";
+              if (rawYt) {
+                try {
+                  const u = new URL(rawYt);
+                  if (u.protocol === "https:" || u.protocol === "http:") safeYt = u.toString();
+                } catch {}
+              }
               const rawYl = read("youtube_label");
               const yl = (t.langCode === "ar" && rawYl && rawYl !== "قناتنا على يوتيوب") ? rawYl : t.youtubeBtn;
-              return yt ? (
-                <a href={yt} target="_blank" rel="noopener noreferrer"
+              return safeYt ? (
+                <a href={safeYt} target="_blank" rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 sm:py-3 min-h-[42px] bg-white/15 text-white font-semibold text-xs sm:text-sm hover:bg-white/25 transition-colors rounded-[4px_20px_4px_20px] backdrop-blur-sm">
                   ▶ {yl}
                 </a>

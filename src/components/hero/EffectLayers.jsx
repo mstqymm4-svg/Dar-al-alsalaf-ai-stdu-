@@ -1,8 +1,84 @@
 import { useEffect, useRef } from "react";
 import UserLayer from "./UserLayer";
 import MediaLayer from "./MediaLayer";
+import { sanitizeHtml } from "@/lib/sanitizeHtml";
 
 // ── Canvas / CSS effect layers, composable on top of any hero background ──────
+
+// Shared rAF controller that pauses when tab is hidden, scrolled out of view, or prefers-reduced-motion is active
+function startManagedCanvasLoop(canvas, renderFrame) {
+  let raf = 0;
+  let isVisible = true;
+  let isTabVisible = typeof document === "undefined" ? true : !document.hidden;
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const resize = () => {
+    canvas.width = canvas.offsetWidth;
+    canvas.height = canvas.offsetHeight;
+    if (reducedMotion) renderFrame();
+  };
+  resize();
+  window.addEventListener("resize", resize);
+
+  const stop = () => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
+
+  const loop = () => {
+    raf = 0;
+    if (!isVisible || !isTabVisible || reducedMotion) return;
+    renderFrame();
+    raf = requestAnimationFrame(loop);
+  };
+
+  const syncRunState = () => {
+    if (reducedMotion) {
+      stop();
+      renderFrame();
+      return;
+    }
+    if (isVisible && isTabVisible) {
+      if (!raf) raf = requestAnimationFrame(loop);
+    } else {
+      stop();
+    }
+  };
+
+  const onVisibilityChange = () => {
+    isTabVisible = !document.hidden;
+    syncRunState();
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  let io = null;
+  if (typeof IntersectionObserver !== "undefined") {
+    io = new IntersectionObserver(
+      (entries) => {
+        isVisible = Boolean(entries[0]?.isIntersecting);
+        syncRunState();
+      },
+      { rootMargin: "80px" }
+    );
+    io.observe(canvas);
+  }
+
+  syncRunState();
+
+  return () => {
+    stop();
+    io?.disconnect();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("resize", resize);
+    canvas.width = 0;
+    canvas.height = 0;
+  };
+}
 
 export function ParticlesCanvas({ speed }) {
   const canvasRef = useRef(/** @type {HTMLCanvasElement | null} */ (null));
@@ -10,33 +86,29 @@ export function ParticlesCanvas({ speed }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    let raf;
+    if (!ctx) return;
     const particles = Array.from({ length: 80 }, () => ({
-      x: Math.random() * canvas.offsetWidth,
-      y: Math.random() * canvas.offsetHeight,
+      x: Math.random() * (canvas.offsetWidth || 300),
+      y: Math.random() * (canvas.offsetHeight || 200),
       r: Math.random() * 3 + 1,
       dx: (Math.random() - 0.5) * speed * 0.4,
       dy: (Math.random() - 0.5) * speed * 0.4,
       alpha: Math.random() * 0.8 + 0.2
     }));
-    const resize = () => { canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight; };
-    resize();
-    window.addEventListener("resize", resize);
-    const draw = () => {
+    return startManagedCanvasLoop(canvas, () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      particles.forEach((p) => {
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(255,215,100,${p.alpha})`;
         ctx.fill();
-        p.x += p.dx; p.y += p.dy;
+        p.x += p.dx;
+        p.y += p.dy;
         if (p.x < 0 || p.x > canvas.width) p.dx *= -1;
         if (p.y < 0 || p.y > canvas.height) p.dy *= -1;
-      });
-      raf = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
+      }
+    });
   }, [speed]);
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />;
 }
@@ -47,29 +119,25 @@ export function StarsCanvas({ speed }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    let raf, t = 0;
+    if (!ctx) return;
+    let t = 0;
     const stars = Array.from({ length: 120 }, () => ({
       x: Math.random(), y: Math.random(),
       r: Math.random() * 2 + 0.5,
       twinkle: Math.random() * Math.PI * 2
     }));
-    const resize = () => { canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight; };
-    resize();
-    window.addEventListener("resize", resize);
-    const draw = () => {
+    return startManagedCanvasLoop(canvas, () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       t += 0.01 * speed;
-      stars.forEach((s) => {
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
         const alpha = 0.4 + 0.6 * Math.abs(Math.sin(t + s.twinkle));
         ctx.beginPath();
         ctx.arc(s.x * canvas.width, s.y * canvas.height, s.r, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(255,255,200,${alpha})`;
         ctx.fill();
-      });
-      raf = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
+      }
+    });
   }, [speed]);
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />;
 }
@@ -152,21 +220,19 @@ export function SnowCanvas({ speed }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    let raf;
+    if (!ctx) return;
     const flakes = Array.from({ length: 70 }, () => ({
-      x: Math.random() * canvas.offsetWidth,
-      y: Math.random() * canvas.offsetHeight,
+      x: Math.random() * (canvas.offsetWidth || 300),
+      y: Math.random() * (canvas.offsetHeight || 200),
       r: Math.random() * 3 + 1,
       dy: (Math.random() * 0.8 + 0.4) * speed * 0.5,
       dx: Math.random() * 0.6 - 0.3,
       alpha: Math.random() * 0.5 + 0.4
     }));
-    const resize = () => { canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight; };
-    resize();
-    window.addEventListener("resize", resize);
-    const draw = () => {
+    return startManagedCanvasLoop(canvas, () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      flakes.forEach((f) => {
+      for (let i = 0; i < flakes.length; i++) {
+        const f = flakes[i];
         ctx.beginPath();
         ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(255,255,255,${f.alpha})`;
@@ -174,11 +240,8 @@ export function SnowCanvas({ speed }) {
         f.y += f.dy; f.x += f.dx + Math.sin(f.y / 30) * 0.4;
         if (f.y > canvas.height) { f.y = -5; f.x = Math.random() * canvas.width; }
         if (f.x < 0) f.x = canvas.width; if (f.x > canvas.width) f.x = 0;
-      });
-      raf = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
+      }
+    });
   }, [speed]);
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />;
 }
@@ -189,21 +252,19 @@ export function RainCanvas({ speed }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    let raf;
+    if (!ctx) return;
     const drops = Array.from({ length: 90 }, () => ({
-      x: Math.random() * canvas.offsetWidth,
-      y: Math.random() * canvas.offsetHeight,
+      x: Math.random() * (canvas.offsetWidth || 300),
+      y: Math.random() * (canvas.offsetHeight || 200),
       len: Math.random() * 14 + 8,
       dy: (Math.random() * 3 + 4) * speed * 0.5,
       alpha: Math.random() * 0.3 + 0.15
     }));
-    const resize = () => { canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight; };
-    resize();
-    window.addEventListener("resize", resize);
-    const draw = () => {
+    return startManagedCanvasLoop(canvas, () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.lineWidth = 1;
-      drops.forEach((d) => {
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
         ctx.strokeStyle = `rgba(190,220,255,${d.alpha})`;
         ctx.beginPath();
         ctx.moveTo(d.x, d.y);
@@ -211,11 +272,8 @@ export function RainCanvas({ speed }) {
         ctx.stroke();
         d.y += d.dy;
         if (d.y > canvas.height) { d.y = -d.len; d.x = Math.random() * canvas.width; }
-      });
-      raf = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
+      }
+    });
   }, [speed]);
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />;
 }
@@ -226,21 +284,20 @@ export function FirefliesCanvas({ speed }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    let raf, t = 0;
+    if (!ctx) return;
+    let t = 0;
     const flies = Array.from({ length: 30 }, () => ({
-      x: Math.random() * canvas.offsetWidth,
-      y: Math.random() * canvas.offsetHeight,
+      x: Math.random() * (canvas.offsetWidth || 300),
+      y: Math.random() * (canvas.offsetHeight || 200),
       r: Math.random() * 2.5 + 1,
       ang: Math.random() * Math.PI * 2,
       pulse: Math.random() * Math.PI * 2
     }));
-    const resize = () => { canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight; };
-    resize();
-    window.addEventListener("resize", resize);
-    const draw = () => {
+    return startManagedCanvasLoop(canvas, () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       t += 0.02 * speed;
-      flies.forEach((f) => {
+      for (let i = 0; i < flies.length; i++) {
+        const f = flies[i];
         f.ang += (Math.random() - 0.5) * 0.3;
         f.x += Math.cos(f.ang) * speed * 0.3;
         f.y += Math.sin(f.ang) * speed * 0.3;
@@ -254,11 +311,8 @@ export function FirefliesCanvas({ speed }) {
         ctx.arc(f.x, f.y, f.r * 4, 0, Math.PI * 2);
         ctx.fillStyle = grad;
         ctx.fill();
-      });
-      raf = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
+      }
+    });
   }, [speed]);
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />;
 }
@@ -361,14 +415,14 @@ export default function ExtraEffectLayers({ layers = [], speed, color2, customHt
       {layers.includes("aurora") && <AuroraLayer color2={color2} speed={speed} />}
       {layers.includes("grid") && <GridPattern speed={speed} />}
       {layers.includes("custom_html") && customHtml &&
-        <div className="absolute inset-0" dangerouslySetInnerHTML={{ __html: customHtml }} />}
+        <div className="absolute inset-0" dangerouslySetInnerHTML={{ __html: sanitizeHtml(customHtml) }} />}
       {/* User-defined layers (created in the admin panel) */}
       {customLayers.filter(cl => layers.includes("custom:" + cl.id)).map(cl =>
         cl.url
           ? <MediaLayer key={cl.id} cfg={cl} />
           : cl.effect
             ? <UserLayer key={cl.id} cfg={cl} />
-            : <div key={cl.id} className="absolute inset-0" dangerouslySetInnerHTML={{ __html: cl.html }} />)}
+            : <div key={cl.id} className="absolute inset-0" dangerouslySetInnerHTML={{ __html: sanitizeHtml(cl.html) }} />)}
     </div>
   );
 }

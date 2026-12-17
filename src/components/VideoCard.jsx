@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { memo, useSyncExternalStore } from "react";
 import {
   Play,
   Heart,
@@ -15,7 +15,36 @@ import { useT } from "@/lib/i18n";
 import { isVideoSavedOffline } from "@/lib/offlineDB";
 import SmartImage from "./SmartImage";
 
-export default function VideoCard({
+// Shared single window listener across all VideoCard instances
+let _offlineVideosVersion = 0;
+const _offlineVideosListeners = new Set();
+let _offlineVideosBound = false;
+
+function subscribeOfflineVideos(cb) {
+  _offlineVideosListeners.add(cb);
+  if (!_offlineVideosBound && typeof window !== "undefined") {
+    _offlineVideosBound = true;
+    window.addEventListener("dau:offline-videos-changed", () => {
+      _offlineVideosVersion += 1;
+      _offlineVideosListeners.forEach((fn) => fn());
+    });
+  }
+  return () => {
+    _offlineVideosListeners.delete(cb);
+  };
+}
+
+function getOfflineVideosVersion() {
+  return _offlineVideosVersion;
+}
+
+const renderVideoFallback = () => (
+  <div className="w-full h-full flex items-center justify-center bg-muted">
+    <Video className="w-10 h-10 text-muted-foreground/30" />
+  </div>
+);
+
+const VideoCard = memo(function VideoCard({
   video,
   isFavorite,
   isWatched = false,
@@ -24,18 +53,9 @@ export default function VideoCard({
   onPlay,
 }) {
   const t = useT();
-  const [isOfflineSaved, setIsOfflineSaved] = useState(() =>
-    isVideoSavedOffline(video?.id)
-  );
-
-  useEffect(() => {
-    setIsOfflineSaved(isVideoSavedOffline(video?.id));
-    const onSync = () => {
-      setIsOfflineSaved(isVideoSavedOffline(video?.id));
-    };
-    window.addEventListener("dau:offline-videos-changed", onSync);
-    return () => window.removeEventListener("dau:offline-videos-changed", onSync);
-  }, [video?.id]);
+  // Subscribe to shared version counter so offline status updates without N window listeners
+  useSyncExternalStore(subscribeOfflineVideos, getOfflineVideosVersion, getOfflineVideosVersion);
+  const isOfflineSaved = isVideoSavedOffline(video?.id);
 
   const channelLogo = channel?.channel_logo;
   const channelDisplayName = channel?.name || video.channel_name;
@@ -52,16 +72,10 @@ export default function VideoCard({
             src={video.thumbnail}
             alt={video.title}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
-            fallback={() => (
-              <div className="w-full h-full flex items-center justify-center bg-muted">
-                <Video className="w-10 h-10 text-muted-foreground/30" />
-              </div>
-            )}
+            fallback={renderVideoFallback}
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center bg-muted">
-            <Video className="w-10 h-10 text-muted-foreground/30" />
-          </div>
+          renderVideoFallback()
         )}
 
         {/* Gradient shadow overlay */}
@@ -126,6 +140,8 @@ export default function VideoCard({
                 <img
                   src={channelLogo}
                   alt={channelDisplayName}
+                  loading="lazy"
+                  decoding="async"
                   className="w-4 h-4 rounded-full object-cover shrink-0"
                 />
               ) : (
@@ -187,4 +203,6 @@ export default function VideoCard({
       </div>
     </div>
   );
-}
+});
+
+export default VideoCard;

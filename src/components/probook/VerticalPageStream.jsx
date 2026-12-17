@@ -43,9 +43,31 @@ function VerticalPageStream({
   onVisiblePageChangeRef.current = onVisiblePageChange;
 
   const [visibleSet, setVisibleSet] = useState(
-    () => new Set([1, 2, currentPage])
+    () => new Set([Math.max(1, currentPage - 1), currentPage, Math.min(totalPages || 1, currentPage + 1)])
   );
+  const aspectRatiosRef = useRef(new Map());
   const isProgrammaticScroll = useRef(false);
+
+  const handlePageAspectRatio = React.useCallback((pageNum, ratio) => {
+    if (pageNum && Number.isFinite(ratio) && ratio > 0.2 && ratio < 4) {
+      aspectRatiosRef.current.set(pageNum, ratio);
+    }
+  }, []);
+
+  // Keep sliding window centered when currentPage jumps
+  useEffect(() => {
+    if (!totalPages) return;
+    setVisibleSet((prev) => {
+      const next = new Set();
+      const lo = Math.max(1, currentPage - 2);
+      const hi = Math.min(totalPages, currentPage + 2);
+      for (let p = lo; p <= hi; p++) next.add(p);
+      if (prev.size === next.size && [...next].every((p) => prev.has(p))) {
+        return prev;
+      }
+      return next;
+    });
+  }, [currentPage, totalPages]);
 
   // Scroll to target page when triggered by toolbar/TOC/search/prev/next
   useEffect(() => {
@@ -58,18 +80,11 @@ function VerticalPageStream({
     if (targetEl && containerRef.current) {
       isProgrammaticScroll.current = true;
       targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
-      setVisibleSet((prev) => {
-        if (
-          prev.has(targetPage) &&
-          (targetPage <= 1 || prev.has(targetPage - 1)) &&
-          (targetPage >= totalPages || prev.has(targetPage + 1))
-        ) {
-          return prev;
-        }
-        const next = new Set(prev);
-        next.add(targetPage);
-        if (targetPage > 1) next.add(targetPage - 1);
-        if (targetPage < totalPages) next.add(targetPage + 1);
+      setVisibleSet(() => {
+        const next = new Set();
+        const lo = Math.max(1, targetPage - 2);
+        const hi = Math.min(totalPages || targetPage, targetPage + 2);
+        for (let p = lo; p <= hi; p++) next.add(p);
         return next;
       });
       const timer = setTimeout(() => {
@@ -79,7 +94,7 @@ function VerticalPageStream({
     }
   }, [scrollTriggerPage, totalPages]);
 
-  // IntersectionObserver + passive rAF scroll tracking (never tears down on unrelated renders!)
+  // IntersectionObserver + passive rAF scroll tracking with true sliding-window eviction
   useEffect(() => {
     const root = containerRef.current;
     if (!root || !totalPages) return;
@@ -88,43 +103,40 @@ function VerticalPageStream({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        let changed = false;
-        setVisibleSet((prev) => {
-          const next = new Set(prev);
-          entries.forEach((entry) => {
-            const p = Number(entry.target.getAttribute("data-page-num"));
-            if (!p) return;
-            ratios.set(p, entry.isIntersecting ? entry.intersectionRatio : 0);
-            if (entry.isIntersecting) {
-              if (!next.has(p)) {
-                next.add(p);
-                changed = true;
-              }
-              if (p > 1 && !next.has(p - 1)) {
-                next.add(p - 1);
-                changed = true;
-              }
-              if (p < totalPages && !next.has(p + 1)) {
-                next.add(p + 1);
-                changed = true;
-              }
-            }
-          });
-          return changed ? next : prev;
+        entries.forEach((entry) => {
+          const p = Number(entry.target.getAttribute("data-page-num"));
+          if (!p) return;
+          ratios.set(p, entry.isIntersecting ? entry.intersectionRatio : 0);
         });
 
-        if (!isProgrammaticScroll.current) {
-          let bestPage = null;
-          let bestRatio = 0;
-          ratios.forEach((ratio, p) => {
-            if (ratio > bestRatio) {
-              bestRatio = ratio;
-              bestPage = p;
-            }
-          });
-          if (bestPage && bestRatio > 0.15) {
-            onVisiblePageChangeRef.current?.(bestPage);
+        let bestPage = null;
+        let bestRatio = 0;
+        const activePages = [];
+        ratios.forEach((ratio, p) => {
+          if (ratio > 0) activePages.push(p);
+          if (ratio > bestRatio) {
+            bestRatio = ratio;
+            bestPage = p;
           }
+        });
+
+        if (activePages.length > 0) {
+          const minActive = Math.min(...activePages);
+          const maxActive = Math.max(...activePages);
+          const lo = Math.max(1, minActive - 2);
+          const hi = Math.min(totalPages, maxActive + 2);
+          setVisibleSet((prev) => {
+            const next = new Set();
+            for (let p = lo; p <= hi; p++) next.add(p);
+            if (prev.size === next.size && [...next].every((p) => prev.has(p))) {
+              return prev;
+            }
+            return next;
+          });
+        }
+
+        if (!isProgrammaticScroll.current && bestPage && bestRatio > 0.15) {
+          onVisiblePageChangeRef.current?.(bestPage);
         }
       },
       {
@@ -188,7 +200,9 @@ function VerticalPageStream({
 
   const fallbackW =
     typeof window !== "undefined"
-      ? Math.min(620, Math.max(280, window.innerWidth - 16))
+      ? window.innerWidth < 640
+        ? Math.max(260, window.innerWidth - 12)
+        : Math.min(Math.max(460, window.innerWidth - 48), 820)
       : 540;
 
   return (
@@ -204,6 +218,9 @@ function VerticalPageStream({
             : null) ||
           pageDataMap?.[p] ||
           null;
+        const knownRatio = aspectRatiosRef.current.get(p) || aspectRatiosRef.current.get(1) || 0.72;
+        const placeholderW = Math.round(fallbackW * zoom);
+        const placeholderH = Math.round((fallbackW / knownRatio) * zoom);
 
         return (
           <div
@@ -224,6 +241,7 @@ function VerticalPageStream({
                   theme={theme}
                   themeFilter={themeCfg?.pageFilter}
                   themeBg={themeCfg?.pageBg}
+                  onAspectRatio={handlePageAspectRatio}
                 >
                   {pageDataForThisPage && (
                     <SmartWordHighlightLayer
@@ -254,8 +272,8 @@ function VerticalPageStream({
               <div
                 className="rounded-lg border border-current/10 flex items-center justify-center opacity-40"
                 style={{
-                  width: Math.round(fallbackW * zoom),
-                  height: Math.round(fallbackW * 1.38 * zoom),
+                  width: placeholderW,
+                  height: placeholderH,
                   backgroundColor: themeCfg?.pageBg || "#ffffff",
                 }}
               >

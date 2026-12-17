@@ -56,19 +56,25 @@ const ChartStyle = ({
     return null
   }
 
+  const safeId = String(id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  const sanitizeCssVal = (val) => String(val || "").replace(/[{};<>'"\\\r\n]/g, "").trim();
+
   return (
     (<style
       dangerouslySetInnerHTML={{
         __html: Object.entries(THEMES)
           .map(([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
+${prefix} [data-chart=${safeId}] {
 ${colorConfig
 .map(([key, itemConfig]) => {
-const color =
+const safeKey = String(key || "").replace(/[^a-zA-Z0-9_-]/g, "");
+const color = sanitizeCssVal(
   itemConfig.theme?.[theme] ||
   itemConfig.color
-return color ? `  --color-${key}: ${color};` : null
+)
+return safeKey && color ? `  --color-${safeKey}: ${color};` : null
 })
+.filter(Boolean)
 .join("\n")}
 }
 `)

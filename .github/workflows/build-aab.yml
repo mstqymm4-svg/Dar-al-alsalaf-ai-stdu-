@@ -16,6 +16,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -43,12 +46,21 @@ jobs:
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
           RUN_NUM: ${{ github.run_number }}
         run: |
+          set -euo pipefail
           if [ -n "$INPUT_VERSION_CODE" ]; then
+            if ! [[ "$INPUT_VERSION_CODE" =~ ^[0-9]{1,8}$ ]]; then
+              echo "ERROR: version_code must be a positive integer." >&2
+              exit 1
+            fi
             NEW_CODE="$INPUT_VERSION_CODE"
           else
             NEW_CODE=$(( 10 + ${RUN_NUM:-1} ))
           fi
           if [ -n "$INPUT_VERSION_NAME" ]; then
+            if ! [[ "$INPUT_VERSION_NAME" =~ ^[0-9A-Za-z._-]{1,32}$ ]]; then
+              echo "ERROR: version_name contains disallowed characters." >&2
+              exit 1
+            fi
             NEW_NAME="$INPUT_VERSION_NAME"
           else
             NEW_NAME="1.${NEW_CODE}"
@@ -82,45 +94,32 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           AAB_DIR="android/app/build/outputs/bundle/release"
           AAB_FILE="${AAB_DIR}/app-release.aab"
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            STORE_PASS="${KEYSTORE_PASSWORD:-daraluloom123}"
-            ALIAS_NAME="${KEY_ALIAS:-daraluloom}"
-            KEY_PASS="${KEY_PASSWORD:-$STORE_PASS}"
-          elif [ -f "data-export/release.keystore" ]; then
-            cp "data-export/release.keystore" "$RUNNER_TEMP/release.keystore"
-            STORE_PASS="daraluloom123"
-            ALIAS_NAME="daraluloom"
-            KEY_PASS="daraluloom123"
-          else
-            STORE_PASS="daraluloom123"
-            ALIAS_NAME="daraluloom"
-            KEY_PASS="daraluloom123"
-            keytool -genkeypair -v \
-              -keystore "$RUNNER_TEMP/release.keystore" \
-              -alias "$ALIAS_NAME" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=DAR AL TAWHID, OU=Mobile, O=DAR AL TAWHID, L=Riyadh, S=Riyadh, C=SA"
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "ERROR: Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS)." >&2
+            echo "Configure them in GitHub Repository Settings -> Secrets and variables -> Actions." >&2
+            exit 1
           fi
+
+          trap 'rm -f "$RUNNER_TEMP/release.keystore"' EXIT
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+          export KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
 
           # Strip any existing signature entries before signing cleanly with jarsigner
           zip -d "$AAB_FILE" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" || true
 
           jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
             -keystore "$RUNNER_TEMP/release.keystore" \
-            -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
-            "$AAB_FILE" "$ALIAS_NAME"
+            -storepass:env KEYSTORE_PASSWORD -keypass:env KEY_PASS \
+            "$AAB_FILE" "$KEY_ALIAS"
 
           jarsigner -verify "$AAB_FILE"
 
           cp "$AAB_FILE" "${AAB_DIR}/dar-al-tawhid.aab"
-          cp "$AAB_FILE" "${AAB_DIR}/dar-al-uloom.aab"
-          cp "$RUNNER_TEMP/release.keystore" "${AAB_DIR}/release.keystore"
-          rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Upload signed AAB artifact
         uses: actions/upload-artifact@v4
@@ -128,6 +127,4 @@ jobs:
           name: dar-al-tawhid-aab
           path: |
             android/app/build/outputs/bundle/release/dar-al-tawhid.aab
-            android/app/build/outputs/bundle/release/dar-al-uloom.aab
             android/app/build/outputs/bundle/release/app-release.aab
-            android/app/build/outputs/bundle/release/release.keystore

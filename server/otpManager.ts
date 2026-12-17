@@ -79,17 +79,54 @@ function saveOtpStoreToDisk(map: Map<string, OtpRecord>) {
   }
 }
 
+const USED_OTP_TOKENS_PATH = path.resolve(process.cwd(), 'runtime-data', 'used_otp_tokens.json');
+
+function loadUsedOtpTokensFromDisk(): Map<string, number> {
+  const map = new Map<string, number>();
+  try {
+    if (fs.existsSync(USED_OTP_TOKENS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(USED_OTP_TOKENS_PATH, 'utf-8'));
+      const now = Date.now();
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, exp] of Object.entries(parsed)) {
+          if (typeof exp === 'number' && exp > now) {
+            map.set(k, exp);
+          }
+        }
+      }
+    }
+  } catch {}
+  return map;
+}
+
+function saveUsedOtpTokensToDisk(map: Map<string, number>) {
+  try {
+    const dir = path.dirname(USED_OTP_TOKENS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    const obj: Record<string, number> = {};
+    for (const [k, exp] of map.entries()) {
+      if (exp > now) obj[k] = exp;
+    }
+    fs.writeFileSync(USED_OTP_TOKENS_PATH, JSON.stringify(obj), { encoding: 'utf-8', mode: 0o600 });
+  } catch {}
+}
+
 // Persistent + in-memory store for OTP records: email -> OtpRecord
 const otpStore = loadOtpStoreFromDisk();
 
 // In-memory store for IP rate limiting: ip -> timestamps[]
 const ipRequests = new Map<string, number[]>();
+const verifyIpAttempts = new Map<string, number[]>();
+const verifyEmailFailures = new Map<string, number[]>();
+const usedOtpTokens = loadUsedOtpTokensFromDisk();
 
 // Constants
 const OTP_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
 const RESEND_COOLDOWN_MS = 10 * 1000; // 10 seconds
 const MAX_ATTEMPTS = 5;
 const MAX_IP_REQUESTS_PER_WINDOW = 80;
+const MAX_VERIFY_IP_ATTEMPTS_PER_WINDOW = 30;
 const IP_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
 // Clean up expired records every 5 minutes
@@ -107,11 +144,28 @@ const cleanupTimer = setInterval(() => {
   }
   for (const [ip, timestamps] of ipRequests.entries()) {
     const valid = timestamps.filter((t) => now - t < IP_WINDOW_MS);
-    if (valid.length === 0) {
-      ipRequests.delete(ip);
-    } else {
-      ipRequests.set(ip, valid);
+    if (valid.length === 0) ipRequests.delete(ip);
+    else ipRequests.set(ip, valid);
+  }
+  for (const [ip, timestamps] of verifyIpAttempts.entries()) {
+    const valid = timestamps.filter((t) => now - t < IP_WINDOW_MS);
+    if (valid.length === 0) verifyIpAttempts.delete(ip);
+    else verifyIpAttempts.set(ip, valid);
+  }
+  for (const [email, timestamps] of verifyEmailFailures.entries()) {
+    const valid = timestamps.filter((t) => now - t < IP_WINDOW_MS);
+    if (valid.length === 0) verifyEmailFailures.delete(email);
+    else verifyEmailFailures.set(email, valid);
+  }
+  let usedChanged = false;
+  for (const [tokenHash, exp] of usedOtpTokens.entries()) {
+    if (exp < now) {
+      usedOtpTokens.delete(tokenHash);
+      usedChanged = true;
     }
+  }
+  if (usedChanged) {
+    saveUsedOtpTokensToDisk(usedOtpTokens);
   }
 }, 5 * 60 * 1000);
 if (typeof cleanupTimer.unref === 'function') {
@@ -150,7 +204,6 @@ function getOtpTokenSecret(): string {
   return (
     process.env.OTP_SECRET ||
     process.env.SESSION_SECRET ||
-    process.env.SMTP_PASS ||
     RUNTIME_OTP_HMAC_SECRET
   );
 }
@@ -228,7 +281,6 @@ interface SmtpCandidate {
 }
 
 function getSmtpCandidates(): SmtpCandidate[] {
-  loadEnv();
   const rawSmtpUser = (process.env.SMTP_USER || '').trim();
   const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
   const gmailUser = (process.env.GMAIL_USER || '').trim();
@@ -465,8 +517,18 @@ const APP_LOGO_URL = `${(
   'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app'
 ).replace(/\/+$/, '')}/assets/app-logo.png`;
 
+const escapeHtmlEmailText = (raw: string): string =>
+  String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 // Google-style minimalist verification card with the app's official logo
 function createEmailTemplate(otp: string, recipientEmail: string): string {
+  const safeRecipient = escapeHtmlEmailText(recipientEmail);
+  const safeOtp = escapeHtmlEmailText(otp);
   return `<!DOCTYPE html>
 <html lang="en" dir="ltr">
 <head>
@@ -491,8 +553,8 @@ function createEmailTemplate(otp: string, recipientEmail: string): string {
                       <div style="font-size:24px;">Verify your email address</div>
                     </div>
                     <div style="font-family:Roboto-Regular,Helvetica,Arial,sans-serif;font-size:14px;color:rgba(0,0,0,0.87);line-height:20px;padding-top:20px;text-align:left;">
-                      Use this code to complete setting up and verifying <b>${recipientEmail}</b> on <b>DAR AL TAWHID</b>:
-                      <div style="text-align:center;font-size:36px;margin-top:20px;line-height:44px;font-weight:bold;letter-spacing:4px;">${otp}</div>
+                      Use this code to complete setting up and verifying <b>${safeRecipient}</b> on <b>DAR AL TAWHID</b>:
+                      <div style="text-align:center;font-size:36px;margin-top:20px;line-height:44px;font-weight:bold;letter-spacing:4px;">${safeOtp}</div>
                       <br>
                       This code will expire in 15 minutes.
                       <br><br>
@@ -543,8 +605,22 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
     };
   }
 
-  // 3. Generate 6-digit cryptographic random OTP
+  // 2.5. Enforce per-email resend cooldown
   const now = Date.now();
+  const existingRecord = otpStore.get(normalizedEmail);
+  if (existingRecord && now - existingRecord.lastSentAt < RESEND_COOLDOWN_MS) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((RESEND_COOLDOWN_MS - (now - existingRecord.lastSentAt)) / 1000));
+    return {
+      status: 429,
+      data: {
+        success: false,
+        retryAfterSeconds,
+        error: `يرجى الانتظار ${retryAfterSeconds} ثوانٍ قبل طلب رمز تحقق جديد.`,
+      },
+    };
+  }
+
+  // 3. Generate 6-digit cryptographic random OTP
   const randomNum = crypto.randomInt(100000, 999999);
   const otpCode = randomNum.toString();
   const hashedOtp = hashOtp(normalizedEmail, otpCode);
@@ -634,9 +710,21 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
 /**
  * Verifies the provided OTP for the email
  */
-export async function verifyOtp(email: string, otp: string, otpToken?: string) {
+export async function verifyOtp(email: string, otp: string, otpToken?: string, clientIp = 'unknown') {
   const normalizedEmail = (email || '').toLowerCase().trim();
   const cleanedOtp = (otp || '').replace(/\D/g, '').trim();
+  const now = Date.now();
+
+  // 0. IP & per-email brute-force protection BEFORE any stateless/stateful verification
+  const ipHist = (verifyIpAttempts.get(clientIp) || []).filter((t) => now - t < IP_WINDOW_MS);
+  if (ipHist.length >= MAX_VERIFY_IP_ATTEMPTS_PER_WINDOW) {
+    return {
+      status: 429,
+      data: { success: false, error: 'تم تجاوز الحد المسموح من محاولات التحقق. يرجى الانتظار 15 دقيقة.' },
+    };
+  }
+  ipHist.push(now);
+  verifyIpAttempts.set(clientIp, ipHist);
 
   // 1. Basic validation
   if (!isValidEmail(normalizedEmail)) {
@@ -653,20 +741,43 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string) {
     };
   }
 
-  // 2. Check signed stateless token first (survives server restarts & multi-instance load balancing)
-  const tokenCheck = verifySignedOtpToken(normalizedEmail, cleanedOtp, otpToken);
-  if (tokenCheck.valid) {
-    otpStore.delete(normalizedEmail);
-    saveOtpStoreToDisk(otpStore);
+  const emailFails = (verifyEmailFailures.get(normalizedEmail) || []).filter((t) => now - t < IP_WINDOW_MS);
+  if (emailFails.length >= MAX_ATTEMPTS) {
     return {
-      status: 200,
+      status: 429,
       data: {
-        success: true,
-        message: 'تم التحقق من البريد الإلكتروني بنجاح ✓',
-        email: normalizedEmail,
-        verifiedAt: new Date().toISOString(),
+        success: false,
+        error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). يرجى طلب رمز جديد بعد قليل.',
       },
     };
+  }
+
+  // 2. Check signed stateless token first (with one-time replay prevention)
+  if (otpToken && typeof otpToken === 'string') {
+    const tokenDigest = crypto.createHash('sha256').update(otpToken).digest('hex');
+    if (usedOtpTokens.has(tokenDigest)) {
+      return {
+        status: 400,
+        data: { success: false, error: 'تم استخدام رمز التحقق هذا مسبقاً. يرجى طلب رمز جديد.' },
+      };
+    }
+    const tokenCheck = verifySignedOtpToken(normalizedEmail, cleanedOtp, otpToken);
+    if (tokenCheck.valid) {
+      usedOtpTokens.set(tokenDigest, now + OTP_EXPIRY_MS);
+      saveUsedOtpTokensToDisk(usedOtpTokens);
+      verifyEmailFailures.delete(normalizedEmail);
+      otpStore.delete(normalizedEmail);
+      saveOtpStoreToDisk(otpStore);
+      return {
+        status: 200,
+        data: {
+          success: true,
+          message: 'تم التحقق من البريد الإلكتروني بنجاح ✓',
+          email: normalizedEmail,
+          verifiedAt: new Date().toISOString(),
+        },
+      };
+    }
   }
 
   // 3. Fetch record from memory or reload from disk if needed
@@ -680,6 +791,8 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string) {
   }
 
   if (!record) {
+    emailFails.push(now);
+    verifyEmailFailures.set(normalizedEmail, emailFails);
     return {
       status: 400,
       data: {
@@ -690,7 +803,6 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string) {
   }
 
   // 4. Expiration Check
-  const now = Date.now();
   if (record.expiresAt < now) {
     otpStore.delete(normalizedEmail);
     saveOtpStoreToDisk(otpStore);
@@ -720,6 +832,8 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string) {
   const incomingHash = hashOtp(normalizedEmail, cleanedOtp);
   if (incomingHash !== record.hashedOtp) {
     record.attempts += 1;
+    emailFails.push(now);
+    verifyEmailFailures.set(normalizedEmail, emailFails);
     saveOtpStoreToDisk(otpStore);
     const remaining = MAX_ATTEMPTS - record.attempts;
 
@@ -746,6 +860,10 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string) {
   }
 
   // 7. Success! Remove OTP so it cannot be reused
+  if (otpToken && typeof otpToken === 'string') {
+    usedOtpTokens.set(crypto.createHash('sha256').update(otpToken).digest('hex'), now + OTP_EXPIRY_MS);
+  }
+  verifyEmailFailures.delete(normalizedEmail);
   otpStore.delete(normalizedEmail);
   saveOtpStoreToDisk(otpStore);
 

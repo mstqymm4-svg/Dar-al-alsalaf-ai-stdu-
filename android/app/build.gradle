@@ -18,12 +18,16 @@ android {
     }
     signingConfigs {
         release {
-            def ksFile = rootProject.file("../data-export/release.keystore")
-            if (ksFile.exists()) {
+            def ksPath = System.getenv("KEYSTORE_FILE") ?: "../artifacts/release.keystore"
+            def ksFile = rootProject.file(ksPath)
+            def ksPass = System.getenv("KEYSTORE_PASSWORD")
+            def kAlias = System.getenv("KEY_ALIAS")
+            def kPass = System.getenv("KEY_PASSWORD") ?: ksPass
+            if (ksFile.exists() && ksPass && kAlias) {
                 storeFile ksFile
-                storePassword "daraluloom123"
-                keyAlias "daraluloom"
-                keyPassword "daraluloom123"
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
             }
         }
     }
@@ -35,7 +39,7 @@ android {
         }
     }
     lint {
-        checkReleaseBuilds false
+        checkReleaseBuilds true
         abortOnError false
     }
 }

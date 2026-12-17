@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
-import { toast } from "sonner";
 import { getChannelTypeInfo } from "@/components/dev/DevSocialChannels";
 import { ExternalLink } from "lucide-react";
 import { getSocialChannels } from "@/lib/offlineSync";
@@ -27,19 +26,6 @@ export default function SocialChannelsSection() {
 
   if (loading) return null;
   if (channels.length === 0) return null;
-
-  const handleShare = async (ch) => {
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: ch.name, url: ch.url });
-      } catch (e) {}
-    } else {
-      try {
-        await navigator.clipboard.writeText(ch.url);
-        toast.success(t.linkCopied);
-      } catch (e) {}
-    }
-  };
 
   return (
     <section className="px-4 sm:px-6 lg:px-8 py-8 max-w-6xl mx-auto" dir={t.dir}>

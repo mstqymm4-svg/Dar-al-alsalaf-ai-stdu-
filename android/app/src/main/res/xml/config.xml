@@ -1,6 +1,14 @@
 <?xml version='1.0' encoding='utf-8'?>
 <widget version="1.0.0" xmlns="http://www.w3.org/ns/widgets" xmlns:cdv="http://cordova.apache.org/ns/1.0">
-  <access origin="*" />
-  
-  
+  <access origin="https://localhost" />
+  <access origin="https://*.googleapis.com" />
+  <access origin="https://*.firebaseapp.com" />
+  <access origin="https://*.youtube.com" />
+  <access origin="https://*.ytimg.com" />
+  <access origin="https://*.ggpht.com" />
+  <access origin="https://everyayah.com" />
+  <access origin="https://cdn.islamic.network" />
+  <access origin="https://verses.quran.com" />
+  <access origin="https://audio.qurancdn.com" />
+  <access origin="https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app" />
 </widget>

@@ -1,15 +1,8 @@
-import { Link } from "react-router-dom";
-import {
-  BookOpen,
-  Sparkles,
-  Info,
-  MessageCircle,
-} from "lucide-react";
+import { BookOpen } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { getSetting } from "@/lib/settingsStore";
 import { DEFAULT_PROFILE_COVER } from "@/lib/activeUser";
 import SettingsPageHeader from "@/components/settings/SettingsPageHeader";
-import pkg from "../../package.json";
 
 export default function About() {
   const t = useT();
@@ -25,7 +18,6 @@ export default function About() {
       : t.brandName || t.appName || "DAR AL TAWHID";
 
   const logoUrl = getSetting("logo_url") || "/assets/app-logo.png";
-  const appVersion = pkg?.version || "1.0.0";
 
   return (
     <div
@@ -70,59 +62,9 @@ export default function About() {
 
         {/* B. About the Application */}
         <div className="p-5 sm:p-6 space-y-3">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary/10 text-primary text-xs font-bold">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t.aboutAppBadge}</span>
-          </div>
           <p className="text-sm sm:text-base text-foreground leading-relaxed">
             {(t.aboutAppBody || "").replace("{appName}", appName)}
           </p>
-        </div>
-      </div>
-
-      {/* F. Application Information */}
-      <div className="bg-card border border-border rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
-        <h3 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
-          <Info className="w-5 h-5 text-primary" />
-          <span>{t.aboutInfoTitle}</span>
-        </h3>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs sm:text-sm">
-          <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
-            <p className="text-xs text-muted-foreground">
-              {t.aboutAppNameLabel}
-            </p>
-            <p className="font-bold text-foreground mt-0.5">{appName}</p>
-          </div>
-          <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
-            <p className="text-xs text-muted-foreground">
-              {t.aboutVersionLabel}
-            </p>
-            <p className="font-bold font-mono text-foreground mt-0.5" dir="ltr">
-              v{appVersion}
-            </p>
-          </div>
-          <div className="p-3.5 rounded-xl bg-muted/40 border border-border/70">
-            <p className="text-xs text-muted-foreground">
-              {t.aboutPlatformLabel}
-            </p>
-            <p className="font-bold text-foreground mt-0.5">
-              {t.aboutPlatformValue}
-            </p>
-          </div>
-        </div>
-
-        <div className="pt-2 border-t border-border/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p className="text-xs text-muted-foreground">
-            © {new Date().getFullYear()} {appName}. {t.aboutAllRightsReserved}
-          </p>
-          <Link
-            to="/settings/contact"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
-          >
-            <MessageCircle className="w-4 h-4" />
-            <span>{t.settingsCardContactTitle}</span>
-          </Link>
         </div>
       </div>
     </div>

@@ -1,7 +1,6 @@
-import { useState, useEffect } from "react";
+import { useSyncExternalStore } from "react";
 import tr from "@/lib/i18n-tr";
 import { EXTRA_TRANSLATIONS } from "@/lib/i18n-extra";
-import { READER_TRANSLATIONS } from "@/lib/i18n-reader";
 
 // ─── Centralised translation strings ───────────────────────────────────────
 export const TRANSLATIONS = {
@@ -3678,7 +3677,6 @@ for (const langKey of Object.keys(TRANSLATIONS)) {
   TRANSLATIONS[langKey] = {
     ...TRANSLATIONS[langKey],
     ...(EXTRA_TRANSLATIONS[langKey] || {}),
-    ...(READER_TRANSLATIONS[langKey] || {}),
     dir: "rtl",
   };
 }
@@ -3687,17 +3685,108 @@ const ls = {
   get: (k, fb = "") => { try { return localStorage.getItem(k) || fb; } catch(e) { return fb; } },
 };
 
+// On-demand font loader for heavy non-default scripts (Urdu Nastaliq & Hindi Devanagari)
+const _loadedScriptFonts = new Set();
+export function ensureScriptFontLoaded(lang) {
+  if (typeof document === "undefined" || !lang || _loadedScriptFonts.has(lang)) return;
+  let href = "";
+  if (lang === "ur") {
+    href = "https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap";
+  } else if (lang === "hi") {
+    href = "https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;700&display=swap";
+  }
+  if (!href) return;
+  _loadedScriptFonts.add(lang);
+  try {
+    if (document.querySelector(`link[data-script-font="${lang}"]`)) return;
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    link.setAttribute("data-script-font", lang);
+    document.head.appendChild(link);
+  } catch {}
+}
+
+// Shared external store for translations (1 global listener instead of 3 listeners per component!)
+let _i18nRev = 0;
+let _cachedSnapshotKey = "";
+let _cachedSnapshotVal = null;
+const _i18nSubscribers = new Set();
+let _i18nListenersAttached = false;
+let _readerTranslationsPromise = null;
+let _readerTranslationsLoaded = false;
+
+function _notifyI18nSubscribers() {
+  _i18nRev += 1;
+  _cachedSnapshotKey = "";
+  _i18nSubscribers.forEach((cb) => {
+    try { cb(); } catch {}
+  });
+}
+
+function _ensureI18nListeners() {
+  if (_i18nListenersAttached || typeof window === "undefined") return;
+  _i18nListenersAttached = true;
+  const handler = () => _notifyI18nSubscribers();
+  const storageHandler = (e) => {
+    if (
+      !e ||
+      !e.key ||
+      e.key === "dev_app_lang" ||
+      e.key === "devs_app_name" ||
+      e.key === "dev_app_name" ||
+      e.key === "devs_app_subtitle" ||
+      e.key === "dev_app_subtitle"
+    ) {
+      _notifyI18nSubscribers();
+    }
+  };
+  window.addEventListener("app-lang-change", handler);
+  window.addEventListener("app-settings-changed", handler);
+  window.addEventListener("storage", storageHandler);
+}
+
+function _subscribeI18n(cb) {
+  _ensureI18nListeners();
+  _i18nSubscribers.add(cb);
+  return () => {
+    _i18nSubscribers.delete(cb);
+  };
+}
+
+/**
+ * Dynamically load reader translations (~79 KB) only when the Book Reader opens.
+ */
+export function ensureReaderTranslations() {
+  if (_readerTranslationsLoaded) return Promise.resolve(true);
+  if (_readerTranslationsPromise) return _readerTranslationsPromise;
+  _readerTranslationsPromise = import("@/lib/i18n-reader")
+    .then(({ READER_TRANSLATIONS }) => {
+      if (READER_TRANSLATIONS && typeof READER_TRANSLATIONS === "object") {
+        for (const langKey of Object.keys(TRANSLATIONS)) {
+          if (READER_TRANSLATIONS[langKey]) {
+            TRANSLATIONS[langKey] = {
+              ...TRANSLATIONS[langKey],
+              ...READER_TRANSLATIONS[langKey],
+              dir: "rtl",
+            };
+          }
+        }
+      }
+      _readerTranslationsLoaded = true;
+      _notifyI18nSubscribers();
+      return true;
+    })
+    .catch(() => {
+      _readerTranslationsPromise = null;
+      return false;
+    });
+  return _readerTranslationsPromise;
+}
+
 export function getCurrentLangCode() {
   const code = ls.get("dev_app_lang", "ar");
   return TRANSLATIONS[code] ? code : "ar";
-}
-
-export function getCurrentT() {
-  const lang = getCurrentLangCode();
-  const baseArabic = TRANSLATIONS["ar"] || {};
-  const active = TRANSLATIONS[lang] || baseArabic;
-  const meta = LANG_META[lang] || LANG_META["ar"];
-  return { ...baseArabic, ...active, ...meta, dir: "rtl" };
 }
 
 // Language metadata: fixed RTL direction (never moves app layout), BCP-47 locale, font family
@@ -3710,47 +3799,29 @@ export const LANG_META = {
   hi: { dir: "rtl", langCode: "hi", locale: "hi-IN", fontFamily: "'Noto Sans Devanagari', sans-serif" },
 };
 
-export function useT() {
-  const [lang, setLang] = useState(() => ls.get("dev_app_lang", "ar"));
-  const [, setSettingsRev] = useState(0);
+function _buildTSnapshot() {
+  const lang = getCurrentLangCode();
+  ensureScriptFontLoaded(lang);
 
-  useEffect(() => {
-    const handler = () => {
-      setLang(ls.get("dev_app_lang", "ar"));
-      setSettingsRev((n) => n + 1);
-    };
-    window.addEventListener("app-lang-change", handler);
-    window.addEventListener("app-settings-changed", handler);
-    window.addEventListener("storage", handler);
-    return () => {
-      window.removeEventListener("app-lang-change", handler);
-      window.removeEventListener("app-settings-changed", handler);
-      window.removeEventListener("storage", handler);
-    };
-  }, []);
+  let rawDevName = null;
+  let rawDevSub = null;
+  try {
+    rawDevName = localStorage.getItem("devs_app_name");
+    if (rawDevName === null) rawDevName = localStorage.getItem("dev_app_name");
+    rawDevSub = localStorage.getItem("devs_app_subtitle");
+    if (rawDevSub === null) rawDevSub = localStorage.getItem("dev_app_subtitle");
+  } catch {}
+
+  const key = `${lang}|${_i18nRev}|${rawDevName ?? ""}|${rawDevSub ?? ""}`;
+  if (_cachedSnapshotVal && _cachedSnapshotKey === key) {
+    return _cachedSnapshotVal;
+  }
 
   const baseArabic = TRANSLATIONS["ar"] || {};
   const activeTranslations = TRANSLATIONS[lang] || baseArabic;
   const t = { ...baseArabic, ...activeTranslations };
   const meta = LANG_META[lang] || LANG_META["ar"];
-  const rawDevName = (() => {
-    try {
-      const s = localStorage.getItem("devs_app_name");
-      if (s !== null) return s;
-      const d = localStorage.getItem("dev_app_name");
-      if (d !== null) return d;
-    } catch {}
-    return null;
-  })();
-  const rawDevSub = (() => {
-    try {
-      const s = localStorage.getItem("devs_app_subtitle");
-      if (s !== null) return s;
-      const d = localStorage.getItem("dev_app_subtitle");
-      if (d !== null) return d;
-    } catch {}
-    return null;
-  })();
+
   const customName = rawDevName !== null ? rawDevName.trim() : null;
   const customSub = rawDevSub !== null ? rawDevSub.trim() : null;
 
@@ -3777,7 +3848,8 @@ export function useT() {
       ? customSub
       : t.appSubtitle;
 
-  return {
+  _cachedSnapshotKey = key;
+  _cachedSnapshotVal = {
     ...t,
     ...meta,
     dir: "rtl",
@@ -3785,4 +3857,13 @@ export function useT() {
     brandName: resolvedAppName,
     appSubtitle: resolvedAppSubtitle,
   };
+  return _cachedSnapshotVal;
+}
+
+export function getCurrentT() {
+  return _buildTSnapshot();
+}
+
+export function useT() {
+  return useSyncExternalStore(_subscribeI18n, _buildTSnapshot, _buildTSnapshot);
 }

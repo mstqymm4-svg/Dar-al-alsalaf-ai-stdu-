@@ -1,6 +1,7 @@
 #env
 .env
 .env.*
+!.env.example
 
 # Logs
 /logs
@@ -33,12 +34,22 @@ base44/.app.jsonc
 *.env
 credentials.json
 *.key
-!data-export/release.keystore
-!data-export/upload_certificate.pem
-!data-export/signing-keystore.json
-!data-export/.signing-keystore.json
-!artifacts/dar-al-tawhid.aab
-!artifacts/release.keystore
-!artifacts/upload_certificate.pem
+*.keystore
+*.jks
+*.p12
+*signing-keystore*.json
+data-export/release.keystore
+data-export/upload_certificate.pem
+artifacts/release.keystore
+artifacts/*.aab
+artifacts/upload_certificate.pem
+runtime-data/
+data-export/AccountData.json
+data-export/live_catalog_store.json
+public/*.aab
+public/assets/aistudio/
+android/.gradle/
+android/app/src/main/assets/public/
 android/local.properties
 .credentials
+.backups/

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence } from "framer-motion";
-import { useT } from "@/lib/i18n";
 import { onContentChange, getSyncStatus } from "@/lib/contentSyncEngine";
 
 /**
@@ -12,9 +11,7 @@ import { onContentChange, getSyncStatus } from "@/lib/contentSyncEngine";
  * Auto-hides after a few seconds when idle.
  */
 export default function SyncStatusBadge() {
-  const t = useT();
   const [status, setStatus] = useState(getSyncStatus());
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [showSuccess, setShowSuccess] = useState(false);
 
   useEffect(() => {
@@ -32,15 +29,8 @@ export default function SyncStatusBadge() {
       }
     });
 
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-
     return () => {
       unsub();
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
     };
   }, []);
 

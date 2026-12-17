@@ -25,6 +25,22 @@ export function isOfflineModeEnabled() {
   return getSetting("offline_mode") === "true";
 }
 
+// Bounded concurrency pool so image pre-caching runs 4x faster without saturating mobile sockets
+async function runWithConcurrency(items, workerFn, concurrency = 4) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await workerFn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+}
+
+const _favReconcileAtByEmail = new Map();
+const FAV_RECONCILE_TTL_MS = 30 * 1000;
+
 // ─── Book metadata sync ───────────────────────────────────────────────────────
 /**
  * Sync all books from API to local IndexedDB.
@@ -56,10 +72,10 @@ export async function syncBooks(onProgress) {
 
   await db.replaceCachedBooks(allBooks);
 
-  // Cache cover images in background
+  // Cache cover images in background with bounded 4-way concurrency
   let imagesCached = 0;
-  for (const book of allBooks) {
-    if (!book.cover_image) continue;
+  const booksWithCovers = allBooks.filter((b) => b && b.cover_image);
+  await runWithConcurrency(booksWithCovers, async (book) => {
     const existing = await db.getCachedImage(book.cover_image);
     if (!existing) {
       try {
@@ -72,7 +88,7 @@ export async function syncBooks(onProgress) {
         }
       } catch(e) { /* skip failed image */ }
     }
-  }
+  }, 4);
 
   await db.setMeta("lastSync", Date.now());
   await db.setMeta("booksCount", allBooks.length);
@@ -154,9 +170,9 @@ export async function syncVideos(onProgress) {
   const visibleVideos = allVideos.filter(v => v.visible !== false);
   await db.replaceCachedVideos(visibleVideos);
 
-  // Cache thumbnails
-  for (const v of visibleVideos) {
-    if (!v.thumbnail) continue;
+  // Cache thumbnails with bounded 4-way concurrency
+  const vidsWithThumbs = visibleVideos.filter((v) => v && v.thumbnail);
+  await runWithConcurrency(vidsWithThumbs, async (v) => {
     const existing = await db.getCachedImage(v.thumbnail);
     if (!existing) {
       try {
@@ -167,7 +183,7 @@ export async function syncVideos(onProgress) {
         }
       } catch(e) {}
     }
-  }
+  }, 4);
 
   await db.setMeta("videosCount", visibleVideos.length);
   return { total: visibleVideos.length };
@@ -435,7 +451,9 @@ export async function getFavoriteIds(userEmail) {
   if (!userEmail) return [];
 
   const localIds = await db.getLocalFavoriteIds().catch(() => []);
-  if (isOnline()) {
+  const lastAt = _favReconcileAtByEmail.get(userEmail) || 0;
+  if (isOnline() && Date.now() - lastAt > FAV_RECONCILE_TTL_MS) {
+    _favReconcileAtByEmail.set(userEmail, Date.now());
     entities.Favorite.filter({ user_email: userEmail })
       .then(async (favs) => {
         const ids = favs.map((f) => f.book_id);

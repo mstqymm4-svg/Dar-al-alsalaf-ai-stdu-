@@ -576,11 +576,26 @@ setTimeout(() => {
   getFullQuranIndex().catch(() => {});
 }, 250);
 
+const readerRateBuckets = new Map<string, number[]>();
+function checkReaderRateLimit(req: express.Request, bucket: string, maxRequests: number, windowMs = 5 * 60 * 1000): boolean {
+  const ip = String(req.ip || req.socket.remoteAddress || "127.0.0.1").replace(/^::ffff:/, "");
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const recent = (readerRateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (recent.length >= maxRequests) return false;
+  recent.push(now);
+  readerRateBuckets.set(key, recent);
+  return true;
+}
+
 // ─── 1. POST /api/reader/ocr-page — Nastaliq & Multilingual OCR via Backend OCR Service (`server/ocrService.ts`) ───
 intelligentReaderRouter.post(
   "/ocr-page",
   express.json({ limit: "18mb" }),
   async (req, res) => {
+    if (!checkReaderRateLimit(req, "ocr", 25, 5 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: "Too many OCR requests. Please slow down." });
+    }
     try {
       const {
         imageBase64,
@@ -592,8 +607,11 @@ intelligentReaderRouter.post(
         preferLocalOcr = false,
       } = req.body || {};
 
-      if (!imageBase64) {
+      if (!imageBase64 || typeof imageBase64 !== "string") {
         return res.status(400).json({ error: "Missing imageBase64 payload" });
+      }
+      if (imageBase64.length > 16 * 1024 * 1024) {
+        return res.status(413).json({ ok: false, error: "Image payload exceeds size limit" });
       }
 
       const ocrResult = await processPdfImageOcr({
@@ -1331,6 +1349,9 @@ async function verifySingleQuranVerse(params: {
 
 // ─── 2. POST /api/reader/verify-quran — Authentic Quranic Verse Verification (Full 6,236-Ayah Engine) ───
 intelligentReaderRouter.post("/verify-quran", express.json({ limit: "512kb" }), async (req, res) => {
+  if (!checkReaderRateLimit(req, "verify_quran", 120, 5 * 60 * 1000)) {
+    return res.status(429).json({ verified: false, error: "Too many verification requests." });
+  }
   try {
     const {
       text,
@@ -1359,6 +1380,9 @@ intelligentReaderRouter.post("/verify-quran", express.json({ limit: "512kb" }), 
 
 // ─── 2b. POST /api/reader/verify-quran-batch — Single-Round-Trip Batch Verification for Entire Page ───
 intelligentReaderRouter.post("/verify-quran-batch", express.json({ limit: "2mb" }), async (req, res) => {
+  if (!checkReaderRateLimit(req, "verify_quran_batch", 40, 5 * 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: "Too many batch verification requests." });
+  }
   try {
     const { items = [], reciter = "ar.saoodshuraym" } = req.body || {};
     if (!Array.isArray(items)) {
@@ -1439,12 +1463,26 @@ intelligentReaderRouter.get("/quran-audio", async (req, res) => {
       return sendQuranAudioWithRange(req, res, cached.buf, cached.contentType, "HIT");
     }
 
-    const upstream = await fetch(rawUrl, { signal: AbortSignal.timeout(8000) });
+    const MAX_QURAN_AUDIO_BYTES = 10 * 1024 * 1024;
+    const upstream = await fetch(rawUrl, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      return res.status(400).send("Redirects are not permitted for Quran audio proxy");
+    }
     if (!upstream.ok) {
       return res.status(upstream.status).send("Upstream audio unavailable");
     }
+    const declaredLen = Number(upstream.headers.get("content-length") || "0");
+    if (declaredLen > MAX_QURAN_AUDIO_BYTES) {
+      return res.status(413).send("Quran audio exceeds maximum allowed size");
+    }
     const contentType = upstream.headers.get("content-type") || "audio/mpeg";
     const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length > MAX_QURAN_AUDIO_BYTES) {
+      return res.status(413).send("Quran audio exceeds maximum allowed size");
+    }
     if (buf.length > 256) {
       if (quranAudioLruCache.size >= MAX_QURAN_AUDIO_LRU) {
         const oldestKey = quranAudioLruCache.keys().next().value;
@@ -2219,11 +2257,17 @@ async function synthesizeEdgeNeuralTts(
 
 // ─── 3b. POST /api/reader/diacritize — Independent Arabic & Urdu Linguistic Processing API ───
 intelligentReaderRouter.post("/diacritize", express.json({ limit: "1mb" }), async (req, res) => {
+  if (!checkReaderRateLimit(req, "diacritize", 120, 5 * 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: "Too many diacritization requests." });
+  }
   try {
     const { text = "", language = "auto", segmentType = "arabic_quote" } = req.body || {};
     const rawText = String(text || "").trim();
     if (!rawText) {
       return res.status(400).json({ ok: false, error: "النص فارغ." });
+    }
+    if (rawText.length > 25000) {
+      return res.status(413).json({ ok: false, error: "النص يتجاوز الحد الأقصى المسموح." });
     }
     const isUrdu =
       language === "ur" ||
@@ -2258,6 +2302,13 @@ intelligentReaderRouter.post("/diacritize", express.json({ limit: "1mb" }), asyn
 
 // ─── 4. POST /api/reader/tts — Multi-Provider Urdu (Pakistan), Arabic & English Male TTS Engine ───
 intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req, res) => {
+  if (!checkReaderRateLimit(req, "tts", 60, 5 * 60 * 1000)) {
+    return res.status(429).json({
+      ok: false,
+      errorCode: "RATE_LIMITED",
+      error: "تم تجاوز الحد المسموح من طلبات القراءة الصوتية. يرجى الانتظار قليلاً.",
+    });
+  }
   try {
     const {
       text,
@@ -2267,7 +2318,6 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
       provider = "edge-neural",
       words: clientWords = null,
       prosody = {},
-      allowUnverifiedTts = false,
     } = req.body || {};
     void provider;
 
@@ -2285,9 +2335,16 @@ intelligentReaderRouter.post("/tts", express.json({ limit: "2mb" }), async (req,
         error: "النص المطلوب نطقه فارغ أو غير صالح.",
       });
     }
+    if (rawCleanText.length > 8000) {
+      return res.status(413).json({
+        ok: false,
+        errorCode: "TEXT_TOO_LONG",
+        error: "النص المطلوب نطقه طويل جداً.",
+      });
+    }
 
-    // HARD SERVER GUARD: Verified Quranic verses MUST NEVER be read by TTS — exclusively Sheikh Saud Al-Shuraim!
-    if ((segmentType === "quran" || /[﴿﴾]/.test(String(text || ""))) && !allowUnverifiedTts) {
+    // HARD SERVER GUARD (NON-BYPASSABLE): Quranic verses MUST NEVER be read by synthetic TTS — exclusively Sheikh Saud Al-Shuraim!
+    if (segmentType === "quran" || /[﴿﴾]/.test(String(text || ""))) {
       return res.status(422).json({
         ok: false,
         errorCode: "QURAN_REQUIRES_RECITER",

@@ -1,6 +1,36 @@
-import React, { useRef, useState, useEffect } from "react";
+import React, { useRef, useState, useEffect, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
 import { useT } from "@/lib/i18n";
+
+// Shared debounced viewport-size store so mounted PDF pages never attach duplicate resize listeners
+let _vpSnap = {
+  w: typeof window !== "undefined" ? window.innerWidth : 800,
+  h: typeof window !== "undefined" ? window.innerHeight : 900,
+};
+const _vpSubs = new Set();
+let _vpListenerAttached = false;
+function _subscribeViewport(cb) {
+  if (!_vpListenerAttached && typeof window !== "undefined") {
+    _vpListenerAttached = true;
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const nw = window.innerWidth;
+        const nh = window.innerHeight;
+        if (nw !== _vpSnap.w || nh !== _vpSnap.h) {
+          _vpSnap = { w: nw, h: nh };
+          _vpSubs.forEach((fn) => fn());
+        }
+      }, 150);
+    }, { passive: true });
+  }
+  _vpSubs.add(cb);
+  return () => _vpSubs.delete(cb);
+}
+function _getViewportSnap() {
+  return _vpSnap;
+}
 
 // Universal CSS filter (supported identically on iOS Safari, Android WebView, Chrome, Firefox, Edge):
 // - invert(1) hue-rotate(180deg) preserves colored verses/headings (blue stays blue, red stays red, green stays green)
@@ -52,24 +82,18 @@ function PdfPageRenderer({
   const [hasRenderedOnce, setHasRenderedOnce] = useState(false);
   const [error, setError] = useState(false);
   const [pageDimensions, setPageDimensions] = useState({ width: 0, height: 0 });
-  const [winSize, setWinSize] = useState(() => ({
-    w: typeof window !== "undefined" ? window.innerWidth : 800,
-    h: typeof window !== "undefined" ? window.innerHeight : 900,
-  }));
+  const winSize = useSyncExternalStore(_subscribeViewport, _getViewportSnap, _getViewportSnap);
 
+  // Release GPU backing buffer when this page unmounts outside the virtualized window
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    let resizeTimer = null;
-    const onResize = () => {
-      if (resizeTimer) clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        setWinSize({ w: window.innerWidth, h: window.innerHeight });
-      }, 150);
-    };
-    window.addEventListener("resize", onResize);
     return () => {
-      window.removeEventListener("resize", onResize);
-      if (resizeTimer) clearTimeout(resizeTimer);
+      const c = canvasRef.current;
+      if (c) {
+        try {
+          c.width = 0;
+          c.height = 0;
+        } catch {}
+      }
     };
   }, []);
 
@@ -148,39 +172,45 @@ function PdfPageRenderer({
         const pxWidth = Math.max(1, Math.floor(viewport.width));
         const pxHeight = Math.max(1, Math.floor(viewport.height));
 
-        // Render onto an offscreen canvas first so the visible canvas never flickers or blanks out
+        // Render onto a temporary offscreen canvas so the visible canvas never flickers,
+        // then immediately zero offscreen dimensions to reclaim GPU/RAM backing store.
         const offscreen = document.createElement("canvas");
         offscreen.width = pxWidth;
         offscreen.height = pxHeight;
-        const offCtx = offscreen.getContext("2d", { alpha: false });
-        if (!offCtx) return;
+        try {
+          const offCtx = offscreen.getContext("2d", { alpha: false });
+          if (!offCtx) return;
 
-        offCtx.fillStyle = "#ffffff";
-        offCtx.fillRect(0, 0, pxWidth, pxHeight);
+          offCtx.fillStyle = "#ffffff";
+          offCtx.fillRect(0, 0, pxWidth, pxHeight);
 
-        const task = page.render({ canvasContext: offCtx, viewport });
-        renderTaskRef.current = task;
-        await task.promise;
+          const task = page.render({ canvasContext: offCtx, viewport });
+          renderTaskRef.current = task;
+          await task.promise;
 
-        if (cancelled) return;
+          if (cancelled) return;
 
-        if (canvas.width !== pxWidth || canvas.height !== pxHeight) {
-          canvas.width = pxWidth;
-          canvas.height = pxHeight;
+          if (canvas.width !== pxWidth || canvas.height !== pxHeight) {
+            canvas.width = pxWidth;
+            canvas.height = pxHeight;
+          }
+          canvas.style.width = `${cssWidth}px`;
+          canvas.style.height = `${cssHeight}px`;
+          setPageDimensions({ width: cssWidth, height: cssHeight });
+
+          const visCtx = canvas.getContext("2d", { alpha: false });
+          if (visCtx) {
+            visCtx.drawImage(offscreen, 0, 0);
+          }
+
+          lastRenderedKeyRef.current = renderKey;
+          hasRenderedRef.current = true;
+          setHasRenderedOnce(true);
+          setRendering(false);
+        } finally {
+          offscreen.width = 0;
+          offscreen.height = 0;
         }
-        canvas.style.width = `${cssWidth}px`;
-        canvas.style.height = `${cssHeight}px`;
-        setPageDimensions({ width: cssWidth, height: cssHeight });
-
-        const visCtx = canvas.getContext("2d", { alpha: false });
-        if (visCtx) {
-          visCtx.drawImage(offscreen, 0, 0);
-        }
-
-        lastRenderedKeyRef.current = renderKey;
-        hasRenderedRef.current = true;
-        setHasRenderedOnce(true);
-        setRendering(false);
       } catch (e) {
         if (e?.name !== "RenderingCancelledException" && !cancelled) {
           setError(true);

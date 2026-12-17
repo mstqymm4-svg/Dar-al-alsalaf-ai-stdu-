@@ -1,8 +1,0 @@
-{
-  "test@example.com": {
-    "hashedOtp": "1bba39e0d3fdd3b11c08184dc2ec66ac53639874d9c518ea6c1e6195cc95104b",
-    "expiresAt": 1796750809470,
-    "lastSentAt": 1796749909470,
-    "attempts": 0
-  }
-}

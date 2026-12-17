@@ -47,7 +47,6 @@ const BG_TYPES = [
   ];
 
 const TRANSITIONS = ["fade", "slide", "zoom", "flip", "blur"];
-const TABS = ["type", "preview", "upload", "effects", "content", "video", "slides"];
 
 const DEFAULTS = {
   hero_bg_type: "gradient_anim", hero_title: "", hero_subtitle: "",

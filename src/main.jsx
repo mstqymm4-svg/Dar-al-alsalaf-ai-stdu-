@@ -3,11 +3,28 @@ import ReactDOM from 'react-dom/client'
 import App from '@/App.jsx'
 import '@/index.css'
 import { migrateLegacySettings } from '@/lib/settingsStore'
+import { initPerfMonitor } from '@/lib/perfMonitor'
+
+// Start lightweight zero-UI Web Vitals observer
+initPerfMonitor();
 
 // Suppress harmless ResizeObserver loop errors globally
 window.addEventListener('error', (e) => {
   if (e.message && e.message.includes('ResizeObserver')) {
     e.stopImmediatePropagation();
+  }
+});
+
+// Prevent Firebase Auth's internal gapi iframe ping timeout from surfacing as an
+// uncaught promise rejection; explicit sign-in flows handle network errors directly.
+window.addEventListener('unhandledrejection', (e) => {
+  const reason = e?.reason;
+  if (
+    reason &&
+    reason.name === 'FirebaseError' &&
+    reason.code === 'auth/network-request-failed'
+  ) {
+    e.preventDefault();
   }
 });
 

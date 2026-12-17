@@ -4,7 +4,6 @@
 
 export const EXTRA_TRANSLATIONS = {
   ar: {
-    navMeet: "الاجتماعات",
     // Profile toasts & labels
     invalidImageFile: "يرجى اختيار ملف صورة صالح",
     imageReadFailed: "تعذر قراءة الصورة",
@@ -168,7 +167,6 @@ export const EXTRA_TRANSLATIONS = {
   },
 
   en: {
-    navMeet: "Meet",
     // Profile toasts & labels
     invalidImageFile: "Please select a valid image file",
     imageReadFailed: "Failed to read image",
@@ -332,7 +330,6 @@ export const EXTRA_TRANSLATIONS = {
   },
 
   fr: {
-    navMeet: "Réunions",
     // Settings 7-page architecture
     settingsPageTitle: "Paramètres",
     settingsPageSub: "Gérez les paramètres et préférences de l'application",
@@ -641,7 +638,6 @@ export const EXTRA_TRANSLATIONS = {
   },
 
   ur: {
-    navMeet: "میٹنگز",
     // Settings 7-page architecture
     settingsPageTitle: "ترتیبات",
     settingsPageSub: "ایپ کی ترتیبات اور ترجیحات کا نظم کریں",
@@ -950,7 +946,6 @@ export const EXTRA_TRANSLATIONS = {
   },
 
   hi: {
-    navMeet: "मीट",
     // Settings 7-page architecture
     settingsPageTitle: "सेटिंग्स",
     settingsPageSub: "ऐप की सेटिंग्स और प्राथमिकताएँ प्रबंधित करें",
@@ -1259,7 +1254,6 @@ export const EXTRA_TRANSLATIONS = {
   },
 
   tr: {
-    navMeet: "Toplantı",
     // Settings 7-page architecture
     settingsPageTitle: "Ayarlar",
     settingsPageSub: "Uygulama ayarlarınızı ve tercihlerinizi yönetin",

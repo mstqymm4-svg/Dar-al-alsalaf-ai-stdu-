@@ -49,12 +49,7 @@ import DevTesting from "@/components/dev/DevTesting";
 // ─── Font / Color exports (used by settingsStore) ─────────────────────────────
 export { FONT_PRESETS, FONT_ROLES } from "@/lib/fontConstants";
 
-// ─── Password ─────────────────────────────────────────────────────────────────
-const DEV_PASSWORD_KEY = "dev_panel_password";
-const DEFAULT_PASSWORD = "42891";
-const getPassword = () => {
-  try { return localStorage.getItem(DEV_PASSWORD_KEY) || DEFAULT_PASSWORD; } catch(e) { return DEFAULT_PASSWORD; }
-};
+// Developer authentication is strictly verified server-side via /api/dev/unlock.
 
 // ─── Tab Definitions ──────────────────────────────────────────────────────────
 const TAB_DEFS = [
@@ -127,7 +122,10 @@ export default function DevPanel() {
 
   const loadAabInfo = async () => {
     try {
-      const res = await fetch(apiUrl("/api/aab-info"), { cache: "no-store" });
+      const res = await fetch(apiUrl("/api/aab-info"), {
+        cache: "no-store",
+        headers: getAuthHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         setAabInfo(data);
@@ -169,8 +167,27 @@ export default function DevPanel() {
   };
 
   useEffect(() => {
-    loadAabInfo();
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(apiUrl("/api/dev/session"), {
+          cache: "no-store",
+          headers: getAuthHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (active && res.ok && data?.isAdmin) {
+          setUnlocked(true);
+        }
+      } catch {}
+    })();
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (unlocked) {
+      loadAabInfo();
+    }
+  }, [unlocked]);
 
   useEffect(() => {
     const unsub = subscribeToSettings(() => setDarkMode(getThemeState().isDark));
@@ -208,6 +225,10 @@ export default function DevPanel() {
 
 
   const handleUnlock = async () => {
+    if (!passwordInput.trim()) {
+      toast.error(dt.devWrongPassword);
+      return;
+    }
     try {
       const res = await fetch(apiUrl("/api/dev/unlock"), {
         method: "POST",
@@ -222,14 +243,10 @@ export default function DevPanel() {
         setUnlocked(true);
         return;
       }
-      if (res.status === 401 || res.status === 429) {
-        toast.error(data?.error || dt.devWrongPassword);
-        return;
-      }
-    } catch {}
-    // Offline fallback only when server is unreachable
-    if (passwordInput === getPassword()) setUnlocked(true);
-    else toast.error(dt.devWrongPassword);
+      toast.error(data?.error || dt.devWrongPassword);
+    } catch {
+      toast.error("تعذر الاتصال بالخادم للتحقق من كلمة المرور. يرجى التحقق من الاتصال.");
+    }
   };
 
   const handleToggleDark = () => {
@@ -247,7 +264,10 @@ export default function DevPanel() {
     setAabDownloading(true);
     setAabProgress(0);
     try {
-      const res = await fetch(apiUrl("/api/download-aab"), { cache: "no-store" });
+      const res = await fetch(apiUrl("/api/download-aab"), {
+        cache: "no-store",
+        headers: getAuthHeaders(),
+      });
       if (!res.ok) {
         throw new Error(dt.aabUnavailableErr);
       }
@@ -352,6 +372,9 @@ export default function DevPanel() {
     } catch (err) {
       toast.error(err?.message || dt.aabResignFailed);
     } finally {
+      setKeystorePass("");
+      setKeyPass("");
+      setKeystoreFile(null);
       setResigningAab(false);
     }
   };
@@ -506,7 +529,19 @@ export default function DevPanel() {
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 <span>{darkMode ? dt.devDayMode : dt.devNightMode}</span>
               </button>
-              <button onClick={() => { setUnlocked(false); setPasswordInput(""); }}
+              <button onClick={async () => {
+                  try {
+                    await fetch(apiUrl("/api/dev/logout"), {
+                      method: "POST",
+                      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                    });
+                  } catch {}
+                  try {
+                    localStorage.removeItem("dau_session_token");
+                  } catch {}
+                  setUnlocked(false);
+                  setPasswordInput("");
+                }}
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
                 <Lock className="w-4 h-4" />
                 <span>{dt.devLockPanel}</span>
@@ -709,14 +744,35 @@ export default function DevPanel() {
                       <li>{dt.aabResetStep4}</li>
                     </ol>
                   </div>
-                  <a
-                    href={apiUrl("/api/download-upload-pem")}
-                    download="upload_certificate.pem"
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch(apiUrl("/api/download-upload-pem"), {
+                          cache: "no-store",
+                          headers: getAuthHeaders(),
+                        });
+                        if (!res.ok) throw new Error("تعذر تنزيل الشهادة");
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = "upload_certificate.pem";
+                        document.body.appendChild(a);
+                        a.click();
+                        setTimeout(() => {
+                          document.body.removeChild(a);
+                          URL.revokeObjectURL(url);
+                        }, 3000);
+                      } catch (err) {
+                        toast.error(err?.message || "تعذر تنزيل الشهادة");
+                      }
+                    }}
                     className="w-full h-10 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center gap-1.5 text-xs font-bold shadow-sm"
                   >
                     <Download className="w-4 h-4" />
                     {dt.aabDownloadPemBtn}
-                  </a>
+                  </button>
                 </div>
 
                 {/* Option B: Upload Original Keystore */}
@@ -798,14 +854,16 @@ export default function DevPanel() {
                   </Button>
 
                   <div className="grid grid-cols-2 gap-2">
-                    <a
-                      href={getDirectAabUrl()}
-                      download="dar-al-tawhid.aab"
-                      className="h-9 rounded-xl border border-border bg-card hover:bg-muted transition-colors flex items-center justify-center gap-1.5 text-xs font-bold"
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleDownloadAabBlob}
+                      disabled={aabDownloading}
+                      className="h-9 rounded-xl text-xs font-bold gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5 text-primary" />
                       {dt.aabDownloadBrowserBtn}
-                    </a>
+                    </Button>
 
                     <Button
                       type="button"

@@ -16,6 +16,8 @@ const categoryColors = {
   "أخرى": "from-gray-500/20 to-gray-600/5"
 };
 
+const renderBookFallback = () => <BookOpen className="w-12 h-12 text-primary/30" />;
+
 const BookCard = memo(function BookCard({ book, isFavorite, onToggleFavorite }) {
   const t = useT();
   const navigate = useNavigate();
@@ -40,7 +42,7 @@ const BookCard = memo(function BookCard({ book, isFavorite, onToggleFavorite }) 
             src={book.cover_image}
             alt={book.title}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-            fallback={() => <BookOpen className="w-12 h-12 text-primary/30" />} /> :
+            fallback={renderBookFallback} /> :
 
 
           <BookOpen className="w-12 h-12 text-primary/30" />

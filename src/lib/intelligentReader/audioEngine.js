@@ -202,6 +202,18 @@ class IntelligentAudioEngine {
 
   _emit() {
     const snap = this.getSnapshot();
+    if (
+      typeof window !== "undefined" &&
+      snap.bookId &&
+      (snap.playerState === "playing" ||
+        snap.playerState === "paused" ||
+        snap.playerState === "loading")
+    ) {
+      try {
+        window.__dauReaderAudioActivated = true;
+        window.dispatchEvent(new CustomEvent("dau:reader-audio-active"));
+      } catch {}
+    }
     for (const fn of this.listeners) {
       try {
         fn(snap);

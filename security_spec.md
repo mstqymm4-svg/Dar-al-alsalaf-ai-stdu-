@@ -3,7 +3,7 @@
 ## 1. Data Invariants
 1. **Default Deny**: All paths not explicitly matched are denied for both `read` and `write`.
 2. **Path Variable Hardening**: Every single-document operation (`get`, `create`, `update`, `delete`) validates its path ID using `isValidId(id)` (`^[a-zA-Z0-9_\-]+$`, max 128 chars).
-3. **Admin Authorization (`isAdmin`)**: Only verified users (`request.auth.token.email_verified == true`) whose email matches the bootstrapped owner (`mstqymm4@gmail.com`) or whose UID exists in `/admins/$(request.auth.uid)` may mutate public library collections (`books`, `videos`, `video_channels`, `social_channels`, `app_settings`, `admins`).
+3. **Admin Authorization (`isAdmin`)**: Only verified users (`request.auth.token.email_verified == true`) whose email matches a bootstrapped owner (`mstqymm4@gmail.com` or `daraltawhid25@gmail.com`) or whose UID exists in `/admins/$(request.auth.uid)` may mutate public library collections (`books`, `videos`, `video_channels`, `social_channels`, `app_settings`, `book_files`, `admins`).
 4. **PII & Private Data Isolation**:
    - `/users/{userId}` contains PII (`email`, `full_name`) and is strictly readable only by the document owner (`request.auth.uid == userId`) or `isAdmin()`.
    - `/favorites/{favId}` and `/account_data/{accountId}` are strictly scoped to `resource.data.ownerUid == request.auth.uid` (or `isAdmin()`).

@@ -74,7 +74,7 @@ service cloud.firestore {
         (!('channel_id' in data) || data.channel_id == null || (data.channel_id is string && data.channel_id.size() <= 128)) &&
         (!('channel_name' in data) || data.channel_name == null || (data.channel_name is string && data.channel_name.size() <= 300)) &&
         (!('category' in data) || data.category == null || (data.category is string && data.category.size() <= 200)) &&
-        (!('thumbnail' in data) || data.thumbnail == null || (data.thumbnail is string && data.thumbnail is string && data.thumbnail.size() <= 500000)) &&
+        (!('thumbnail' in data) || data.thumbnail == null || (data.thumbnail is string && data.thumbnail.size() <= 500000)) &&
         (!('duration' in data) || data.duration == null || (data.duration is string && data.duration.size() <= 50)) &&
         (!('is_featured' in data) || data.is_featured == null || data.is_featured is bool) &&
         (!('visible' in data) || data.visible == null || data.visible is bool) &&
@@ -214,75 +214,75 @@ service cloud.firestore {
     }
 
     match /books/{bookId} {
-      allow get: if isValidId(bookId);
-      allow list: if true;
-      allow create: if isValidId(bookId) && isValidBook(incoming()) && incoming().id == bookId;
-      allow update: if isValidId(bookId) && isValidBook(incoming()) &&
-        incoming().id == bookId &&
+      allow get: if isValidId(bookId) && (resource == null || existing().status == 'published' || isAdmin());
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isAdmin() && isValidId(bookId) && isValidBook(incoming()) && incoming().id == bookId;
+      allow update: if isAdmin() && isValidId(bookId) && isValidBook(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().created_date == existing().created_date &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'title', 'author', 'category', 'description', 'cover_image',
+          'title', 'author', 'category', 'description', 'cover_image',
           'pdf_url', 'pages_count', 'language', 'is_featured', 'rating',
-          'status', 'toc', 'created_date', 'updated_date', 'created_by',
-          'created_by_id', 'is_sample'
+          'status', 'toc', 'updated_date', 'created_by'
         ]);
-      allow delete: if isValidId(bookId);
+      allow delete: if isAdmin() && isValidId(bookId);
     }
 
     match /videos/{videoId} {
-      allow get: if isValidId(videoId);
-      allow list: if true;
-      allow create: if isValidId(videoId) && isValidVideo(incoming()) && incoming().id == videoId;
-      allow update: if isValidId(videoId) && isValidVideo(incoming()) &&
-        incoming().id == videoId &&
+      allow get: if isValidId(videoId) && (resource == null || existing().visible == true || isAdmin());
+      allow list: if resource.data.visible == true || isAdmin();
+      allow create: if isAdmin() && isValidId(videoId) && isValidVideo(incoming()) && incoming().id == videoId;
+      allow update: if isAdmin() && isValidId(videoId) && isValidVideo(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().created_date == existing().created_date &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'title', 'description', 'youtube_url', 'video_url', 'video_type',
+          'title', 'description', 'youtube_url', 'video_url', 'video_type',
           'channel_id', 'channel_name', 'category', 'thumbnail', 'duration',
-          'is_featured', 'visible', 'sort_order', 'created_date', 'updated_date',
-          'created_by', 'created_by_id', 'is_sample'
+          'is_featured', 'visible', 'sort_order', 'updated_date'
         ]);
-      allow delete: if isValidId(videoId);
+      allow delete: if isAdmin() && isValidId(videoId);
     }
 
     match /video_channels/{channelId} {
       allow get: if isValidId(channelId);
       allow list: if true;
-      allow create: if isValidId(channelId) && isValidVideoChannel(incoming()) && incoming().id == channelId;
-      allow update: if isValidId(channelId) && isValidVideoChannel(incoming()) &&
-        incoming().id == channelId &&
+      allow create: if isAdmin() && isValidId(channelId) && isValidVideoChannel(incoming()) && incoming().id == channelId;
+      allow update: if isAdmin() && isValidId(channelId) && isValidVideoChannel(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().created_date == existing().created_date &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'name', 'channel_logo', 'description', 'youtube_url',
-          'category', 'sort_order', 'visible', 'created_date', 'updated_date',
-          'created_by', 'created_by_id', 'is_sample'
+          'name', 'channel_logo', 'description', 'youtube_url',
+          'category', 'sort_order', 'visible', 'updated_date'
         ]);
-      allow delete: if isValidId(channelId);
+      allow delete: if isAdmin() && isValidId(channelId);
     }
 
     match /social_channels/{socialId} {
       allow get: if isValidId(socialId);
       allow list: if true;
-      allow create: if isValidId(socialId) && isValidSocialChannel(incoming()) && incoming().id == socialId;
-      allow update: if isValidId(socialId) && isValidSocialChannel(incoming()) &&
-        incoming().id == socialId &&
+      allow create: if isAdmin() && isValidId(socialId) && isValidSocialChannel(incoming()) && incoming().id == socialId;
+      allow update: if isAdmin() && isValidId(socialId) && isValidSocialChannel(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().created_date == existing().created_date &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'name', 'channel_type', 'url', 'icon_url',
-          'description', 'sort_order', 'visible', 'created_date', 'updated_date',
-          'created_by', 'created_by_id', 'is_sample'
+          'name', 'channel_type', 'url', 'icon_url',
+          'description', 'sort_order', 'visible', 'updated_date'
         ]);
-      allow delete: if isValidId(socialId);
+      allow delete: if isAdmin() && isValidId(socialId);
     }
 
     match /app_settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if true;
-      allow create: if isValidId(settingId) && isValidAppSettings(incoming()) && incoming().id == settingId;
-      allow update: if isValidId(settingId) && isValidAppSettings(incoming()) &&
-        incoming().id == settingId &&
+      allow create: if isAdmin() && isValidId(settingId) && isValidAppSettings(incoming()) && incoming().id == settingId;
+      allow update: if isAdmin() && isValidId(settingId) && isValidAppSettings(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().created_date == existing().created_date &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'setting_key', 'setting_value', 'setting_type', 'description',
-          'changed_by', 'previous_value', 'created_date', 'updated_date',
-          'created_by', 'created_by_id', 'is_sample'
+          'setting_key', 'setting_value', 'setting_type', 'description',
+          'changed_by', 'previous_value', 'updated_date'
         ]);
-      allow delete: if isValidId(settingId);
+      allow delete: if isAdmin() && isValidId(settingId);
     }
 
     match /favorites/{favId} {
@@ -315,7 +315,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
-      allow list: if isSignedIn() && isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow list: if isSignedIn() && isVerifiedUser() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) &&
         incoming().id == userId &&
         incoming().uid == userId &&
@@ -357,7 +357,7 @@ service cloud.firestore {
 
     match /contact_messages/{messageId} {
       allow get: if isSignedIn() && isValidId(messageId) && isAdmin();
-      allow list: if isSignedIn() && isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(messageId) && isValidContactMessage(incoming()) &&
         incoming().id == messageId &&
         isVerifiedUser();
@@ -367,10 +367,10 @@ service cloud.firestore {
 
     match /book_files/{chunkId} {
       allow get: if isValidId(chunkId);
-      allow list: if true;
-      allow create: if isValidId(chunkId) && isValidBookFileChunk(incoming()) && incoming().id == chunkId;
+      allow list: if isAdmin() || (request.query.limit != null && request.query.limit <= 250);
+      allow create: if isAdmin() && isValidId(chunkId) && isValidBookFileChunk(incoming()) && incoming().id == chunkId;
       allow update: if false;
-      allow delete: if isValidId(chunkId);
+      allow delete: if isAdmin() && isValidId(chunkId);
     }
   }
 }

@@ -48,20 +48,30 @@ export function getLastSyncAt() {
   try { return Number(localStorage.getItem(LAST_SYNC_KEY)) || 0; } catch { return 0; }
 }
 
+const _lastPushedPayloadByEmail = new Map();
+
 /**
  * Upload the current local account data to the user's cloud record.
+ * Skips redundant network/Firestore writes if nothing changed since the last push.
  * Returns true on success.
  */
-export async function pushAccountData(user) {
+export async function pushAccountData(user, { force = false } = {}) {
   if (!user?.email || !navigator.onLine) return false;
   try {
-    const records = await base44.entities.AccountData.filter({ account_email: user.email });
+    const emailKey = String(user.email).trim().toLowerCase();
     const payload = JSON.stringify({ keys: collectLocalData() });
+    if (!force && _lastPushedPayloadByEmail.get(emailKey) === payload) {
+      return true;
+    }
+    const records = await base44.entities.AccountData.filter({ account_email: user.email });
     if (records.length > 0) {
-      await base44.entities.AccountData.update(records[0].id, { data: payload });
+      if (records[0].data !== payload) {
+        await base44.entities.AccountData.update(records[0].id, { data: payload });
+      }
     } else {
       await base44.entities.AccountData.create({ account_email: user.email, data: payload });
     }
+    _lastPushedPayloadByEmail.set(emailKey, payload);
     try { localStorage.setItem(LAST_SYNC_KEY, String(Date.now())); } catch {}
     return true;
   } catch {

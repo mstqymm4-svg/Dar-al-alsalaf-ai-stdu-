@@ -5,9 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 
-const DEV_PASSWORD_KEY = "dev_panel_password";
-const DEFAULT_PASSWORD = "42891";
-const getPassword = () => { try { return localStorage.getItem(DEV_PASSWORD_KEY) || DEFAULT_PASSWORD; } catch(e) { return DEFAULT_PASSWORD; } };
+import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
 
 export default function DevSecurity() {
   const [currentPwd, setCurrentPwd] = useState("");
@@ -16,16 +14,34 @@ export default function DevSecurity() {
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew]         = useState(false);
   const [saved, setSaved]             = useState(false);
+  const [saving, setSaving]           = useState(false);
 
-  const handleChange = () => {
-    if (currentPwd !== getPassword()) { toast.error("كلمة المرور الحالية خاطئة"); return; }
-    if (newPwd.length < 4)            { toast.error("كلمة المرور قصيرة (4 أحرف على الأقل)"); return; }
+  const handleChange = async () => {
+    if (!currentPwd.trim())           { toast.error("يرجى إدخال كلمة المرور الحالية"); return; }
+    if (newPwd.length < 8)            { toast.error("كلمة المرور قصيرة (8 أحرف على الأقل)"); return; }
     if (newPwd !== confirmPwd)        { toast.error("كلمتا المرور غير متطابقتين"); return; }
-    try { localStorage.setItem(DEV_PASSWORD_KEY, newPwd); } catch(e) {}
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-    toast.success("تم تغيير كلمة المرور بنجاح ✓");
-    setCurrentPwd(""); setNewPwd(""); setConfirmPwd("");
+    if (saving) return;
+    setSaving(true);
+    try {
+      const res = await fetch(apiUrl("/api/dev/change-password"), {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ currentPassword: currentPwd, newPassword: newPwd }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.error || "تعذر تغيير كلمة المرور");
+        return;
+      }
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+      toast.success("تم تغيير كلمة المرور على الخادم بنجاح ✓");
+      setCurrentPwd(""); setNewPwd(""); setConfirmPwd("");
+    } catch {
+      toast.error("تعذر الاتصال بالخادم لتحديث كلمة المرور");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (

@@ -1,18 +1,39 @@
 import express from 'express';
+import compression from 'compression';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import dns from 'dns';
+import net from 'net';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager.ts';
 import { intelligentReaderRouter } from './server/intelligentReaderRouter.ts';
 import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
-import { createMeetRouter } from './server/meet/meetRouter.ts';
-import { meetRoomHub } from './server/meet/meetWsHub.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.headers['x-no-compression']) return false;
+        const urlPath = req.path || '';
+        // Skip already-compressed binary streams and range endpoints
+        if (
+          urlPath.startsWith('/api/book-pdf') ||
+          urlPath.startsWith('/api/proxy-pdf') ||
+          urlPath.startsWith('/api/proxy-image') ||
+          urlPath.startsWith('/api/youtube-download')
+        ) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    })
+  );
   app.use(express.json({ limit: '18mb' }));
   app.use('/api/reader', intelligentReaderRouter);
 
@@ -48,19 +69,16 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token, X-Device-Session-Id, X-Meet-Token, X-Wait-Token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token, X-Firebase-Id-Token, X-Device-Session-Id');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
 
-  // Helper to extract client IP
+  // Helper to extract client IP safely using Express trust proxy setting (prevents X-Forwarded-For spoofing)
   const getClientIp = (req: express.Request): string => {
-    return (
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      '127.0.0.1'
-    );
+    const raw = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    return String(raw).replace(/^::ffff:/, '').trim() || '127.0.0.1';
   };
 
   const ADMIN_EMAILS = new Set(['daraltawhid25@gmail.com', 'mstqymm4@gmail.com']);
@@ -74,8 +92,32 @@ async function startServer() {
     'users',
   ]);
   const ADMIN_READ_COLLECTIONS = new Set(['contact_messages', 'users']);
+  const PERSONAL_COLLECTIONS = new Set([
+    'book_progress',
+    'book_notes',
+    'book_bookmarks',
+    'book_audio_settings',
+    'video_bookmarks',
+    'video_notes',
+    'user_notifications',
+    'favorites',
+    'account_data',
+  ]);
+
+  const getRecordOwnerEmail = (item: any): string => {
+    return String(
+      item?.account_email ||
+        item?.user_email ||
+        item?.email ||
+        item?.created_by ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+  };
 
   const sessionSecretPath = path.join(__dirname, 'runtime-data', '.session_hmac_secret');
+  const sessionRevocationsPath = path.join(__dirname, 'runtime-data', '.session_revocations.json');
   const loadOrCreateSessionSecret = (): string => {
     if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
       return process.env.SESSION_SECRET.trim();
@@ -96,45 +138,218 @@ async function startServer() {
   };
   const SESSION_HMAC_SECRET = loadOrCreateSessionSecret();
 
-  const issueServerSessionToken = (email: string): string => {
-    const clean = String(email || '').trim().toLowerCase();
-    const sig = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(clean).digest('hex');
-    return `${Buffer.from(clean, 'utf-8').toString('base64url')}.${sig}`;
-  };
-  const verifyServerSessionToken = (token: string, expectedEmail: string): boolean => {
-    if (!token || typeof token !== 'string' || !token.includes('.')) return false;
-    const clean = String(expectedEmail || '').trim().toLowerCase();
-    const expected = issueServerSessionToken(clean);
+  const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+  const USER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+  interface SessionRevocationStore {
+    revokedJtis: Record<string, number>; // jti -> expiresAtMs
+    revokedBeforeByEmail: Record<string, number>; // email -> cutoffTimestampMs
+  }
+
+  const loadSessionRevocations = (): SessionRevocationStore => {
+    const empty: SessionRevocationStore = { revokedJtis: {}, revokedBeforeByEmail: {} };
     try {
-      if (token.length !== expected.length) return false;
-      return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+      if (!fs.existsSync(sessionRevocationsPath)) return empty;
+      const parsed = JSON.parse(fs.readFileSync(sessionRevocationsPath, 'utf-8'));
+      const now = Date.now();
+      const revokedJtis: Record<string, number> = {};
+      if (parsed?.revokedJtis && typeof parsed.revokedJtis === 'object') {
+        for (const [jti, exp] of Object.entries(parsed.revokedJtis)) {
+          if (typeof exp === 'number' && exp > now) {
+            revokedJtis[jti] = exp;
+          }
+        }
+      }
+      const revokedBeforeByEmail: Record<string, number> = {};
+      if (parsed?.revokedBeforeByEmail && typeof parsed.revokedBeforeByEmail === 'object') {
+        for (const [em, ts] of Object.entries(parsed.revokedBeforeByEmail)) {
+          if (typeof ts === 'number' && now - ts < USER_SESSION_TTL_MS * 2) {
+            revokedBeforeByEmail[em] = ts;
+          }
+        }
+      }
+      return { revokedJtis, revokedBeforeByEmail };
     } catch {
-      return false;
+      return empty;
     }
   };
-  const extractVerifiedEmailFromRequest = (req: express.Request): string | null => {
-    const token = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
-    if (!token || !token.includes('.')) return null;
+
+  const sessionRevocations = loadSessionRevocations();
+
+  const saveSessionRevocations = () => {
     try {
-      const [b64Email] = token.split('.');
-      if (!b64Email) return null;
-      const decodedEmail = Buffer.from(b64Email, 'base64url').toString('utf-8').trim().toLowerCase();
-      if (!decodedEmail || !decodedEmail.includes('@')) return null;
-      if (verifyServerSessionToken(token, decodedEmail)) {
-        return decodedEmail;
+      const now = Date.now();
+      for (const [jti, exp] of Object.entries(sessionRevocations.revokedJtis)) {
+        if (exp <= now) delete sessionRevocations.revokedJtis[jti];
       }
+      const dir = path.dirname(sessionRevocationsPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(sessionRevocationsPath, JSON.stringify(sessionRevocations, null, 2), {
+        encoding: 'utf-8',
+        mode: 0o600,
+      });
+    } catch {}
+  };
+
+  const revokeSessionToken = (token: string): boolean => {
+    const parsed = parseAndVerifySessionToken(token);
+    if (!parsed) return false;
+    if (parsed.jti) {
+      sessionRevocations.revokedJtis[parsed.jti] = parsed.expMs;
+    } else {
+      // Legacy 2-part token without jti: revoke by token hash
+      const digest = crypto.createHash('sha256').update(token).digest('hex');
+      sessionRevocations.revokedJtis[digest] = parsed.expMs;
+    }
+    saveSessionRevocations();
+    return true;
+  };
+
+  const revokeAllTokensForEmail = (email: string) => {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return;
+    sessionRevocations.revokedBeforeByEmail[clean] = Date.now();
+    saveSessionRevocations();
+  };
+
+  const issueServerSessionToken = (email: string, ttlMs?: number): string => {
+    const clean = String(email || '').trim().toLowerCase();
+    const effectiveTtl = ttlMs || (ADMIN_EMAILS.has(clean) ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS);
+    const iatMs = Date.now();
+    const expMs = iatMs + effectiveTtl;
+    const jti = crypto.randomBytes(12).toString('hex');
+    const payload = `${clean}|${expMs}|${iatMs}|${jti}`;
+    const b64Payload = Buffer.from(payload, 'utf-8').toString('base64url');
+    const sig = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(payload).digest('hex');
+    return `${b64Payload}.${sig}`;
+  };
+
+  const parseAndVerifySessionToken = (
+    token: string
+  ): { email: string; expMs: number; iatMs: number; jti: string } | null => {
+    if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+    try {
+      const dotIdx = token.lastIndexOf('.');
+      if (dotIdx <= 0) return null;
+      const b64Payload = token.slice(0, dotIdx);
+      const providedSig = token.slice(dotIdx + 1);
+      if (!b64Payload || !providedSig) return null;
+      const decoded = Buffer.from(b64Payload, 'base64url').toString('utf-8');
+      const parts = decoded.split('|');
+      if (parts.length !== 2 && parts.length !== 4) return null;
+      const email = parts[0].trim().toLowerCase();
+      const expMs = Number(parts[1]);
+      const defaultTtl = ADMIN_EMAILS.has(email) ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
+      const iatMs = parts.length === 4 ? Number(parts[2]) : expMs - defaultTtl;
+      const jti = parts.length === 4 ? String(parts[3] || '').trim() : '';
+      if (
+        !email ||
+        !email.includes('@') ||
+        !Number.isFinite(expMs) ||
+        !Number.isFinite(iatMs) ||
+        Date.now() > expMs
+      ) {
+        return null;
+      }
+      const expectedSig = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(decoded).digest('hex');
+      if (
+        providedSig.length !== expectedSig.length ||
+        !crypto.timingSafeEqual(Buffer.from(providedSig), Buffer.from(expectedSig))
+      ) {
+        return null;
+      }
+      // Enforce persistent token revocations (per-jti and per-email cutoff)
+      if (jti && sessionRevocations.revokedJtis[jti]) {
+        return null;
+      }
+      if (!jti) {
+        const digest = crypto.createHash('sha256').update(token).digest('hex');
+        if (sessionRevocations.revokedJtis[digest]) return null;
+      }
+      const revokedBefore = sessionRevocations.revokedBeforeByEmail[email];
+      if (typeof revokedBefore === 'number' && iatMs < revokedBefore) {
+        return null;
+      }
+      return { email, expMs, iatMs, jti };
     } catch {}
     return null;
   };
+
+  const verifyServerSessionToken = (token: string, expectedEmail: string): boolean => {
+    const parsed = parseAndVerifySessionToken(token);
+    if (!parsed) return false;
+    return parsed.email === String(expectedEmail || '').trim().toLowerCase();
+  };
+
+  const extractVerifiedEmailFromRequest = (req: express.Request): string | null => {
+    const token = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
+    const parsed = parseAndVerifySessionToken(token);
+    return parsed ? parsed.email : null;
+  };
+
   const isAdminRequest = (req: express.Request): boolean => {
     const verifiedEmail = extractVerifiedEmailFromRequest(req);
     return Boolean(verifiedEmail && ADMIN_EMAILS.has(verifiedEmail));
   };
 
-  // Isolated DAR AL TAWHID MEET REST API module
-  app.use('/api/meet', createMeetRouter({ extractVerifiedEmailFromRequest, getClientIp }));
+  // Cache admin Firebase ID token in memory (50 min TTL) for authenticated Firestore REST bundle sync
+  let cachedAdminFirebaseToken = { token: '', expiresAt: 0 };
+  const rememberAdminFirebaseToken = (idToken: string) => {
+    if (!idToken || idToken.length < 32) return;
+    cachedAdminFirebaseToken = { token: idToken, expiresAt: Date.now() + 50 * 60 * 1000 };
+  };
 
-  // Dev Panel Unlock: verifies password server-side and issues a signed admin session token
+  // Dev Panel Password Management (scrypt hash persisted in runtime-data/.dev_panel_pass.json or process.env.DEV_PANEL_PASSWORD)
+  const devPanelPassPath = path.join(__dirname, 'runtime-data', '.dev_panel_pass.json');
+  const readStoredDevPasswordHash = (): string => {
+    try {
+      if (fs.existsSync(devPanelPassPath)) {
+        const parsed = JSON.parse(fs.readFileSync(devPanelPassPath, 'utf-8'));
+        if (parsed && typeof parsed.hash === 'string' && parsed.hash.includes(':')) {
+          return parsed.hash;
+        }
+      }
+    } catch {}
+    return '';
+  };
+  const isDevPasswordConfigured = (): boolean => {
+    return Boolean(readStoredDevPasswordHash() || (process.env.DEV_PANEL_PASSWORD || '').trim());
+  };
+  const verifyDevPassword = (provided: string): { ok: boolean; unconfigured?: boolean } => {
+    const storedHash = readStoredDevPasswordHash();
+    if (storedHash) {
+      const [salt, keyHex] = storedHash.split(':');
+      if (!salt || !keyHex) return { ok: false };
+      try {
+        const derivedHex = crypto.scryptSync(provided, salt, 64).toString('hex');
+        return {
+          ok:
+            keyHex.length === derivedHex.length &&
+            crypto.timingSafeEqual(Buffer.from(keyHex, 'hex'), Buffer.from(derivedHex, 'hex')),
+        };
+      } catch {
+        return { ok: false };
+      }
+    }
+    const envPass = String(process.env.DEV_PANEL_PASSWORD || '').trim();
+    if (!envPass) {
+      return { ok: false, unconfigured: true };
+    }
+    const a = crypto.createHash('sha256').update(provided).digest();
+    const b = crypto.createHash('sha256').update(envPass).digest();
+    return { ok: crypto.timingSafeEqual(a, b) };
+  };
+
+  app.get('/api/dev/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      isAdmin: isAdminRequest(req),
+      passwordConfigured: isDevPasswordConfigured(),
+    });
+  });
+
+  // Dev Panel Unlock: verifies password server-side and issues a signed expiring admin session token
   const devUnlockAttempts = new Map<string, number[]>();
   app.post('/api/dev/unlock', (req, res) => {
     const ip = getClientIp(req);
@@ -144,10 +359,14 @@ async function startServer() {
       return res.status(429).json({ ok: false, error: 'Too many unlock attempts. Please wait 15 minutes.' });
     }
     const provided = String(req.body?.password || '');
-    const expected = String(process.env.DEV_PANEL_PASSWORD || '42891');
-    const a = crypto.createHash('sha256').update(provided).digest();
-    const b = crypto.createHash('sha256').update(expected).digest();
-    if (!crypto.timingSafeEqual(a, b)) {
+    const check = verifyDevPassword(provided);
+    if (check.unconfigured) {
+      return res.status(503).json({
+        ok: false,
+        error: 'DEV_PANEL_PASSWORD is not configured on the server. Set DEV_PANEL_PASSWORD in server secrets or sign in with an authorized admin Google account.',
+      });
+    }
+    if (!check.ok) {
       recent.push(now);
       devUnlockAttempts.set(ip, recent);
       return res.status(401).json({ ok: false, error: 'Invalid developer password.' });
@@ -156,6 +375,46 @@ async function startServer() {
       ok: true,
       sessionToken: issueServerSessionToken('daraltawhid25@gmail.com'),
     });
+  });
+
+  const handleLogout = (req: express.Request, res: express.Response) => {
+    const token = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
+    const revoked = token ? revokeSessionToken(token) : false;
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, revoked });
+  };
+  app.post('/api/dev/logout', handleLogout);
+  app.post('/api/auth/logout', handleLogout);
+
+  app.post('/api/dev/change-password', (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ ok: false, error: 'New password must be between 8 and 128 characters.' });
+    }
+    if (isDevPasswordConfigured()) {
+      const check = verifyDevPassword(currentPassword);
+      if (!check.ok) {
+        return res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
+      }
+    }
+    try {
+      const salt = crypto.randomBytes(16).toString('hex');
+      const derived = crypto.scryptSync(newPassword, salt, 64).toString('hex');
+      const dir = path.dirname(devPanelPassPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        devPanelPassPath,
+        JSON.stringify({ hash: `${salt}:${derived}`, updatedAt: new Date().toISOString() }, null, 2),
+        { encoding: 'utf-8', mode: 0o600 }
+      );
+      return res.json({ ok: true });
+    } catch (e: any) {
+      return res.status(500).json({ ok: false, error: e?.message || 'Failed to update developer password.' });
+    }
   });
 
   // Exchange verified Firebase Auth ID token (e.g. Google Sign-In) for a signed server X-Session-Token
@@ -206,10 +465,14 @@ async function startServer() {
       if (!email || !user?.emailVerified) {
         return res.status(403).json({ ok: false, error: 'Verified email required.' });
       }
+      const isAdmin = ADMIN_EMAILS.has(email);
+      if (isAdmin) {
+        rememberAdminFirebaseToken(idToken);
+      }
       return res.json({
         ok: true,
         email,
-        isAdmin: ADMIN_EMAILS.has(email),
+        isAdmin,
         sessionToken: issueServerSessionToken(email),
       });
     } catch (e: any) {
@@ -235,7 +498,7 @@ async function startServer() {
   // POST /verify-otp and /api/verify-otp: Verify 6-digit OTP code
   const handleVerifyOtp = async (req: express.Request, res: express.Response) => {
     const { email, otp, otpToken } = req.body || {};
-    const result = await verifyOtp(email, otp, otpToken);
+    const result = await verifyOtp(email, otp, otpToken, getClientIp(req));
     if (result.status === 200 && result.data?.success && email) {
       const cleanEmail = String(email).trim().toLowerCase();
       return res.status(200).json({
@@ -503,11 +766,21 @@ async function startServer() {
         };
         const serializedBundle = serializeServerBundleUnderLimit(compactPayload, 460000);
         if (serializedBundle.length <= 490000) {
+          const authToken =
+            cachedAdminFirebaseToken.token && Date.now() < cachedAdminFirebaseToken.expiresAt
+              ? cachedAdminFirebaseToken.token
+              : '';
+          if (!authToken) {
+            return;
+          }
           const now = new Date().toISOString();
           const url = getServerFirestoreBundleRestUrl();
           const res = await fetch(url, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
             body: JSON.stringify({
               fields: {
                 id: { stringValue: 'set___live_catalog_bundle__' },
@@ -567,6 +840,38 @@ async function startServer() {
     } catch {}
   })();
 
+  const atomicWriteJsonFileAsync = async (targetPath: string, serialized: string) => {
+    const dir = path.dirname(targetPath);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    await fs.promises.writeFile(tmpPath, serialized, 'utf-8');
+    await fs.promises.rename(tmpPath, targetPath);
+  };
+
+  let pendingCatalogDiskSerialized: string | null = null;
+  let catalogDiskWriteChain: Promise<void> = Promise.resolve();
+  const enqueueCatalogDiskWrite = (serialized: string) => {
+    pendingCatalogDiskSerialized = serialized;
+    catalogDiskWriteChain = catalogDiskWriteChain.then(async () => {
+      const payload = pendingCatalogDiskSerialized;
+      if (payload === null) return;
+      pendingCatalogDiskSerialized = null;
+      try {
+        await atomicWriteJsonFileAsync(primaryCatalogStorePath, payload);
+        try {
+          await atomicWriteJsonFileAsync(legacyCatalogStorePath, payload);
+        } catch {}
+      } catch (primaryErr: any) {
+        console.warn('[catalog-store] Primary async write failed, trying fallback:', primaryErr?.message);
+        try {
+          await atomicWriteJsonFileAsync(fallbackCatalogStorePath, payload);
+        } catch (fallbackErr: any) {
+          console.error('[catalog-store] Both primary and fallback async writes failed:', fallbackErr?.message);
+        }
+      }
+    });
+  };
+
   const writeLiveCatalogStore = (
     store: LiveCatalogStore,
     options: { catalogChanged?: boolean } = {}
@@ -575,30 +880,17 @@ async function startServer() {
     if (catalogChanged) {
       store.updatedAt = new Date().toISOString();
     }
-    const serialized = JSON.stringify(store, null, 2);
     try {
-      atomicWriteJsonFile(primaryCatalogStorePath, serialized);
-      try {
-        atomicWriteJsonFile(legacyCatalogStorePath, serialized);
-      } catch {}
+      const serialized = JSON.stringify(store, null, 2);
       liveCatalogCache = store;
+      enqueueCatalogDiskWrite(serialized);
       if (catalogChanged) {
         scheduleServerFirestoreBundlePush(store);
       }
       return { ok: true, path: primaryCatalogStorePath };
-    } catch (primaryErr: any) {
-      console.warn('[catalog-store] Primary write failed, trying fallback:', primaryErr?.message);
-      try {
-        atomicWriteJsonFile(fallbackCatalogStorePath, serialized);
-        liveCatalogCache = store;
-        if (catalogChanged) {
-          scheduleServerFirestoreBundlePush(store);
-        }
-        return { ok: true, path: fallbackCatalogStorePath };
-      } catch (fallbackErr: any) {
-        console.error('[catalog-store] Both primary and fallback writes failed:', fallbackErr?.message);
-        return { ok: false, error: fallbackErr?.message || primaryErr?.message || 'Disk write failed' };
-      }
+    } catch (serializeErr: any) {
+      console.error('[catalog-store] Failed serializing catalog store:', serializeErr?.message);
+      return { ok: false, error: serializeErr?.message || 'Catalog serialization failed' };
     }
   };
 
@@ -695,9 +987,28 @@ async function startServer() {
     }
   };
 
+  const authRateBuckets = new Map<string, number[]>();
+  const checkAuthRateLimit = (key: string, maxRequests: number, windowMs = 15 * 60 * 1000): boolean => {
+    const now = Date.now();
+    const recent = (authRateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= maxRequests) return false;
+    recent.push(now);
+    authRateBuckets.set(key, recent);
+    return true;
+  };
+
   app.get('/api/auth/password-status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const ip = getClientIp(req);
+    if (!checkAuthRateLimit(`pw_status:${ip}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: 'Too many requests. Please try again later.' });
+    }
     const email = String(req.query.email || '').trim().toLowerCase();
-    if (!email) return res.json({ ok: true, hasPassword: false });
+    if (!email) return res.json({ ok: true, hasPassword: false, passwordUpdatedAt: null });
+    // Prevent unauthenticated account enumeration: only return password metadata to the verified owner or admin
+    if (!hasAuthorizedSessionForEmail(req, email) && !isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Authentication required to check password status.' });
+    }
     const users = Array.isArray(liveCatalogCache.collections.users) ? liveCatalogCache.collections.users : [];
     const userRecord = users.find((u: any) => String(u?.email || '').toLowerCase() === email);
     return res.json({
@@ -718,10 +1029,17 @@ async function startServer() {
   };
 
   app.post('/api/auth/change-password', (req, res) => {
+    const ip = getClientIp(req);
     const { email, currentPassword, newPassword } = req.body || {};
     const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ ok: false, error: 'A valid account email is required.' });
+    }
+    if (
+      !checkAuthRateLimit(`chg_pw_ip:${ip}`, 15, 15 * 60 * 1000) ||
+      !checkAuthRateLimit(`chg_pw_em:${cleanEmail}`, 10, 15 * 60 * 1000)
+    ) {
+      return res.status(429).json({ ok: false, error: 'Too many password change attempts. Please wait 15 minutes.' });
     }
     if (typeof newPassword !== 'string' || newPassword.length < 8) {
       return res.status(400).json({ ok: false, error: 'New password must be at least 8 characters long.' });
@@ -763,10 +1081,14 @@ async function startServer() {
     }
 
     writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
+    // Cryptographically invalidate older session tokens and issue a fresh token for the caller
+    revokeAllTokensForEmail(cleanEmail);
+    const freshToken = issueServerSessionToken(cleanEmail);
     return res.json({
       ok: true,
       hasPassword: true,
       passwordUpdatedAt: now,
+      sessionToken: freshToken,
     });
   });
 
@@ -884,9 +1206,21 @@ async function startServer() {
     });
     const removedCount = beforeCount - liveCatalogCache.collections.user_sessions.length;
     writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
+
+    let freshSessionToken: string | undefined;
+    if (cleanEmail !== 'guest@local' && revokeAll) {
+      // Cryptographically invalidate all previously issued HMAC tokens for this account
+      revokeAllTokensForEmail(cleanEmail);
+      if (currentSessionId) {
+        freshSessionToken = issueServerSessionToken(cleanEmail);
+      }
+    }
+
     return res.json({
       ok: true,
       removedCount,
+      tokensRevoked: Boolean(cleanEmail !== 'guest@local' && revokeAll),
+      ...(freshSessionToken ? { sessionToken: freshSessionToken } : {}),
     });
   });
 
@@ -922,32 +1256,47 @@ async function startServer() {
         if (Array.isArray(arr)) {
           const initialLen = arr.length;
           liveCatalogCache.collections[col] = arr.filter((item: any) => {
-            const itemEmail = String(item?.email || item?.user_email || item?.created_by || '').trim().toLowerCase();
+            const itemEmail = getRecordOwnerEmail(item);
             return itemEmail !== cleanEmail;
           });
           deletedRecords += initialLen - liveCatalogCache.collections[col].length;
         }
       }
       writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
+      // Immediately revoke all existing server session tokens for the deleted account
+      revokeAllTokensForEmail(cleanEmail);
     }
 
     return res.json({
       ok: true,
       deletedRecords,
+      tokensRevoked: true,
       message: 'Account and associated user records have been permanently deleted.',
     });
   });
 
-  app.get('/api/catalog-store-bundle', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const filterPublicCatalogItems = (col: string, items: any[], isAdmin: boolean): any[] => {
+    if (isAdmin) return items;
+    if (col === 'books') {
+      return items.filter((b: any) => b && b.status !== 'draft' && b.status !== 'archived' && b.visible !== false);
+    }
+    if (col === 'videos') {
+      return items.filter((v: any) => v && v.visible !== false && v.status !== 'draft');
+    }
+    return items;
+  };
+
+  app.get('/api/catalog-store-bundle', (req, res) => {
+    const admin = isAdminRequest(req);
+    res.setHeader('Cache-Control', admin ? 'no-store, no-cache, must-revalidate' : 'public, max-age=0, must-revalidate');
     return res.json({
       ok: true,
       collections: {
         app_settings: (liveCatalogCache.collections.app_settings || []).filter(
           (x: any) => x && !String(x.setting_key || '').startsWith('__live_')
         ),
-        books: liveCatalogCache.collections.books || [],
-        videos: liveCatalogCache.collections.videos || [],
+        books: filterPublicCatalogItems('books', liveCatalogCache.collections.books || [], admin),
+        videos: filterPublicCatalogItems('videos', liveCatalogCache.collections.videos || [], admin),
         video_channels: liveCatalogCache.collections.video_channels || [],
         social_channels: liveCatalogCache.collections.social_channels || [],
       },
@@ -961,17 +1310,35 @@ async function startServer() {
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
     }
-    if (ADMIN_READ_COLLECTIONS.has(col) && !isAdminRequest(req)) {
+    const admin = isAdminRequest(req);
+    if (ADMIN_READ_COLLECTIONS.has(col) && !admin) {
       return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
     }
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const isPersonal = PERSONAL_COLLECTIONS.has(col);
+    const verifiedEmail = isPersonal ? extractVerifiedEmailFromRequest(req) : null;
+    if (isPersonal && !verifiedEmail) {
+      return res.status(401).json({ ok: false, error: 'Authentication required to access personal collection.' });
+    }
+    res.setHeader(
+      'Cache-Control',
+      ADMIN_READ_COLLECTIONS.has(col) || isPersonal || admin
+        ? 'no-store, no-cache, must-revalidate'
+        : 'public, max-age=0, must-revalidate'
+    );
     const rawItems = Array.isArray(liveCatalogCache.collections[col])
       ? liveCatalogCache.collections[col]
       : [];
-    const items =
-      col === 'app_settings'
-        ? rawItems.filter((x: any) => x && !String(x.setting_key || '').startsWith('__live_'))
-        : rawItems;
+    let items: any[] = rawItems;
+    if (col === 'app_settings') {
+      items = rawItems.filter((x: any) => x && !String(x.setting_key || '').startsWith('__live_'));
+    } else if (isPersonal && verifiedEmail) {
+      const allowAllForAdmin = admin && String(req.query.scope || '').trim() === 'all';
+      items = allowAllForAdmin
+        ? rawItems
+        : rawItems.filter((item: any) => getRecordOwnerEmail(item) === verifiedEmail);
+    } else {
+      items = filterPublicCatalogItems(col, rawItems, admin);
+    }
     return res.json({
       ok: true,
       collection: col,
@@ -986,8 +1353,14 @@ async function startServer() {
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
     }
-    if (ADMIN_WRITE_COLLECTIONS.has(col) && !isAdminRequest(req)) {
+    const admin = isAdminRequest(req);
+    if (ADMIN_WRITE_COLLECTIONS.has(col) && !admin) {
       return res.status(401).json({ ok: false, error: 'Admin authentication required to modify this collection.' });
+    }
+    const isPersonal = PERSONAL_COLLECTIONS.has(col);
+    const verifiedEmail = isPersonal ? extractVerifiedEmailFromRequest(req) : null;
+    if (isPersonal && !verifiedEmail) {
+      return res.status(401).json({ ok: false, error: 'Authentication required to modify personal collection.' });
     }
     const incomingList: any[] = Array.isArray(req.body?.items)
       ? req.body.items
@@ -1015,14 +1388,35 @@ async function startServer() {
           : String(cleanRaw.id || '').trim();
       if (!itemKey) continue;
 
-      deletedSet.delete(itemKey);
-      if (cleanRaw.id) deletedSet.delete(String(cleanRaw.id));
-
       const idx = currentList.findIndex((existing) =>
         col === 'app_settings'
           ? String(existing?.setting_key || existing?.id || '') === itemKey
           : String(existing?.id || '') === itemKey
       );
+
+      if (isPersonal && verifiedEmail && !admin) {
+        // Prevent cross-user IDOR overwrite or spoofing another user's email
+        const claimedOwner = getRecordOwnerEmail(cleanRaw);
+        if (claimedOwner && claimedOwner !== verifiedEmail) {
+          return res.status(403).json({ ok: false, error: 'Forbidden: cannot write personal data for another account.' });
+        }
+        if (idx >= 0) {
+          const existingOwner = getRecordOwnerEmail(currentList[idx]);
+          if (existingOwner && existingOwner !== verifiedEmail) {
+            return res.status(403).json({ ok: false, error: 'Forbidden: cannot overwrite another user record.' });
+          }
+        }
+        if (col === 'account_data') {
+          cleanRaw.account_email = verifiedEmail;
+        } else {
+          cleanRaw.user_email = verifiedEmail;
+        }
+        cleanRaw.created_by = verifiedEmail;
+      }
+
+      deletedSet.delete(itemKey);
+      if (cleanRaw.id) deletedSet.delete(String(cleanRaw.id));
+
       if (idx >= 0) {
         const { _cached_at: _oldCachedAt, ...cleanExisting } = currentList[idx] || {};
         currentList[idx] = { ...cleanExisting, ...cleanRaw };
@@ -1043,7 +1437,7 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
 
-    const writeResult = writeLiveCatalogStore(nextStore);
+    const writeResult = writeLiveCatalogStore(nextStore, { catalogChanged: !isPersonal });
     if (!writeResult.ok) {
       return res.status(500).json({
         ok: false,
@@ -1068,12 +1462,29 @@ async function startServer() {
     if (!CATALOG_COLLECTIONS.has(col) || !targetId) {
       return res.status(400).json({ ok: false, error: 'Invalid collection or id' });
     }
-    if (ADMIN_WRITE_COLLECTIONS.has(col) && !isAdminRequest(req)) {
+    const admin = isAdminRequest(req);
+    if (ADMIN_WRITE_COLLECTIONS.has(col) && !admin) {
       return res.status(401).json({ ok: false, error: 'Admin authentication required to delete from this collection.' });
+    }
+    const isPersonal = PERSONAL_COLLECTIONS.has(col);
+    const verifiedEmail = isPersonal ? extractVerifiedEmailFromRequest(req) : null;
+    if (isPersonal && !verifiedEmail) {
+      return res.status(401).json({ ok: false, error: 'Authentication required to delete personal record.' });
     }
 
     const nextCollections = { ...liveCatalogCache.collections };
     const currentList: any[] = Array.isArray(nextCollections[col]) ? nextCollections[col] : [];
+
+    if (isPersonal && verifiedEmail && !admin) {
+      const targetItem = currentList.find((item) => item && String(item.id || '') === targetId);
+      if (targetItem) {
+        const ownerEmail = getRecordOwnerEmail(targetItem);
+        if (ownerEmail && ownerEmail !== verifiedEmail) {
+          return res.status(403).json({ ok: false, error: 'Forbidden: cannot delete another user record.' });
+        }
+      }
+    }
+
     nextCollections[col] = currentList.filter((item) => {
       if (!item) return false;
       if (String(item.id || '') === targetId) return false;
@@ -1082,7 +1493,7 @@ async function startServer() {
     });
 
     const nextDeletedIds =
-      col !== 'app_settings'
+      col !== 'app_settings' && !isPersonal
         ? Array.from(new Set([...(liveCatalogCache.deletedIds || []), targetId]))
         : [...(liveCatalogCache.deletedIds || [])];
 
@@ -1092,7 +1503,7 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
 
-    const writeResult = writeLiveCatalogStore(nextStore);
+    const writeResult = writeLiveCatalogStore(nextStore, { catalogChanged: !isPersonal });
     if (!writeResult.ok) {
       return res.status(500).json({
         ok: false,
@@ -1296,37 +1707,68 @@ async function startServer() {
     return res.json({ success: false, videoId });
   });
 
-  // SSRF Validator for external URLs passed to proxy endpoints
+  // SSRF Validator for external URLs passed to proxy endpoints (including DNS IP verification & redirect checks)
+  function isPrivateOrBlockedIp(ip: string): boolean {
+    const clean = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!clean) return true;
+    if (clean.startsWith('::ffff:')) {
+      return isPrivateOrBlockedIp(clean.slice(7));
+    }
+    const ipv4Match = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const [, a, b, c, d] = ipv4Match.map(Number);
+      if ([a, b, c, d].some((n) => n < 0 || n > 255)) return true;
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        (a === 198 && (b === 18 || b === 19)) ||
+        a >= 224
+      ) {
+        return true;
+      }
+      return false;
+    }
+    // IPv6 checks
+    if (
+      clean === '::' ||
+      clean === '::1' ||
+      clean.startsWith('fc') ||
+      clean.startsWith('fd') ||
+      clean.startsWith('fe8') ||
+      clean.startsWith('fe9') ||
+      clean.startsWith('fea') ||
+      clean.startsWith('feb') ||
+      clean.startsWith('ff')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function isSafeExternalUrl(rawUrl: string): boolean {
     try {
       const parsed = new URL(rawUrl);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (parsed.username || parsed.password) return false;
       const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
       if (
+        !host ||
         host === 'localhost' ||
         host === '0.0.0.0' ||
         host === '::1' ||
         host.endsWith('.local') ||
         host.endsWith('.internal') ||
+        host.endsWith('.localhost') ||
         host === 'metadata.google.internal'
       ) {
         return false;
       }
-      const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-      if (ipv4Match) {
-        const [, a, b] = ipv4Match.map(Number);
-        if (
-          a === 127 ||
-          a === 10 ||
-          a === 0 ||
-          (a === 169 && b === 254) ||
-          (a === 172 && b >= 16 && b <= 31) ||
-          (a === 192 && b === 168)
-        ) {
-          return false;
-        }
-      }
-      if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
+      if (net.isIP(host) && isPrivateOrBlockedIp(host)) {
         return false;
       }
       return true;
@@ -1334,6 +1776,59 @@ async function startServer() {
       return false;
     }
   }
+
+  async function resolveAndValidateExternalUrl(rawUrl: string): Promise<boolean> {
+    if (!isSafeExternalUrl(rawUrl)) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (net.isIP(host)) {
+        return !isPrivateOrBlockedIp(host);
+      }
+      const records = await dns.promises.lookup(host, { all: true });
+      if (!Array.isArray(records) || records.length === 0) return false;
+      return records.every((rec) => !isPrivateOrBlockedIp(rec.address));
+    } catch {
+      return false;
+    }
+  }
+
+  async function fetchSafeExternal(
+    rawUrl: string,
+    init: RequestInit = {},
+    maxRedirects = 2,
+    timeoutMs = 15000
+  ): Promise<Response> {
+    let currentUrl = rawUrl;
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const ok = await resolveAndValidateExternalUrl(currentUrl);
+      if (!ok) {
+        throw new Error('Blocked unsafe external URL or private network address');
+      }
+      const signal = init.signal || AbortSignal.timeout(timeoutMs);
+      const res = await fetch(currentUrl, { ...init, signal, redirect: 'manual' });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === maxRedirects) {
+          throw new Error('Too many or invalid redirects');
+        }
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      return res;
+    }
+    throw new Error('Redirect limit exceeded');
+  }
+
+  const proxyIpBuckets = new Map<string, number[]>();
+  const checkProxyRateLimit = (ip: string, maxPerMin = 60): boolean => {
+    const now = Date.now();
+    const list = (proxyIpBuckets.get(ip) || []).filter((t) => now - t < 60 * 1000);
+    if (list.length >= maxPerMin) return false;
+    list.push(now);
+    proxyIpBuckets.set(ip, list);
+    return true;
+  };
 
   function isAllowedYoutubeUrl(rawUrl: string): boolean {
     if (!isSafeExternalUrl(rawUrl)) return false;
@@ -1354,6 +1849,32 @@ async function startServer() {
     }
   }
 
+  function isAllowedImageProxyHost(rawUrl: string): boolean {
+    if (!isSafeExternalUrl(rawUrl)) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host === 'ytimg.com' ||
+        host.endsWith('.ytimg.com') ||
+        host === 'ggpht.com' ||
+        host.endsWith('.ggpht.com') ||
+        host.endsWith('.googleusercontent.com') ||
+        host === 'firebasestorage.googleapis.com' ||
+        host === 'storage.googleapis.com' ||
+        host === 'images.unsplash.com' ||
+        host === 'images.pexels.com' ||
+        host === 'upload.wikimedia.org' ||
+        host === 'archive.org' ||
+        host.endsWith('.archive.org')
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function isAllowedVideoStreamUrl(rawUrl: string): boolean {
     if (!isSafeExternalUrl(rawUrl)) return false;
     try {
@@ -1366,7 +1887,8 @@ async function startServer() {
         host === 'youtube.com' ||
         host.endsWith('.ytimg.com') ||
         host.endsWith('.ggpht.com') ||
-        /\.(mp4|webm|m4v|mov|ogg)(\?|$)/i.test(parsed.pathname)
+        host === 'firebasestorage.googleapis.com' ||
+        host === 'storage.googleapis.com'
       ) {
         return true;
       }
@@ -1394,7 +1916,7 @@ async function startServer() {
     }
   } catch {}
 
-  app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '80mb' }), (req, res) => {
+  app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '80mb' }), async (req, res) => {
     if (!isAdminRequest(req)) {
       return res.status(401).json({ ok: false, error: 'Admin authentication required to upload books.' });
     }
@@ -1402,11 +1924,11 @@ async function startServer() {
       const rawId = String(req.query.fileId || `book_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
       if (!rawId) return res.status(400).json({ error: 'Invalid fileId' });
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
-      if (buf.length < 64) {
-        return res.status(400).json({ error: 'Empty or invalid PDF buffer' });
+      if (buf.length < 64 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return res.status(400).json({ error: 'Invalid PDF file signature (%PDF- required)' });
       }
       const targetPath = path.join(BOOKS_STORAGE_DIR, `${rawId}.pdf`);
-      fs.writeFileSync(targetPath, buf);
+      await fs.promises.writeFile(targetPath, buf);
       return res.json({ ok: true, fileId: rawId, size: buf.length, url: `/api/book-pdf/${rawId}` });
     } catch (e: any) {
       return res.status(500).json({ error: e?.message || 'Failed to store PDF on server' });
@@ -1542,6 +2064,9 @@ async function startServer() {
 
   // Proxy download endpoint for saving videos offline into IndexedDB
   app.get('/api/youtube-download', async (req, res) => {
+    if (!checkProxyRateLimit(getClientIp(req), 30)) {
+      return res.status(429).json({ success: false, error: 'Too many requests. Please slow down.' });
+    }
     const rawId = ((req.query.id as string) || (req.query.url as string) || '').trim();
     const directUrl = ((req.query.directUrl as string) || '').trim();
 
@@ -1574,9 +2099,14 @@ async function startServer() {
         headers['Range'] = req.headers.range;
       }
 
-      const upstream = await fetch(targetStreamUrl, { headers });
+      const MAX_VIDEO_DOWNLOAD_BYTES = 250 * 1024 * 1024; // 250 MB safety cap
+      const upstream = await fetchSafeExternal(targetStreamUrl, { headers }, 2, 30000);
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ success: false, error: 'Upstream video stream error' });
+      }
+      const upstreamLen = Number(upstream.headers.get('content-length') || '0');
+      if (upstreamLen > MAX_VIDEO_DOWNLOAD_BYTES) {
+        return res.status(413).json({ success: false, error: 'Video exceeds maximum download size limit' });
       }
 
       res.status(upstream.status);
@@ -1589,10 +2119,14 @@ async function startServer() {
 
       if (!upstream.body) {
         const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length > MAX_VIDEO_DOWNLOAD_BYTES) {
+          return res.status(413).end();
+        }
         return res.end(buf);
       }
 
       const reader = upstream.body.getReader();
+      let streamedBytes = 0;
       req.on('close', () => {
         try {
           reader.cancel();
@@ -1603,6 +2137,11 @@ async function startServer() {
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
+          streamedBytes += value.byteLength;
+          if (streamedBytes > MAX_VIDEO_DOWNLOAD_BYTES) {
+            try { await reader.cancel(); } catch {}
+            break;
+          }
           res.write(Buffer.from(value));
         }
       }
@@ -1616,29 +2155,66 @@ async function startServer() {
   });
 
   // API endpoint to proxy image download for automatic logo upload/storage
+  const MAX_PROXY_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB cap
   app.get('/api/proxy-image', async (req, res) => {
+    if (!checkProxyRateLimit(getClientIp(req), 60)) {
+      return res.status(429).send('Too many image proxy requests');
+    }
     const imageUrl = (req.query.url as string || '').trim();
     if (!imageUrl || !isSafeExternalUrl(imageUrl)) {
       return res.status(400).send('Valid external Image URL is required');
     }
+    if (!isAllowedImageProxyHost(imageUrl) && !isAdminRequest(req)) {
+      return res.status(403).send('Image proxy host is not in the allowed media domain list');
+    }
     try {
-      const response = await fetch(imageUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-          'Referer': 'https://www.youtube.com/',
+      const response = await fetchSafeExternal(
+        imageUrl,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+            'Referer': 'https://www.youtube.com/',
+          },
         },
-      });
+        2
+      );
       if (!response.ok) {
         return res.status(response.status).send('Failed to fetch image');
       }
-      const contentType = response.headers.get('content-type') || 'image/jpeg';
-      if (!contentType.startsWith('image/') && !contentType.startsWith('application/octet-stream')) {
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) {
         return res.status(400).send('Invalid image content type');
+      }
+      const contentLen = Number(response.headers.get('content-length') || '0');
+      if (contentLen > MAX_PROXY_IMAGE_BYTES) {
+        return res.status(413).send('Image exceeds 5 MB limit');
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_PROXY_IMAGE_BYTES) {
+              try { await reader.cancel(); } catch {}
+              return res.status(413).send('Image exceeds 5 MB limit');
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+      } else {
+        const buf = Buffer.from(await response.arrayBuffer());
+        if (buf.length > MAX_PROXY_IMAGE_BYTES) {
+          return res.status(413).send('Image exceeds 5 MB limit');
+        }
+        chunks.push(buf);
       }
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      const arrayBuffer = await response.arrayBuffer();
-      return res.send(Buffer.from(arrayBuffer));
+      return res.send(Buffer.concat(chunks));
     } catch (err: any) {
       console.error('Image proxy error:', err?.message);
       return res.status(500).send('Error proxying image');
@@ -1677,7 +2253,10 @@ async function startServer() {
       }
 
       try {
-        const response = await fetch(channelUrl, { headers: fetchHeaders });
+        const response = await fetch(channelUrl, {
+          headers: fetchHeaders,
+          signal: AbortSignal.timeout(10000),
+        });
         const html = await response.text();
 
         // Extract channel name
@@ -1759,6 +2338,7 @@ async function startServer() {
     try {
       const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalVideoUrl)}&format=json`, {
         headers: fetchHeaders,
+        signal: AbortSignal.timeout(8000),
       });
       if (oembedRes.ok) {
         const oembedData: any = await oembedRes.json();
@@ -1772,7 +2352,10 @@ async function startServer() {
 
     // Step 2: Fetch watch page HTML to extract duration, description and channel if missing
     try {
-      const pageRes = await fetch(canonicalVideoUrl, { headers: fetchHeaders });
+      const pageRes = await fetch(canonicalVideoUrl, {
+        headers: fetchHeaders,
+        signal: AbortSignal.timeout(10000),
+      });
       if (pageRes.ok) {
         const pageHtml = await pageRes.text();
 
@@ -1912,7 +2495,10 @@ async function startServer() {
       // Strategy A: Regular Videos (when contentType is 'videos' or 'all')
       if (contentType === 'videos' || contentType === 'all') {
         try {
-          const response = await fetch(videosPageUrl, { headers: fetchHeaders });
+          const response = await fetch(videosPageUrl, {
+            headers: fetchHeaders,
+            signal: AbortSignal.timeout(10000),
+          });
           if (response.ok) {
             const html = await response.text();
             extractChannelIdentity(html);
@@ -1967,7 +2553,10 @@ async function startServer() {
       // Strategy B: Fetch Shorts page (when contentType is 'shorts' or 'all')
       if ((contentType === 'shorts' || contentType === 'all') && videos.length < limit) {
         try {
-          const shortsRes = await fetch(shortsPageUrl, { headers: fetchHeaders });
+          const shortsRes = await fetch(shortsPageUrl, {
+            headers: fetchHeaders,
+            signal: AbortSignal.timeout(10000),
+          });
           if (shortsRes.ok) {
             const shortsHtml = await shortsRes.text();
             extractChannelIdentity(shortsHtml);
@@ -2078,7 +2667,10 @@ async function startServer() {
       // Strategy C: If regular videos requested and still < limit, check RSS feed
       if (contentType !== 'shorts' && videos.length < limit && channelId) {
         try {
-          const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, { headers: fetchHeaders });
+          const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {
+            headers: fetchHeaders,
+            signal: AbortSignal.timeout(10000),
+          });
           if (rssRes.ok) {
             const xml = await rssRes.text();
             const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
@@ -2119,7 +2711,7 @@ async function startServer() {
             try {
               const oRes = await fetch(
                 `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${item.videoId}`)}&format=json`,
-                { headers: fetchHeaders }
+                { headers: fetchHeaders, signal: AbortSignal.timeout(7000) }
               );
               if (oRes.ok) {
                 const oData: any = await oRes.json();
@@ -2164,10 +2756,14 @@ async function startServer() {
 
   // API endpoint to check if any of the given YouTube channels are currently LIVE
   app.post('/api/check-live-streams', async (req, res) => {
-    const { channels = [] } = req.body;
-    if (!Array.isArray(channels) || channels.length === 0) {
+    if (!checkProxyRateLimit(`live:${getClientIp(req)}`, 20)) {
+      return res.status(429).json({ success: false, error: 'Too many live stream checks. Please wait.' });
+    }
+    const rawChannels = req.body?.channels;
+    if (!Array.isArray(rawChannels) || rawChannels.length === 0) {
       return res.json({ success: true, liveStreams: [] });
     }
+    const channels = rawChannels.slice(0, 15);
 
     const fetchHeaders = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
@@ -2377,7 +2973,10 @@ async function startServer() {
     }
   } catch {}
 
-  app.get('/api/aab-info', async (_req, res) => {
+  app.get('/api/aab-info', async (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const found = resolveAabFile();
     if (!found) {
@@ -2392,7 +2991,7 @@ async function startServer() {
         sha1: '',
         expectedSha1: EXPECTED_PLAY_SHA1,
         matchesExpectedKey: false,
-        hasPersistentKeystore: fs.existsSync(PERSISTENT_KEYSTORE_JSON),
+        hasPersistentKeystore: fs.existsSync(PERSISTENT_KEYSTORE_FILE),
       });
     }
     const [fp, verInfo] = await Promise.all([
@@ -2411,7 +3010,7 @@ async function startServer() {
       sha256: fp.sha256,
       expectedSha1: EXPECTED_PLAY_SHA1,
       matchesExpectedKey: fp.sha1 === EXPECTED_PLAY_SHA1,
-      hasPersistentKeystore: fs.existsSync(PERSISTENT_KEYSTORE_JSON),
+      hasPersistentKeystore: fs.existsSync(PERSISTENT_KEYSTORE_FILE),
     });
   });
 
@@ -2437,24 +3036,17 @@ async function startServer() {
           ? String(req.body.versionName).trim()
           : `1.${nextCode}`;
 
-      let storePass = 'daraluloom123';
-      if (fs.existsSync(PERSISTENT_KEYSTORE_JSON)) {
-        try {
-          const saved = JSON.parse(fs.readFileSync(PERSISTENT_KEYSTORE_JSON, 'utf-8'));
-          if (saved?.storePass) storePass = saved.storePass;
-          if (!fs.existsSync(PERSISTENT_KEYSTORE_FILE) && saved?.keystoreBase64) {
-            fs.writeFileSync(PERSISTENT_KEYSTORE_FILE, Buffer.from(saved.keystoreBase64, 'base64'));
-          }
-        } catch {}
+      const storePass = String(process.env.KEYSTORE_PASSWORD || req.body?.keystorePassword || '').trim();
+      if (!storePass) {
+        return res.status(400).json({
+          ok: false,
+          error: 'يرجى ضبط KEYSTORE_PASSWORD في متغيرات البيئة الآمنة أو إدخال كلمة مرور المفتاح لإعادة التوقيع.',
+        });
       }
 
       const targetPaths = [
         path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
         path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
-        path.join(__dirname, 'public', 'dar-al-tawhid.aab'),
-        path.join(__dirname, 'public', 'dar-al-uloom.aab'),
-        path.join(__dirname, 'dist', 'dar-al-tawhid.aab'),
-        path.join(__dirname, 'dist', 'dar-al-uloom.aab'),
         path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
         path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
         path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
@@ -2505,7 +3097,10 @@ async function startServer() {
   });
 
   // GET /api/download-upload-pem: Download upload_certificate.pem for 1-click Google Play Console Upload Key Reset
-  app.get('/api/download-upload-pem', async (_req, res) => {
+  app.get('/api/download-upload-pem', async (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
     try {
       if (fs.existsSync(PERSISTENT_PEM_FILE)) {
         res.setHeader('Content-Type', 'application/x-pem-file');
@@ -2573,10 +3168,15 @@ async function startServer() {
         // Try jarsigner if available, otherwise use OpenSSL CMS PKCS12 signer
         let signedViaOpenSsl = false;
         try {
+          const signingEnv = {
+            ...process.env,
+            AAB_KEYTOOL_STOREPASS: storePass,
+            AAB_JARSIGNER_KEYPASS: effectiveKeyPass,
+          };
           const { stdout } = await execFileAsync(
             resolveKeytoolBin(),
-            ['-list', '-v', '-keystore', tmpKeystorePath, '-storepass', storePass],
-            { timeout: 10000 }
+            ['-list', '-v', '-keystore', tmpKeystorePath, '-storepass:env', 'AAB_KEYTOOL_STOREPASS'],
+            { timeout: 10000, env: signingEnv }
           );
           aliasMatches = Array.from(stdout.matchAll(/Alias name:\s*([^\r\n]+)/gi)).map((m) => m[1].trim());
           if (!keyAlias && aliasMatches[0]) {
@@ -2597,14 +3197,14 @@ async function startServer() {
               'SHA-256',
               '-keystore',
               tmpKeystorePath,
-              '-storepass',
-              storePass,
-              '-keypass',
-              effectiveKeyPass,
+              '-storepass:env',
+              'AAB_KEYTOOL_STOREPASS',
+              '-keypass:env',
+              'AAB_JARSIGNER_KEYPASS',
               tmpAabPath,
               resolvedAlias,
             ],
-            { timeout: 25000 }
+            { timeout: 25000, env: signingEnv }
           );
         } catch {
           await rebuildAndSignAabWithOpenSsl({
@@ -2626,14 +3226,10 @@ async function startServer() {
           });
         }
 
-        // 5. Overwrite all AAB output locations & save the keystore PERMANENTLY in data-export/ for all future builds!
+        // 5. Overwrite internal AAB output locations (never public/) & never persist uploaded keystore or passwords on disk
         const targetPaths = [
           path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
           path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
-          path.join(__dirname, 'public', 'dar-al-tawhid.aab'),
-          path.join(__dirname, 'public', 'dar-al-uloom.aab'),
-          path.join(__dirname, 'dist', 'dar-al-tawhid.aab'),
-          path.join(__dirname, 'dist', 'dar-al-uloom.aab'),
           path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
           path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
           path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
@@ -2646,30 +3242,6 @@ async function startServer() {
             }
           } catch {}
         }
-        try {
-          fs.copyFileSync(
-            tmpKeystorePath,
-            path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'release.keystore')
-          );
-          fs.copyFileSync(tmpKeystorePath, PERSISTENT_KEYSTORE_FILE);
-          fs.writeFileSync(
-            PERSISTENT_KEYSTORE_JSON,
-            JSON.stringify(
-              {
-                keystoreBase64: cleanBase64,
-                storePass,
-                alias: resolvedAlias,
-                keyPass: effectiveKeyPass,
-                sha1: newFp.sha1,
-                sha256: newFp.sha256,
-                savedAt: new Date().toISOString(),
-              },
-              null,
-              2
-            ),
-            'utf-8'
-          );
-        } catch {}
 
         const updatedStat = fs.statSync(found.filePath);
         return res.json({
@@ -2682,7 +3254,7 @@ async function startServer() {
           matchesExpectedKey: newFp.sha1 === EXPECTED_PLAY_SHA1,
           sizeMB: (updatedStat.size / (1024 * 1024)).toFixed(2),
           updatedAt: updatedStat.mtime.toISOString(),
-          savedPermanently: true,
+          savedPermanently: false,
         });
       } finally {
         try {
@@ -2700,6 +3272,9 @@ async function startServer() {
   });
 
   const handleAabDownload = (req: express.Request, res: express.Response) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ success: false, error: 'Admin authentication required.' });
+    }
     const found = resolveAabFile();
     if (!found) {
       return res.status(404).json({
@@ -2783,6 +3358,11 @@ async function startServer() {
     ]);
   });
 
+  // Unmatched /api/* endpoints should return JSON 404 instead of SPA index.html
+  app.use('/api', (_req, res) => {
+    return res.status(404).json({ ok: false, error: 'API endpoint not found' });
+  });
+
   // Vite middleware setup for development (non-blocking port bind)
   if (process.env.NODE_ENV !== 'production') {
     const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
@@ -2852,9 +3432,6 @@ async function startServer() {
     console.log(`Server running on http://${HOST}:${PORT}`);
     logSmtpStatusOnStart();
   });
-
-  // Attach isolated DAR AL TAWHID MEET WebSocket server (/ws/meet)
-  meetRoomHub.attach(server);
 
   server.on('error', (err: any) => {
     console.error('Server listen error:', err);

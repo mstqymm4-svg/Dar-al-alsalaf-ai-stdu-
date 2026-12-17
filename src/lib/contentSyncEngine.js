@@ -258,10 +258,17 @@ export function startContentSyncEngine() {
   if (isRunning) return;
   isRunning = true;
 
-  // Initial sync — runs immediately after first paint so secondary devices get latest DevPanel edits right away
-  const initialTimer = setTimeout(() => {
+  // Initial sync — deferred until browser is idle after first paint so LCP/TTI stay uncontested
+  let initialIdleId = null;
+  let initialTimer = null;
+  const triggerInitialSync = () => {
     syncAllContent().catch(() => {});
-  }, 400);
+  };
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+    initialIdleId = window.requestIdleCallback(triggerInitialSync, { timeout: 2200 });
+  } else {
+    initialTimer = setTimeout(triggerInitialSync, 1800);
+  }
 
   // Periodic polling (only while app tab is visible — 1 single Firestore REST bundle read)
   pollTimer = setInterval(() => {
@@ -274,21 +281,16 @@ export function startContentSyncEngine() {
   const handleOnline = () => syncAllContent().catch(() => {});
   window.addEventListener("online", handleOnline);
 
-  // Sync when app/tab regains focus (throttled to at most once every 4 seconds)
-  const handleVisibility = () => {
+  // Sync when app/tab regains focus (throttled to at most once every 45 seconds)
+  const RESUME_SYNC_THROTTLE_MS = 45 * 1000;
+  const handleResumeSync = () => {
     const elapsed = Date.now() - (syncStatus.lastSync || 0);
-    if (!document.hidden && navigator.onLine && elapsed > 4000) {
+    if (!document.hidden && navigator.onLine && elapsed > RESUME_SYNC_THROTTLE_MS) {
       syncAllContent().catch(() => {});
     }
   };
-  document.addEventListener("visibilitychange", handleVisibility);
-  const handleFocus = () => {
-    const elapsed = Date.now() - (syncStatus.lastSync || 0);
-    if (navigator.onLine && elapsed > 4000) {
-      syncAllContent().catch(() => {});
-    }
-  };
-  window.addEventListener("focus", handleFocus);
+  document.addEventListener("visibilitychange", handleResumeSync);
+  window.addEventListener("focus", handleResumeSync);
 
   // Start real-time Firestore listeners so DevPanel changes propagate immediately
   const stopRealtime =
@@ -315,11 +317,16 @@ export function startContentSyncEngine() {
 
   cleanupFns = [
     () => stopRealtime?.(),
-    () => clearTimeout(initialTimer),
+    () => {
+      if (initialIdleId !== null && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(initialIdleId);
+      }
+      if (initialTimer !== null) clearTimeout(initialTimer);
+    },
     () => clearInterval(pollTimer),
     () => window.removeEventListener("online", handleOnline),
-    () => document.removeEventListener("visibilitychange", handleVisibility),
-    () => window.removeEventListener("focus", handleFocus),
+    () => document.removeEventListener("visibilitychange", handleResumeSync),
+    () => window.removeEventListener("focus", handleResumeSync),
     () => window.removeEventListener("dau_content_changed", handleLocalContentChanged),
   ];
 

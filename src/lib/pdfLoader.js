@@ -69,10 +69,13 @@ function syncCachedPdfToServerIfMissing(url, buffer) {
   })().catch(() => {});
 }
 
-// Memory Cache for Instant Resume during the same session
+// Memory Cache for Instant Resume during the same session (strictly bounded for mobile RAM safety)
 const activeDocuments = new Map();
 const pageTextCache = new Map();
-const MAX_ACTIVE_DOCS = 3;
+const IS_COMPACT_DEVICE =
+  typeof window !== "undefined" &&
+  (window.innerWidth < 768 || Boolean(window.Capacitor?.isNativePlatform?.()));
+const MAX_ACTIVE_DOCS = IS_COMPACT_DEVICE ? 1 : 2;
 
 function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
   if (!pdfDocument || !url) return;
@@ -201,7 +204,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
     const fileId = url.replace("firestore://book_files/", "").split("/")[0].trim();
 
     // 3A. Check Express server disk storage (/api/book-pdf/:fileId) across all candidate backend URLs
-    // Works 100% free on all days for all books with ZERO Firestore quota usage!
+    // Use HTTP 206 Range streaming when supported so page 1 renders immediately without 4x RAM spikes!
     if (!loadingTask && fileId) {
       const cleanTitle = String(_metadata?.title || "")
         .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
@@ -211,25 +214,44 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
       const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
       for (const diskUrl of candidateUrls) {
         const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
         try {
-          const localResp = await fetch(diskUrl, {
+          const headResp = await fetch(diskUrl, {
+            method: "HEAD",
             signal: controller ? controller.signal : undefined,
           });
           if (timer) clearTimeout(timer);
-          if (localResp.ok) {
-            const ct = (localResp.headers.get("content-type") || "").toLowerCase();
+          if (headResp.ok) {
+            const ct = (headResp.headers.get("content-type") || "").toLowerCase();
             if (ct.includes("text/html")) continue;
-            const localBuf = await localResp.arrayBuffer();
-            if (localBuf && localBuf.byteLength > 100 && isLikelyPdfBuffer(localBuf)) {
-              const repaired = await repairTruncatedPdfBuffer(localBuf);
-              loadedRawBuffer = repaired.slice(0);
+            const acceptsRanges = (headResp.headers.get("accept-ranges") || "").toLowerCase() === "bytes";
+            const contentLen = Number(headResp.headers.get("content-length") || 0);
+            if (acceptsRanges && contentLen > 512 * 1024) {
+              // Stream large PDFs incrementally via 256KB HTTP Range chunks
               loadingTask = pdfjsLib.getDocument({
-                data: repaired,
+                url: diskUrl,
                 ...fontOpts,
+                disableAutoFetch: false,
+                disableStream: false,
+                disableRange: false,
+                rangeChunkSize: 65536 * 4,
               });
-              source = "local-server";
+              source = "local-server-stream";
               break;
+            }
+            const localResp = await fetch(diskUrl);
+            if (localResp.ok) {
+              const localBuf = await localResp.arrayBuffer();
+              if (localBuf && localBuf.byteLength > 100 && isLikelyPdfBuffer(localBuf)) {
+                const repaired = await repairTruncatedPdfBuffer(localBuf);
+                loadedRawBuffer = repaired;
+                loadingTask = pdfjsLib.getDocument({
+                  data: repaired.slice(0),
+                  ...fontOpts,
+                });
+                source = "local-server";
+                break;
+              }
             }
           }
         } catch {

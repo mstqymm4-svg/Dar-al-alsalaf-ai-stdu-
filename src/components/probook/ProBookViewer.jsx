@@ -185,6 +185,24 @@ export default function ProBookViewer({
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const searchAbortRef = useRef(0);
+  const searchDebounceRef = useRef(null);
+
+  const putBoundedPageData = useCallback((pageNum, data) => {
+    if (!data) return;
+    setPageDataMap((prev) => {
+      const next = { ...prev };
+      delete next[pageNum];
+      next[pageNum] = data;
+      const keys = Object.keys(next);
+      const MAX_CACHED_PAGE_DATA = 15;
+      if (keys.length > MAX_CACHED_PAGE_DATA) {
+        for (const k of keys.slice(0, keys.length - MAX_CACHED_PAGE_DATA)) {
+          delete next[k];
+        }
+      }
+      return next;
+    });
+  }, []);
 
   const [scrollTriggerPage, setScrollTriggerPage] = useState(null);
   const viewerRootRef = useRef(null);
@@ -486,7 +504,7 @@ export default function ProBookViewer({
         if (cancelled) return;
         setActivePageData(data);
         if (data && !cachedInMemory) {
-          setPageDataMap((prev) => ({ ...prev, [currentPage]: data }));
+          putBoundedPageData(currentPage, data);
         }
 
         // Defer background-extraction of next page (currentPage + 1) so the main thread stays 60fps responsive
@@ -510,9 +528,7 @@ export default function ProBookViewer({
             })
               .then((adjData) => {
                 if (!cancelled && adjData) {
-                  setPageDataMap((prev) =>
-                    prev[nextP] ? prev : { ...prev, [nextP]: adjData }
-                  );
+                  putBoundedPageData(nextP, adjData);
                 }
               })
               .catch(() => {});
@@ -761,11 +777,16 @@ export default function ProBookViewer({
     }
   }, [bookId, syncAnnotationMeta]);
 
-  // In-Book Full-Text Search
-  const handleSearchChange = async (q) => {
+  // In-Book Full-Text Search (debounced + progressive batches + Arabic diacritic normalization)
+  const handleSearchChange = (q) => {
     setSearchQuery(q);
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
     const trimmed = q.trim();
     if (!trimmed || !pdfDoc || trimmed.length < 2) {
+      ++searchAbortRef.current;
       setSearchResults([]);
       setIsSearching(false);
       return;
@@ -773,29 +794,47 @@ export default function ProBookViewer({
 
     const runId = ++searchAbortRef.current;
     setIsSearching(true);
-    const matches = [];
-    const maxPagesToScan = Math.min(totalPages, 250);
 
-    for (let p = 1; p <= maxPagesToScan; p++) {
-      if (searchAbortRef.current !== runId) return;
-      const text = await extractPageText(pdfDoc, p);
-      if (text && text.toLowerCase().includes(trimmed.toLowerCase())) {
-        const idx = text.toLowerCase().indexOf(trimmed.toLowerCase());
-        const start = Math.max(0, idx - 35);
-        const end = Math.min(text.length, idx + trimmed.length + 45);
-        const snippet =
-          (start > 0 ? "..." : "") +
-          text.slice(start, end) +
-          (end < text.length ? "..." : "");
-        matches.push({ page: p, snippet });
-        if (matches.length >= 40) break;
+    searchDebounceRef.current = setTimeout(async () => {
+      const stripDiacritics = (s) =>
+        String(s || "")
+          .toLowerCase()
+          .replace(/[\u064B-\u065F\u0670]/g, "")
+          .replace(/[أإآٱ]/g, "ا");
+      const normNeedle = stripDiacritics(trimmed);
+      const matches = [];
+      const maxPagesToScan = Math.min(totalPages, 250);
+
+      for (let p = 1; p <= maxPagesToScan; p++) {
+        if (searchAbortRef.current !== runId) return;
+        const text = await extractPageText(pdfDoc, p);
+        if (text) {
+          const normText = stripDiacritics(text);
+          const idx = normText.indexOf(normNeedle);
+          if (idx >= 0) {
+            const start = Math.max(0, idx - 35);
+            const end = Math.min(text.length, idx + trimmed.length + 45);
+            const snippet =
+              (start > 0 ? "..." : "") +
+              text.slice(start, end) +
+              (end < text.length ? "..." : "");
+            matches.push({ page: p, snippet });
+            if (matches.length >= 40) break;
+          }
+        }
+        // Stream intermediate matches & yield main thread every 15 pages
+        if (p % 15 === 0) {
+          if (searchAbortRef.current !== runId) return;
+          if (matches.length > 0) setSearchResults([...matches]);
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
-    }
 
-    if (searchAbortRef.current === runId) {
-      setSearchResults(matches);
-      setIsSearching(false);
-    }
+      if (searchAbortRef.current === runId) {
+        setSearchResults(matches);
+        setIsSearching(false);
+      }
+    }, 260);
   };
 
   // Keyboard shortcuts

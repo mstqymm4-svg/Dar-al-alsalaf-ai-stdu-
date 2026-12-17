@@ -450,12 +450,35 @@ function applyColorVar(cssVar, hslValue) {
   else document.documentElement.style.removeProperty(cssVar);
 }
 
+function isSafeFontUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s || /['"()\r\n\\<>]/.test(s)) return false;
+  if (s.startsWith("/")) return true;
+  if (/^data:(font\/|application\/(font|x-font|vnd\.ms-fontobject|octet-stream))/i.test(s)) return true;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeFontName(rawName) {
+  return String(rawName || "")
+    .replace(/['"\\;{}()<>@\r\n]/g, "")
+    .trim()
+    .slice(0, 80);
+}
+
 function syncCustomFontFaces(customFonts) {
   customFonts.forEach((f) => {
     if (!f?.name || !f?.file_url) return;
-    const styleId = `dff-${String(f.name).replace(/\s+/g, "-")}`;
+    const safeName = sanitizeFontName(f.name);
+    const safeUrl = String(f.file_url || "").trim();
+    if (!safeName || !isSafeFontUrl(safeUrl)) return;
+    const styleId = `dff-${safeName.replace(/[^a-zA-Z0-9_\u0600-\u06FF-]+/g, "-")}`;
     let style = document.getElementById(styleId);
-    const rule = `@font-face { font-family: '${f.name}'; src: url('${f.file_url}'); font-display: swap; }`;
+    const rule = `@font-face { font-family: '${safeName}'; src: url('${safeUrl}'); font-display: swap; }`;
     if (!style) {
       style = document.createElement("style");
       style.id = styleId;

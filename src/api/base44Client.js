@@ -1,6 +1,4 @@
-import { initializeApp, getApps, getApp } from "firebase/app";
 import {
-  getAuth,
   onAuthStateChanged,
   GoogleAuthProvider,
   signInWithPopup,
@@ -8,8 +6,17 @@ import {
   getRedirectResult,
 } from "firebase/auth";
 import {
+  firebaseApp as app,
+  auth,
+  browserPopupRedirectResolver,
+  markRedirectSignInPending,
+  consumeRedirectSignInPending,
+} from "@/lib/firebaseApp";
+import {
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   collection,
   doc,
   getDoc,
@@ -19,6 +26,7 @@ import {
   onSnapshot,
   query,
   where,
+  limit,
   getDocFromServer,
   getDocsFromServer,
   setLogLevel,
@@ -33,12 +41,11 @@ import seedVideos from "../../data-export/Videos.json";
 import seedVideoChannels from "../../data-export/VideoChannels.json";
 import seedSocialChannels from "../../data-export/SocialChannels.json";
 import seedAppSettings from "../../data-export/AppSettings.json";
-import seedAccountData from "../../data-export/AccountData.json";
+const seedAccountData = [];
 import seedTranslationLanguages from "../../data-export/TranslationLanguages.json";
 import seedTranslations from "../../data-export/Translations.json";
 
 // ─── Firebase Initialization ──────────────────────────────────────────────────
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 try {
   setLogLevel("silent");
 } catch {}
@@ -49,14 +56,25 @@ try {
     app,
     {
       experimentalAutoDetectLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
     },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
-  firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  try {
+    firestoreDb = initializeFirestore(
+      app,
+      { experimentalAutoDetectLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
 }
 export const db = firestoreDb;
-export const auth = getAuth(app);
+export { auth };
 
 // Validate connection to Firestore on boot without wasting daily read quota if exhausted
 async function testConnection() {
@@ -409,12 +427,21 @@ async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
       updated_date: { stringValue: String(docPayload.updated_date || new Date().toISOString()) },
     },
   };
+  const headers = { "Content-Type": "application/json" };
+  try {
+    if (auth.currentUser && typeof auth.currentUser.getIdToken === "function") {
+      const idToken = await auth.currentUser.getIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    }
+  } catch {}
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(url, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers,
       cache: "no-store",
       body: JSON.stringify(body),
       signal: controller ? controller.signal : undefined,
@@ -1037,7 +1064,13 @@ function isVerifiedUser() {
 }
 
 function canWriteAdminFirestore() {
-  return true;
+  const email = String(auth.currentUser?.email || "").trim().toLowerCase();
+  return Boolean(
+    auth.currentUser &&
+      auth.currentUser.emailVerified &&
+      email &&
+      isOwnerAddress(email)
+  );
 }
 
 function sortRecords(items, sortExpr, limitCount) {
@@ -1789,9 +1822,16 @@ function createPublicCatalogEntity({
   async function queryFirestoreCollectionDirect() {
     if (!canAttemptFirestoreRead()) return { ok: false, items: [] };
     const colRef = collection(db, collectionName);
+    const isAdmin = canWriteAdminFirestore();
+    const targetQuery =
+      !isAdmin && collectionName === "books"
+        ? query(colRef, where("status", "==", "published"))
+        : !isAdmin && collectionName === "videos"
+        ? query(colRef, where("visible", "==", true))
+        : colRef;
     try {
       const snap = await Promise.race([
-        getDocsFromServer(colRef),
+        getDocsFromServer(targetQuery),
         new Promise((_, reject) => setTimeout(() => reject(new Error("getDocsFromServer timeout")), 5000)),
       ]);
       const deleted = getDeletedIds();
@@ -1803,7 +1843,7 @@ function createPublicCatalogEntity({
       }
       try {
         const snap = await Promise.race([
-          getDocs(colRef),
+          getDocs(targetQuery),
           new Promise((_, reject) => setTimeout(() => reject(new Error("getDocs fallback timeout")), 4000)),
         ]);
         const deleted = getDeletedIds();
@@ -2857,8 +2897,10 @@ function writeCurrentUserProfile(profile) {
   } catch {}
 }
 
-// Complete any pending mobile redirect sign-in on boot
-getRedirectResult(auth).catch(() => {});
+// Complete any pending mobile redirect sign-in on boot only when a redirect was initiated
+if (consumeRedirectSignInPending("google")) {
+  getRedirectResult(auth, browserPopupRedirectResolver).catch(() => {});
+}
 
 let _lastExchangedUid = "";
 async function exchangeFirebaseTokenForServerSession(fbUser, force = false) {
@@ -3138,7 +3180,7 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
     if (!canAttemptFirestoreRead()) {
       throw new Error("resource-exhausted: local read quota cooldown");
     }
-    const q = query(collection(db, "book_files"), where("file_id", "==", fileId));
+    const q = query(collection(db, "book_files"), where("file_id", "==", fileId), limit(250));
     snap = await getDocs(q);
   } catch (err) {
     if (isQuotaExceededError(err)) {
@@ -3990,6 +4032,7 @@ export const base44 = {
         localStorage.removeItem("dau_user_full_name");
         localStorage.removeItem("base44_access_token");
         localStorage.removeItem("token");
+        localStorage.removeItem("dau_session_token");
         Object.keys(localStorage).forEach((k) => {
           if (k.startsWith("email_verified_")) localStorage.removeItem(k);
         });
@@ -4122,7 +4165,7 @@ export const base44 = {
       basicGoogleProvider.setCustomParameters({ prompt: "select_account" });
       let result;
       try {
-        result = await signInWithPopup(auth, basicGoogleProvider);
+        result = await signInWithPopup(auth, basicGoogleProvider, browserPopupRedirectResolver);
       } catch (error) {
         const code = error?.code || "";
         if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
@@ -4145,7 +4188,8 @@ export const base44 = {
           const inWebView = /;\s*wv\)/i.test(ua) || (typeof window !== "undefined" && Boolean(window.Capacitor?.isNativePlatform?.()));
           if (!inIframe && !inWebView && code === "auth/popup-blocked") {
             try {
-              await signInWithRedirect(auth, basicGoogleProvider);
+              markRedirectSignInPending("google");
+              await signInWithRedirect(auth, basicGoogleProvider, browserPopupRedirectResolver);
               return null;
             } catch {}
           }

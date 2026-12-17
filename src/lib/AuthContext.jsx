@@ -1,8 +1,15 @@
-import React, { createContext, useState, useContext, useEffect, useRef, useCallback } from "react";
+import React, { createContext, useState, useContext, useEffect, useRef, useCallback, useMemo } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { base44, auth } from "@/api/base44Client";
 
 const AuthContext = createContext();
+
+const AUTH_STORAGE_KEYS = new Set([
+  "dau_current_user_profile",
+  "dau_verified_email",
+  "dau_session_token",
+  "dau_active_user",
+]);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -42,7 +49,7 @@ export const AuthProvider = ({ children }) => {
           });
           setIsAuthenticated(true);
         } else {
-          setUser(null);
+          setUser((prev) => (prev === null ? prev : null));
           setIsAuthenticated(false);
         }
       } catch (error) {
@@ -82,39 +89,55 @@ export const AuthProvider = ({ children }) => {
     const onLocalAuthUpdate = () => {
       checkAppState({ silent: true });
     };
+    const onStorageChange = (e) => {
+      if (!e || !e.key || AUTH_STORAGE_KEYS.has(e.key)) {
+        checkAppState({ silent: true });
+      }
+    };
     if (typeof window !== "undefined") {
       window.addEventListener("dau-email-verified", onLocalAuthUpdate);
       window.addEventListener("dau-email-change", onLocalAuthUpdate);
-      window.addEventListener("dau-avatar-change", onLocalAuthUpdate);
-      window.addEventListener("storage", onLocalAuthUpdate);
+      window.addEventListener("storage", onStorageChange);
     }
     return () => {
       unsubscribe();
       if (typeof window !== "undefined") {
         window.removeEventListener("dau-email-verified", onLocalAuthUpdate);
         window.removeEventListener("dau-email-change", onLocalAuthUpdate);
-        window.removeEventListener("dau-avatar-change", onLocalAuthUpdate);
-        window.removeEventListener("storage", onLocalAuthUpdate);
+        window.removeEventListener("storage", onStorageChange);
       }
     };
   }, [checkAppState]);
 
+  const contextValue = useMemo(
+    () => ({
+      user,
+      isAuthenticated,
+      isLoadingAuth,
+      authChecked: !isLoadingAuth,
+      isLoadingPublicSettings,
+      authError,
+      appPublicSettings,
+      logout,
+      navigateToLogin,
+      checkAppState,
+      checkUserAuth: checkAppState,
+    }),
+    [
+      user,
+      isAuthenticated,
+      isLoadingAuth,
+      isLoadingPublicSettings,
+      authError,
+      appPublicSettings,
+      logout,
+      navigateToLogin,
+      checkAppState,
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isAuthenticated,
-        isLoadingAuth,
-        authChecked: !isLoadingAuth,
-        isLoadingPublicSettings,
-        authError,
-        appPublicSettings,
-        logout,
-        navigateToLogin,
-        checkAppState,
-        checkUserAuth: checkAppState,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

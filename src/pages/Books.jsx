@@ -1,5 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { base44 } from "@/api/base44Client";
+import { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from "react";
 import { Search, X, LayoutGrid, List, RotateCcw, BookOpen, Star, BookMarked, Heart } from "lucide-react";
 import AISearch, { runOfflineSmartBookSearch } from "../components/AISearch";
 import BookCard from "../components/BookCard";
@@ -7,6 +6,7 @@ import { SkeletonGrid } from "../components/Skeleton";
 import { Input } from "@/components/ui/input";
 import { MobileSelect } from "@/components/ui/mobile-select";
 import { useT } from "@/lib/i18n";
+import { useAuth } from "@/lib/AuthContext";
 import { bookLangLabel, catLabel } from "@/lib/i18n-terms";
 import { getBooks, getFavoriteIds, toggleFavorite } from "@/lib/offlineSync";
 import { getAccountEmail, getDownloadedBookIds } from "@/lib/activeUser";
@@ -19,6 +19,16 @@ import SmartImage from "@/components/SmartImage";
 import { toast } from "sonner";
 
 const BOOKS_BATCH_SIZE = 24;
+const bookCreatedTsCache = new WeakMap();
+const getBookCreatedTs = (book) => {
+  if (!book || typeof book !== "object") return 0;
+  let ts = bookCreatedTsCache.get(book);
+  if (ts === undefined) {
+    ts = book.created_date ? Date.parse(book.created_date) || 0 : 0;
+    bookCreatedTsCache.set(book, ts);
+  }
+  return ts;
+};
 
 export default function Books() {
   const t = useT();
@@ -31,13 +41,14 @@ export default function Books() {
   const [sortBy, setSortBy] = useState("newest");
   const [activeCategory, setActiveCategory] = useState("الكل");
   const [viewMode, setViewMode] = useState("grid"); // 'grid' | 'list'
-  const [user, setUser] = useState(null);
+  const { user } = useAuth();
   const [preferredLanguage, setPreferredLanguage] = useState("الكل");
   const [aiResults, setAiResults] = useState(null);
   const [aiLabel, setAiLabel] = useState("");
   const [visibleCount, setVisibleCount] = useState(BOOKS_BATCH_SIZE);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const loadMoreRef = useRef(null);
-  const userRef = useRef(null);
+  const userRef = useRef(user);
   userRef.current = user;
 
   const urlParams = new URLSearchParams(location.search);
@@ -48,26 +59,29 @@ export default function Books() {
     if (categoryParam) setActiveCategory(categoryParam);
   }, [categoryParam]);
 
-  const loadData = async () => {
-    const [allBooks, u] = await Promise.all([
-      getBooks(),
-      base44.auth.me().catch(() => null),
-    ]);
-    setUser(u);
-    setBooks(allBooks || []);
-    if (u?.preferred_language && u.preferred_language !== "الكل") {
-      setPreferredLanguage(u.preferred_language);
+  useEffect(() => {
+    if (user?.preferred_language && user.preferred_language !== "الكل") {
+      setPreferredLanguage(user.preferred_language);
     }
-    setLoading(false);
-    const favEmail = getAccountEmail(u) || "guest@local";
+    const favEmail = getAccountEmail(user) || "guest@local";
     getFavoriteIds(favEmail)
       .then((favIds) => setFavorites(favIds || []))
       .catch(() => {});
-  };
+  }, [user]);
+
+  const loadData = useCallback(async () => {
+    const allBooks = await getBooks().catch(() => []);
+    setBooks(allBooks || []);
+    setLoading(false);
+    const favEmail = getAccountEmail(userRef.current) || "guest@local";
+    getFavoriteIds(favEmail)
+      .then((favIds) => setFavorites(favIds || []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
   // Auto-refresh when books change in background
   useContentRefresh(["books"], loadData);
@@ -97,7 +111,7 @@ export default function Books() {
     return [{ name: "الكل", count: books.length }, ...list];
   }, [books]);
 
-  const sortBooks = (list) => {
+  const sortBooks = useCallback((list) => {
     const arr = [...list];
     if (sortBy === "title")
       arr.sort((a, b) =>
@@ -106,17 +120,11 @@ export default function Books() {
     else if (sortBy === "rating")
       arr.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     else if (sortBy === "oldest")
-      arr.sort(
-        (a, b) =>
-          new Date(a.created_date || 0).getTime() - new Date(b.created_date || 0).getTime()
-      );
+      arr.sort((a, b) => getBookCreatedTs(a) - getBookCreatedTs(b));
     else
-      arr.sort(
-        (a, b) =>
-          new Date(b.created_date || 0).getTime() - new Date(a.created_date || 0).getTime()
-      );
+      arr.sort((a, b) => getBookCreatedTs(b) - getBookCreatedTs(a));
     return arr;
-  };
+  }, [sortBy]);
 
   const filteredBooks = useMemo(() => {
     if (aiResults) return aiResults;
@@ -141,15 +149,15 @@ export default function Books() {
         book.language === preferredLanguage;
       return matchesCategory && matchesLanguage;
     });
-    if (searchQuery && searchQuery.trim()) {
-      return runOfflineSmartBookSearch(baseFiltered, searchQuery);
+    if (deferredSearchQuery && deferredSearchQuery.trim()) {
+      return runOfflineSmartBookSearch(baseFiltered, deferredSearchQuery);
     }
     return sortBooks(baseFiltered);
-  }, [aiResults, books, activeCategory, preferredLanguage, searchQuery, sortBy, activityFilter, user]);
+  }, [aiResults, books, activeCategory, preferredLanguage, deferredSearchQuery, sortBooks, activityFilter, user]);
 
   useEffect(() => {
     setVisibleCount(BOOKS_BATCH_SIZE);
-  }, [activeCategory, preferredLanguage, searchQuery, sortBy, activityFilter, aiResults, viewMode]);
+  }, [activeCategory, preferredLanguage, deferredSearchQuery, sortBy, activityFilter, aiResults, viewMode]);
 
   useEffect(() => {
     const el = loadMoreRef.current;

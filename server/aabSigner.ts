@@ -291,7 +291,8 @@ export async function rebuildAndSignAabWithOpenSsl(options: {
   try {
     fs.writeFileSync(manifestPath, updatedManifest);
 
-    // 1. Extract certificate and private key from PKCS12 keystore using OpenSSL
+    // 1. Extract certificate and private key from PKCS12 keystore using OpenSSL (pass password via env, never CLI args)
+    const opensslEnv = { ...process.env, AAB_KEYSTORE_PASS: keystorePassword };
     await execFileAsync(
       'openssl',
       [
@@ -299,13 +300,13 @@ export async function rebuildAndSignAabWithOpenSsl(options: {
         '-in',
         keystorePath,
         '-passin',
-        `pass:${keystorePassword}`,
+        'env:AAB_KEYSTORE_PASS',
         '-nokeys',
         '-clcerts',
         '-out',
         certPemPath,
       ],
-      { timeout: 10000 }
+      { timeout: 10000, env: opensslEnv }
     );
 
     await execFileAsync(
@@ -315,13 +316,13 @@ export async function rebuildAndSignAabWithOpenSsl(options: {
         '-in',
         keystorePath,
         '-passin',
-        `pass:${keystorePassword}`,
+        'env:AAB_KEYSTORE_PASS',
         '-nocerts',
         '-nodes',
         '-out',
         keyPemPath,
       ],
-      { timeout: 10000 }
+      { timeout: 10000, env: opensslEnv }
     );
 
     // Pick only from -----BEGIN CERTIFICATE----- and -----BEGIN PRIVATE KEY-----

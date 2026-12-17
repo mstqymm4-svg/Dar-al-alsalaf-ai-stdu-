@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback, useDeferredValue, useRef, lazy, Suspense } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
@@ -6,13 +6,11 @@ import {
   Filter, X, ExternalLink, Film, Flame, Shuffle
 } from "lucide-react";
 import { toast } from "sonner";
-import VideoPlayer from "@/components/VideoPlayer";
-import ShortsPlayerModal from "@/components/ShortsPlayerModal";
 import VideoCard from "@/components/VideoCard";
 import LiveStreamBanner from "@/components/LiveStreamBanner";
 import { PageSpinner } from "@/components/Skeleton";
 import { useT } from "@/lib/i18n";
-import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { getVideos, getVideoChannels } from "@/lib/offlineSync";
 import {
   getAccountEmail,
@@ -21,6 +19,9 @@ import {
   getWatchedVideoIds,
   markVideoWatched
 } from "@/lib/activeUser";
+
+const VideoPlayer = lazy(() => import("@/components/VideoPlayer"));
+const ShortsPlayerModal = lazy(() => import("@/components/ShortsPlayerModal"));
 import { useContentRefresh } from "@/hooks/useContentSync";
 import SmartImage from "@/components/SmartImage";
 import { catLabel } from "@/lib/i18n-terms";
@@ -54,9 +55,11 @@ export default function Videos() {
   const [playingShort, setPlayingShort] = useState(null);
   const [favorites, setFavorites] = useState([]);
   const [watchedIds, setWatchedIds] = useState([]);
-  const [user, setUser] = useState(null);
-
+  const { user } = useAuth();
   const [activityFilter, setActivityFilter] = useState(null);
+  const deferredSearch = useDeferredValue(search);
+  const userRef = useRef(user);
+  userRef.current = user;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -80,32 +83,40 @@ export default function Videos() {
     }
   }, [loading]);
 
+  // Throttled scroll persistence (max once per 200ms instead of every scroll frame)
   useEffect(() => {
+    let scrollTimer = null;
     const onScroll = () => {
-      saveVideosScrollY(window.scrollY);
+      if (scrollTimer !== null) return;
+      scrollTimer = window.setTimeout(() => {
+        scrollTimer = null;
+        saveVideosScrollY(window.scrollY);
+      }, 200);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (scrollTimer !== null) {
+        clearTimeout(scrollTimer);
+        saveVideosScrollY(window.scrollY);
+      }
+    };
   }, []);
 
   // Reset pagination batch when filters change
   useEffect(() => {
     setVisibleRegularCount(18);
     setVisibleShortsCount(20);
-  }, [search, category, selectedChannelId, videoTypeFilter, sortBy, discoverySeed]);
+  }, [deferredSearch, category, selectedChannelId, videoTypeFilter, sortBy, discoverySeed]);
 
-  const loadData = () => {
-    base44.auth.me().then((u) => {
-      setUser(u);
-      const email = getAccountEmail(u);
-      setFavorites(getVideoFavIds(email));
-      setWatchedIds(getWatchedVideoIds(email));
-    }).catch(() => {
-      const email = getAccountEmail(null);
-      setFavorites(getVideoFavIds(email));
-      setWatchedIds(getWatchedVideoIds(email));
-    });
+  // Keep favorites & watched IDs in sync with AuthContext user without extra auth.me() calls
+  useEffect(() => {
+    const email = getAccountEmail(user);
+    setFavorites(getVideoFavIds(email));
+    setWatchedIds(getWatchedVideoIds(email));
+  }, [user]);
 
+  const loadData = useCallback(() => {
     Promise.all([
       getVideos(),
       getVideoChannels()
@@ -116,9 +127,9 @@ export default function Videos() {
     }).catch(() => {
       setLoading(false);
     });
-  };
+  }, []);
 
-  useEffect(() => { loadData(); }, []);
+  useEffect(() => { loadData(); }, [loadData]);
 
   // Auto-refresh when videos or channels change in background
   useContentRefresh(["videos", "channels"], loadData);
@@ -153,8 +164,12 @@ export default function Videos() {
     return parts[0] || 0;
   };
 
+  const watchedIdSet = useMemo(() => new Set(watchedIds), [watchedIds]);
+  const favSet = useMemo(() => new Set(favorites), [favorites]);
+
   // Shared matcher for Channel + Category + Search
   const matchesContextFilters = useMemo(() => {
+    const q = deferredSearch ? deferredSearch.toLowerCase() : "";
     return (v) => {
       if (!v || v.visible === false) return false;
 
@@ -169,24 +184,20 @@ export default function Videos() {
         }
       }
 
-      if (search) {
-        const q = search.toLowerCase();
+      if (q) {
         const titleMatch = v.title?.toLowerCase().includes(q);
         const channelMatch = v.channel_name?.toLowerCase().includes(q);
         const descMatch = v.description?.toLowerCase().includes(q);
         if (!titleMatch && !channelMatch && !descMatch) return false;
       }
 
-      if (activityFilter === "watched" && !watchedIds.includes(v.id)) {
+      if (activityFilter === "watched" && !watchedIdSet.has(v.id)) {
         return false;
       }
 
       return true;
     };
-  }, [category, selectedChannelId, search, channelsById, activityFilter, watchedIds]);
-
-  const watchedIdSet = useMemo(() => new Set(watchedIds), [watchedIds]);
-  const favSet = useMemo(() => new Set(favorites), [favorites]);
+  }, [category, selectedChannelId, deferredSearch, channelsById, activityFilter, watchedIdSet]);
 
   const handleRefreshDiscovery = () => {
     const nextSeed = refreshSessionDiscoverySeed();
@@ -255,32 +266,34 @@ export default function Videos() {
     return filteredRegularVideos[0] || nonShortVisible[0] || null;
   }, [videos, filteredRegularVideos]);
 
-  const toggleFavorite = (videoOrId) => {
+  const toggleFavorite = useCallback((videoOrId) => {
     const videoId = typeof videoOrId === "object" ? videoOrId?.id : videoOrId;
     if (!videoId) return;
-    const email = getAccountEmail(user);
-    const next = favorites.includes(videoId)
-      ? favorites.filter((id) => id !== videoId)
-      : [...favorites, videoId];
-    setFavorites(next);
-    setVideoFavIds(email, next);
+    const email = getAccountEmail(userRef.current);
+    let wasFav = false;
+    setFavorites((prev) => {
+      wasFav = prev.includes(videoId);
+      const next = wasFav ? prev.filter((id) => id !== videoId) : [...prev, videoId];
+      setVideoFavIds(email, next);
+      return next;
+    });
     if (email && email !== "guest@local") {
       import("@/lib/accountSync")
         .then(({ pushAccountData }) => pushAccountData(email))
         .catch(() => {});
     }
     toast.success(
-      favorites.includes(videoId)
+      wasFav
         ? (t.removeFav || "تمت الإزالة من المفضلة")
         : (t.addFav || "تمت الإضافة إلى المفضلة")
     );
-  };
+  }, [t.addFav, t.removeFav]);
 
   // Open appropriate player (Shorts vs Normal Player) with strict mutual exclusion
-  const handlePlayVideo = (v) => {
+  const handlePlayVideo = useCallback((v) => {
     if (!v) return;
     if (v?.id) {
-      const email = getAccountEmail(user);
+      const email = getAccountEmail(userRef.current);
       markVideoWatched(email, v.id);
       setWatchedIds((prev) => (prev.includes(v.id) ? prev : [...prev, v.id]));
     }
@@ -291,9 +304,9 @@ export default function Videos() {
       setPlayingShort(null);
       setPlayingVideo(v);
     }
-  };
+  }, []);
 
-  const handleShare = async (video) => {
+  const handleShare = useCallback(async (video) => {
     if (navigator.share) {
       try {
         await navigator.share({ title: video.title, url: video.youtube_url });
@@ -304,7 +317,7 @@ export default function Videos() {
         toast.success(t.linkCopied || "تم نسخ الرابط");
       } catch (e) {}
     }
-  };
+  }, [t.linkCopied]);
 
   // Render a vertical 9:16 Short card compatible across all mobile/tablet/desktop screens
   const renderShortCard = (sv, isGrid = false) => {
@@ -376,7 +389,7 @@ export default function Videos() {
             <div className="flex items-center gap-1.5">
               <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-white/15 border border-white/25 overflow-hidden flex items-center justify-center shrink-0">
                 {chLogo ? (
-                  <img src={chLogo} alt={chName} className="w-full h-full object-cover" />
+                  <img src={chLogo} alt={chName} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 ) : (
                   <Tv className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-white/90" />
                 )}
@@ -861,8 +874,8 @@ export default function Videos() {
                       key={v.id}
                       video={v}
                       channel={channelsById[v.channel_id]}
-                      isFavorite={favorites.includes(v.id)}
-                      isWatched={watchedIds.includes(v.id)}
+                      isFavorite={favSet.has(v.id)}
+                      isWatched={watchedIdSet.has(v.id)}
                       onToggleFavorite={toggleFavorite}
                       onPlay={handlePlayVideo}
                       onShare={handleShare}
@@ -888,28 +901,32 @@ export default function Videos() {
 
       {/* ─── Regular Video Player Modal ────────────────────────────────────── */}
       {playingVideo && (
-        <VideoPlayer
-          video={playingVideo}
-          allVideos={filteredRegularVideos}
-          isFav={favorites.includes(playingVideo.id)}
-          onToggleFav={(vid) => toggleFavorite(vid?.id || playingVideo.id)}
-          onClose={() => setPlayingVideo(null)}
-        />
+        <Suspense fallback={null}>
+          <VideoPlayer
+            video={playingVideo}
+            allVideos={filteredRegularVideos}
+            isFav={favSet.has(playingVideo.id)}
+            onToggleFav={(vid) => toggleFavorite(vid?.id || playingVideo.id)}
+            onClose={() => setPlayingVideo(null)}
+          />
+        </Suspense>
       )}
 
       {/* ─── Dedicated Vertical Shorts Swipe Player Modal ──────────────────── */}
       {playingShort && (
-        <ShortsPlayerModal
-          initialVideo={playingShort}
-          shortsList={filteredShorts.length > 0 ? filteredShorts : (allShorts.length > 0 ? allShorts : [playingShort])}
-          channels={channels}
-          favSet={favSet}
-          onToggleFav={(vid) => toggleFavorite(vid?.id || playingShort.id)}
-          onSelectChannel={(chId) => {
-            if (chId) setSelectedChannelId(chId);
-          }}
-          onClose={() => setPlayingShort(null)}
-        />
+        <Suspense fallback={null}>
+          <ShortsPlayerModal
+            initialVideo={playingShort}
+            shortsList={filteredShorts.length > 0 ? filteredShorts : (allShorts.length > 0 ? allShorts : [playingShort])}
+            channels={channels}
+            favSet={favSet}
+            onToggleFav={(vid) => toggleFavorite(vid?.id || playingShort.id)}
+            onSelectChannel={(chId) => {
+              if (chId) setSelectedChannelId(chId);
+            }}
+            onClose={() => setPlayingShort(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

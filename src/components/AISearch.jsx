@@ -26,6 +26,36 @@ const TOPIC_SYNONYMS = [
   ["تزكيه", "رقائق", "اخلاق", "اذكار", "دعاء", "قلوب", "اداب", "zikr", "dua"],
 ];
 
+const _bookNormCache = new WeakMap();
+
+function getNormalizedBookFields(book) {
+  let cached = _bookNormCache.get(book);
+  if (
+    cached &&
+    cached._title === book.title &&
+    cached._author === book.author &&
+    cached._category === book.category &&
+    cached._description === book.description &&
+    cached._language === book.language
+  ) {
+    return cached;
+  }
+  cached = {
+    _title: book.title,
+    _author: book.author,
+    _category: book.category,
+    _description: book.description,
+    _language: book.language,
+    titleNorm: normalizeSearchText(book.title),
+    authorNorm: normalizeSearchText(book.author),
+    catNorm: normalizeSearchText(book.category),
+    descNorm: normalizeSearchText(book.description),
+    langNorm: normalizeSearchText(book.language),
+  };
+  _bookNormCache.set(book, cached);
+  return cached;
+}
+
 export function runOfflineSmartBookSearch(books, rawQuery) {
   const qNorm = normalizeSearchText(rawQuery);
   if (!qNorm) return [];
@@ -51,11 +81,8 @@ export function runOfflineSmartBookSearch(books, rawQuery) {
 
   const scored = [];
   for (const book of books || []) {
-    const titleNorm = normalizeSearchText(book.title);
-    const authorNorm = normalizeSearchText(book.author);
-    const catNorm = normalizeSearchText(book.category);
-    const descNorm = normalizeSearchText(book.description);
-    const langNorm = normalizeSearchText(book.language);
+    if (!book) continue;
+    const { titleNorm, authorNorm, catNorm, descNorm, langNorm } = getNormalizedBookFields(book);
 
     let score = 0;
 
@@ -91,13 +118,13 @@ export function runOfflineSmartBookSearch(books, rawQuery) {
   return scored.map((item) => item.book);
 }
 
-export default function AISearch({ books, onResults, onClear }) {
+export default function AISearch({ books, onResults, onClear: _onClear }) {
   const t = useT();
-  const [query, setQuery] = useState("");
+  const [query, _setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [active, setActive] = useState(false);
 
-  const handleSearch = async () => {
+  const _handleSearch = async () => {
     if (!query.trim()) return;
     setLoading(true);
     setActive(true);

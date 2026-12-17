@@ -6,7 +6,6 @@ import { toast } from "sonner";
 
 export default function DevPerformance() {
   const [metrics, setMetrics]   = useState(null);
-  const [loading, setLoading]   = useState(false);
   const [dbPing, setDbPing]     = useState(null);
   const [pinging, setPinging]   = useState(false);
 

@@ -85,11 +85,20 @@ export default function SecurityPrivacyPage() {
 
     if (em) {
       try {
+        const storedToken = getStoredSessionToken();
         const pwRes = await fetch(
-          apiUrl(`/api/auth/password-status?email=${encodeURIComponent(em)}`)
+          apiUrl(`/api/auth/password-status?email=${encodeURIComponent(em)}`),
+          {
+            headers: storedToken
+              ? {
+                  "X-Session-Token": storedToken,
+                  "X-Device-Session-Id": sessionId,
+                }
+              : { "X-Device-Session-Id": sessionId },
+          }
         );
         const pwData = await pwRes.json().catch(() => ({}));
-        if (pwData.ok) {
+        if (pwRes.ok && pwData.ok) {
           setHasPassword(Boolean(pwData.hasPassword));
           setPasswordUpdatedAt(pwData.passwordUpdatedAt || null);
         }
@@ -189,6 +198,11 @@ export default function SecurityPrivacyPage() {
         return;
       }
 
+      if (data.sessionToken) {
+        try {
+          localStorage.setItem("dau_session_token", data.sessionToken);
+        } catch {}
+      }
       setHasPassword(true);
       setPasswordUpdatedAt(data.passwordUpdatedAt || new Date().toISOString());
       setCurrentPassword("");
@@ -222,6 +236,11 @@ export default function SecurityPrivacyPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
+        if (data.sessionToken) {
+          try {
+            localStorage.setItem("dau_session_token", data.sessionToken);
+          } catch {}
+        }
         await loadSecurityData();
         toast.success(t.securitySignOutAllSuccess);
       }
@@ -506,8 +525,8 @@ export default function SecurityPrivacyPage() {
           {showEmailVerify && (
             <div className="pt-3 border-t border-border">
               <EmailVerification
-                currentEmail={accountEmail}
-                onVerified={async (verifiedEmail) => {
+                userEmail={accountEmail}
+                onEmailVerified={async (verifiedEmail) => {
                   const clean = String(verifiedEmail || "").trim().toLowerCase();
                   setAccountEmail(clean);
                   setAccountEmailState(clean);
@@ -515,6 +534,12 @@ export default function SecurityPrivacyPage() {
                   try {
                     await restoreAccountData(clean);
                   } catch {}
+                  await loadSecurityData();
+                }}
+                onEmailUnlinked={async () => {
+                  setAccountEmail("");
+                  setAccountEmailState("");
+                  setShowEmailVerify(false);
                   await loadSecurityData();
                 }}
               />

@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
-import { Plus, Pencil, Trash2, BookOpen, Upload } from "lucide-react";
+import { Plus, Pencil, Trash2, BookOpen, Upload, Shield, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { inspectPdfFileForBook } from "@/lib/pdfLoader";
 import { useDevT } from "@/lib/i18n-dev";
 import { catLabel, bookLangLabel } from "@/lib/i18n-terms";
+import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
 
 const categoryOptions = [
   "القرآن وعلومه",
@@ -43,6 +44,11 @@ const emptyBook = {
 
 export default function Admin() {
   const dt = useDevT();
+  const [adminAuthorized, setAdminAuthorized] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [adminPassword, setAdminPassword] = useState("");
+  const [showAdminPwd, setShowAdminPwd] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [books, setBooks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -54,10 +60,55 @@ export default function Admin() {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   useEffect(() => {
-    loadBooks();
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(apiUrl("/api/dev/session"), {
+          cache: "no-store",
+          headers: getAuthHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (active && res.ok && data?.ok && data?.isAdmin) {
+          setAdminAuthorized(true);
+        }
+      } catch {}
+      if (active) setCheckingAuth(false);
+    })();
+    return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (adminAuthorized) {
+      loadBooks();
+    }
+  }, [adminAuthorized]);
+
+  const handleAdminUnlock = async () => {
+    if (!adminPassword.trim() || unlocking) return;
+    setUnlocking(true);
+    try {
+      const res = await fetch(apiUrl("/api/dev/unlock"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: adminPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data?.sessionToken) {
+        try { localStorage.setItem("dau_session_token", data.sessionToken); } catch {}
+        setAdminAuthorized(true);
+        setAdminPassword("");
+      } else {
+        toast.error(data?.error || dt.devWrongPassword || "كلمة المرور غير صحيحة");
+      }
+    } catch {
+      toast.error("تعذر الاتصال بالخادم للتحقق من الصلاحية");
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
   const loadBooks = async () => {
+    setLoading(true);
     const allBooks = await base44.entities.Book.list('-created_date', 1000);
     setBooks(allBooks);
     setLoading(false);
@@ -222,6 +273,51 @@ export default function Admin() {
       e.target.value = "";
     }
   };
+
+  if (checkingAuth) {
+    return <PageLogoLoader />;
+  }
+
+  if (!adminAuthorized) {
+    return (
+      <div className="min-h-[75vh] flex items-center justify-center px-4" dir="rtl">
+        <div className="bg-card border border-border rounded-2xl p-8 w-full max-w-sm shadow-xl space-y-5">
+          <div className="flex flex-col items-center text-center">
+            <div className="bg-primary/10 mb-3 rounded-2xl w-16 h-16 flex items-center justify-center ring-4 ring-primary/20">
+              <Shield className="w-8 h-8 text-primary" />
+            </div>
+            <h1 className="text-xl font-bold text-foreground">إدارة المكتبة — دخول المشرف</h1>
+            <p className="text-xs text-muted-foreground mt-1">
+              هذه الصفحة محمية وتتطلب صلاحية المشرف الموثّقة على الخادم.
+            </p>
+          </div>
+          <div className="space-y-3">
+            <div className="relative">
+              <Input
+                type={showAdminPwd ? "text" : "password"}
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleAdminUnlock()}
+                placeholder="أدخل كلمة مرور المشرف"
+                className="h-11 rounded-xl pl-10 text-center"
+              />
+              <button
+                type="button"
+                onClick={() => setShowAdminPwd((v) => !v)}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                {showAdminPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            <Button onClick={handleAdminUnlock} disabled={unlocking} className="w-full h-11 rounded-xl font-bold gap-2">
+              <Shield className="w-4 h-4" />
+              {unlocking ? "جارٍ التحقق..." : "دخول المشرف"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return <PageLogoLoader />;

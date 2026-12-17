@@ -1,6 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
 import { BookOpen, Sparkles, Youtube, ExternalLink, ChevronLeft } from "lucide-react";
 import BookCard from "../components/BookCard";
 import HeroBanner from "../components/HeroBanner";
@@ -10,6 +9,7 @@ import HomeChannels from "../components/HomeChannels";
 import { SkeletonGrid } from "../components/Skeleton";
 import { motion } from "framer-motion";
 import { useT } from "@/lib/i18n";
+import { useAuth } from "@/lib/AuthContext";
 import { getSetting, subscribeToSettings } from "@/lib/settingsStore";
 import { getBooks, getFavoriteIds, toggleFavorite } from "@/lib/offlineSync";
 import { getAccountEmail } from "@/lib/activeUser";
@@ -20,33 +20,32 @@ import { toast } from "sonner";
 
 export default function Home() {
   const t = useT();
+  const { user } = useAuth();
+  const userRef = useRef(user);
+  userRef.current = user;
+
   const [featuredBooks, setFeaturedBooks] = useState([]);
   const [recentBooks, setRecentBooks] = useState([]);
   const [favorites, setFavorites] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [user, setUser] = useState(null);
 
   const [youtubeUrl, setYoutubeUrl] = useState(() => getSetting("youtube_url") || "");
   const [youtubeLabel, setYoutubeLabel] = useState(() => getSetting("youtube_label") || t.youtubeBtn);
   const [youtubeSubText, setYoutubeSubText] = useState(() => getSetting("youtube_sub") || "");
 
-  const loadData = async () => {
-    const [booksList, u] = await Promise.all([
-      getBooks().catch(() => []),
-      base44.auth.me().catch(() => null),
-    ]);
+  const loadData = useCallback(async () => {
+    const booksList = await getBooks().catch(() => []);
     const list = Array.isArray(booksList) ? booksList : [];
     const feat = list.filter((b) => b && b.is_featured).slice(0, 8);
     const rec = list.slice(0, 12);
-    setUser(u);
     setFeaturedBooks(feat);
     setRecentBooks(rec);
     setLoading(false);
-    const favEmail = getAccountEmail(u) || "guest@local";
+    const favEmail = getAccountEmail(userRef.current) || "guest@local";
     getFavoriteIds(favEmail)
       .then((favIds) => setFavorites(favIds || []))
       .catch(() => {});
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -56,27 +55,28 @@ export default function Home() {
       setYoutubeSubText(s.youtube_sub || "");
     });
     return unsub;
-  }, []);
+  }, [loadData, t.youtubeBtn]);
+
+  useEffect(() => {
+    const favEmail = getAccountEmail(user) || "guest@local";
+    getFavoriteIds(favEmail)
+      .then((favIds) => setFavorites(favIds || []))
+      .catch(() => {});
+  }, [user?.email]);
 
   // Auto-refresh when content changes in background
   useContentRefresh(["books", "videos", "channels", "social"], loadData);
 
-  const handleToggleFavorite = async (bookId) => {
-    const favEmail = getAccountEmail(user) || "guest@local";
+  const favSet = useMemo(() => new Set(favorites), [favorites]);
+
+  const handleToggleFavorite = useCallback(async (bookId) => {
+    const favEmail = getAccountEmail(userRef.current) || "guest@local";
     const added = await toggleFavorite(bookId, favEmail);
     setFavorites((prev) =>
       added ? [...prev, bookId] : prev.filter((id) => id !== bookId)
     );
     toast.success(added ? (t.addFav || "تمت الإضافة إلى المفضلة ✓") : (t.removeFav || "تمت الإزالة من المفضلة"));
-  };
-
-  if (loading) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <SkeletonGrid count={6} />
-      </div>
-    );
-  }
+  }, [t.addFav, t.removeFav]);
 
   return (
     <PullToRefresh
@@ -86,7 +86,7 @@ export default function Home() {
       }}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-12">
-        {/* Hero */}
+        {/* Hero — renders immediately for fast LCP */}
         <HeroBanner />
 
         {/* Automatic Live Stream from YouTube Channels */}
@@ -129,7 +129,11 @@ export default function Home() {
         )}
 
         {/* Featured Books */}
-        {featuredBooks.length > 0 && (
+        {loading ? (
+          <section className="mb-12">
+            <SkeletonGrid count={4} cols="grid-cols-2 sm:grid-cols-3 lg:grid-cols-4" />
+          </section>
+        ) : featuredBooks.length > 0 ? (
           <section className="mb-12">
             <div className="flex items-center justify-between mb-5">
               <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
@@ -151,16 +155,16 @@ export default function Home() {
                 <BookCard
                   key={book.id}
                   book={book}
-                  isFavorite={favorites.includes(book.id)}
+                  isFavorite={favSet.has(book.id)}
                   onToggleFavorite={handleToggleFavorite}
                 />
               ))}
             </div>
           </section>
-        )}
+        ) : null}
 
         {/* Empty State if no books */}
-        {recentBooks.length === 0 && featuredBooks.length === 0 && (
+        {!loading && recentBooks.length === 0 && featuredBooks.length === 0 && (
           <div className="text-center py-20">
             <div className="w-20 h-20 rounded-3xl bg-muted flex items-center justify-center mx-auto mb-4">
               <BookOpen className="w-10 h-10 text-muted-foreground/30" />

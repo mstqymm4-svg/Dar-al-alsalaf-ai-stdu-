@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, useSearchParams, useNavigate, Link } from "react-router-dom";
 import { BookOpen, ShieldCheck } from "lucide-react";
 import ProBookViewer from "@/components/probook/ProBookViewer";
-import { useT } from "@/lib/i18n";
+import { useT, ensureReaderTranslations } from "@/lib/i18n";
 import { getBook } from "@/lib/offlineSync";
 import PageLogoLoader from "@/components/PageLogoLoader";
 
@@ -17,6 +17,7 @@ export default function ReadBook() {
   const [isWindowBlurred, setIsWindowBlurred] = useState(false);
 
   useEffect(() => {
+    ensureReaderTranslations();
     let active = true;
     const loadBook = async () => {
       setLoading(true);

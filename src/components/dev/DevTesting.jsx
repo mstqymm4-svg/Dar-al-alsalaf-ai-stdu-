@@ -112,36 +112,24 @@ export default function DevTesting() {
     {
       id: "shorts_crud_roundtrip",
       category: "shorts",
-      name: "اختبار رفع وتعديل وحذف شورت (فحص حي شامل)",
+      name: "فحص سلامة وبنية مقاطع الشورتس (بدون تعديل بيانات الإنتاج)",
       icon: "🧪",
       run: async () => {
         const t0 = performance.now();
-        const tempCreated = await base44.entities.Video.create({
-          title: "__اختبار_شورت_تلقائي__",
-          youtube_id: "dQw4w9WgXcQ",
-          video_url: "https://www.youtube.com/shorts/dQw4w9WgXcQ",
-          channel_name: "فحص النظام",
-          category: "أخرى",
-          is_short: true,
-          is_published: false,
-          _diag_test: true,
-        });
-        if (!tempCreated || !tempCreated.id) {
-          return { pass: false, detail: "فشل إنشاء الشورت الاختباري" };
-        }
-        await base44.entities.Video.update(tempCreated.id, {
-          title: "__اختبار_شورت_محدث__",
-        });
-        await base44.entities.Video.delete(tempCreated.id);
-        const afterShorts = await base44.entities.Video.filter({ is_short: true }, "-created_date", 200);
-        const stillExists = Array.isArray(afterShorts) && afterShorts.some((s) => s.id === tempCreated.id);
+        const videos = await base44.entities.Video.list("-created_date", 200);
+        const shorts = Array.isArray(videos)
+          ? videos.filter((v) => v && (v.video_type === "short" || v.is_short))
+          : [];
+        const validStructure = shorts.every(
+          (v) => typeof v.id === "string" && typeof v.title === "string"
+        );
         const ms = Math.round(performance.now() - t0);
         return {
-          pass: !stillExists,
+          pass: Array.isArray(videos) && validStructure,
           ms,
-          detail: !stillExists
-            ? `تم الرفع والتحديث والحذف الفوري بنجاح (${ms}ms)`
-            : "تم الإنشاء ولكن لم يكتمل الحذف",
+          detail: validStructure
+            ? `فحص آمن بدون تعديل الإنتاج: ${shorts.length} شورت سليم البنية (${ms}ms)`
+            : "يوجد سجل شورت ببنية غير مكتملة",
         };
       },
     },

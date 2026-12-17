@@ -10,7 +10,6 @@ import Layout from './components/Layout';
 import { Component, useEffect, lazy, Suspense, useState } from 'react';
 import { loadSettings } from '@/lib/settingsStore';
 import { initThemeEngine } from '@/lib/themeEngine';
-import { base44 } from '@/api/base44Client';
 import { syncPendingFavorites } from '@/lib/offlineSync';
 import { getAccountEmail } from '@/lib/activeUser';
 import { startContentSyncEngine } from '@/lib/contentSyncEngine';
@@ -32,14 +31,15 @@ try {
   }
 } catch (e) {}
 
-// Eagerly import core primary navigation tabs for zero-latency tab switching
+// Eagerly import Home for instant initial paint; lazy-load all other routes & heavy overlays
 import Home from './pages/Home';
-import Books from './pages/Books';
-import Videos from './pages/Videos';
-import Favorites from './pages/Favorites';
-import Settings from './pages/Settings';
-import DarAlUloomSplash from './components/splash/DarAlUloomSplash';
-import FloatingBackgroundAudioBar from './components/probook/FloatingBackgroundAudioBar';
+
+const Books = lazy(() => import('./pages/Books'));
+const Videos = lazy(() => import('./pages/Videos'));
+const Favorites = lazy(() => import('./pages/Favorites'));
+const Settings = lazy(() => import('./pages/Settings'));
+const DarAlUloomSplash = lazy(() => import('./components/splash/DarAlUloomSplash'));
+const FloatingBackgroundAudioBar = lazy(() => import('./components/probook/FloatingBackgroundAudioBar'));
 
 // Lazy-load heavy reader, detail views, auth, settings sub-pages, and admin tools
 const BookDetails = lazy(() => import('./pages/BookDetails'));
@@ -55,7 +55,6 @@ const SecurityPrivacyPage = lazy(() => import('./pages/settings/SecurityPrivacyP
 const Admin = lazy(() => import('./pages/Admin'));
 const DevPanel = lazy(() => import('./pages/DevPanel'));
 const SplashPreview = lazy(() => import('./pages/SplashPreview'));
-const MeetRoutes = lazy(() => import('./meet/MeetRoutes'));
 
 const PageLoader = () => (
   <div className="min-h-[60vh] w-full max-w-6xl mx-auto px-4 pt-6">
@@ -127,32 +126,62 @@ function ScrollToTop() {
   return null;
 }
 
-
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
-  const [splashDone, setSplashDone] = useState(
-    () => { try { return sessionStorage.getItem('dar_splash_shown') === '1'; } catch { return false; } }
+  const { user, authChecked, authError, navigateToLogin } = useAuth();
+  const [splashDone, setSplashDone] = useState(() => {
+    try {
+      // Skip duplicate web splash on Capacitor native Android (native splashscreen already runs)
+      if (typeof window !== "undefined" && window.Capacitor?.isNativePlatform?.()) {
+        return true;
+      }
+      return sessionStorage.getItem('dar_splash_shown') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [audioBarMounted, setAudioBarMounted] = useState(() =>
+    Boolean(typeof window !== "undefined" && window.__dauReaderAudioActivated)
   );
 
+  // Mount FloatingBackgroundAudioBar lazily ONLY once the user actually activates reader audio
   useEffect(() => {
-    base44.auth.me()
-      .then((u) => {
-        if (u) syncPendingFavorites(getAccountEmail(u)).catch(() => {});
-        return loadSettings(u?.email);
-      })
-      .catch(() => loadSettings())
-      .finally(() => initThemeEngine());
+    if (audioBarMounted) return;
+    const onActivate = () => setAudioBarMounted(true);
+    window.addEventListener("dau:reader-audio-active", onActivate, { once: true });
+    return () => window.removeEventListener("dau:reader-audio-active", onActivate);
+  }, [audioBarMounted]);
+
+  // Warm the Books route chunk during idle time for instant navigation
+  useEffect(() => {
+    const idleCb = typeof window !== "undefined" && window.requestIdleCallback
+      ? window.requestIdleCallback(() => { import('./pages/Books').catch(() => {}); }, { timeout: 2500 })
+      : setTimeout(() => { import('./pages/Books').catch(() => {}); }, 1800);
+    return () => {
+      if (typeof window !== "undefined" && window.cancelIdleCallback) {
+        window.cancelIdleCallback(idleCb);
+      } else {
+        clearTimeout(idleCb);
+      }
+    };
   }, []);
 
+  useEffect(() => {
+    if (!authChecked) return;
+    if (user) {
+      syncPendingFavorites(getAccountEmail(user)).catch(() => {});
+    }
+    loadSettings(user?.email)
+      .catch(() => loadSettings())
+      .finally(() => initThemeEngine());
+  }, [authChecked, user?.email]);
+
   // Start the smart content sync engine (replaces manual fullSync calls)
-  // — syncs on app open, every 5 min, on "online", and on tab focus
   useEffect(() => {
     const cleanup = startContentSyncEngine();
     return cleanup;
   }, []);
 
-  // Cloud account backup — restores the user's data (avatar, favorites,
-  // reading progress, watched videos) automatically after a fresh install
+  // Cloud account backup — restores user data automatically after a fresh install
   useEffect(() => {
     const cleanup = startAccountSyncEngine();
     return cleanup;
@@ -170,12 +199,14 @@ const AuthenticatedApp = () => {
   return (
     <>
     {!splashDone && (
-      <DarAlUloomSplash
-        onComplete={() => {
-          try { sessionStorage.setItem('dar_splash_shown', '1'); } catch {}
-          setSplashDone(true);
-        }}
-      />
+      <Suspense fallback={null}>
+        <DarAlUloomSplash
+          onComplete={() => {
+            try { sessionStorage.setItem('dar_splash_shown', '1'); } catch {}
+            setSplashDone(true);
+          }}
+        />
+      </Suspense>
     )}
     <ScrollToTop />
     <SyncStatusBadge />
@@ -200,7 +231,6 @@ const AuthenticatedApp = () => {
           <Route path="/read" element={<ReadBook />} />
           <Route path="/read/:id" element={<ReadBook />} />
           <Route path="/videos" element={<Videos />} />
-          <Route path="/meet/*" element={<MeetRoutes />} />
           <Route path="/about" element={<About />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/login" element={<VerifyEmail />} />
@@ -209,8 +239,12 @@ const AuthenticatedApp = () => {
           <Route path="*" element={<PageNotFound />} />
         </Route>
       </Routes>
-      <FloatingBackgroundAudioBar />
     </Suspense>
+    {audioBarMounted && (
+      <Suspense fallback={null}>
+        <FloatingBackgroundAudioBar />
+      </Suspense>
+    )}
     </>);
 
 };

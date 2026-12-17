@@ -5275,10 +5275,7 @@ export async function verifyQuranBatchClient(
 
   if (uncachedPayload.length === 0) return results;
 
-  const batchEndpoints =
-    typeof window !== "undefined" && window.location?.origin
-      ? getApiCandidateUrls("/api/reader/verify-quran-batch")
-      : ["http://localhost:3000/api/reader/verify-quran-batch"];
+  const batchEndpoints = getApiCandidateUrls("/api/reader/verify-quran-batch");
   for (const endpoint of batchEndpoints) {
     try {
       const res = await fetch(endpoint, {
@@ -5338,10 +5335,7 @@ export async function verifyQuranVerseClient(
     return cached;
   }
 
-  const singleEndpoints =
-    typeof window !== "undefined" && window.location?.origin
-      ? getApiCandidateUrls("/api/reader/verify-quran")
-      : ["http://localhost:3000/api/reader/verify-quran"];
+  const singleEndpoints = getApiCandidateUrls("/api/reader/verify-quran");
   for (const endpoint of singleEndpoints) {
     try {
       const res = await fetch(endpoint, {

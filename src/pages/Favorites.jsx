@@ -1,12 +1,13 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Heart, BookOpen, Video, Search, X, Compass } from "lucide-react";
 import BookCard from "../components/BookCard";
 import VideoCard from "@/components/VideoCard";
-import VideoPlayer from "@/components/VideoPlayer";
-import ShortsPlayerModal from "@/components/ShortsPlayerModal";
 import { SkeletonGrid } from "../components/Skeleton";
+
+const VideoPlayer = lazy(() => import("@/components/VideoPlayer"));
+const ShortsPlayerModal = lazy(() => import("@/components/ShortsPlayerModal"));
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
 import { getBooks, getVideos, getVideoChannels, getFavoriteIds, toggleFavorite } from "@/lib/offlineSync";
@@ -24,7 +25,7 @@ import { toast } from "sonner";
 export default function Favorites() {
   const t = useT();
   const [books, setBooks] = useState([]);
-  const [favoriteIds, setFavoriteIds] = useState([]);
+  const [, setFavoriteIds] = useState([]);
   const [videos, setVideos] = useState([]);
   const [channels, setChannels] = useState([]);
   const [videoFavIds, setVideoFavIds] = useState([]);
@@ -172,8 +173,6 @@ export default function Favorites() {
       </div>
     );
   }
-
-  const hasAnyFavorites = books.length > 0 || favoriteVideos.length > 0;
 
   return (
     <PullToRefresh
@@ -351,27 +350,31 @@ export default function Favorites() {
 
         {/* Modal Video Player for Normal Videos */}
         {playingVideo && (
-          <VideoPlayer
-            video={playingVideo}
-            onClose={() => setPlayingVideo(null)}
-            allVideos={filteredVideos.filter(
-              (v) => v.video_type !== "short" && !v.youtube_url?.includes("/shorts/")
-            )}
-            isFav={videoFavIds.includes(playingVideo.id)}
-            onToggleFav={(vid) => handleToggleVideoFav(typeof vid === "string" ? vid : vid?.id)}
-          />
+          <Suspense fallback={null}>
+            <VideoPlayer
+              video={playingVideo}
+              onClose={() => setPlayingVideo(null)}
+              allVideos={filteredVideos.filter(
+                (v) => v.video_type !== "short" && !v.youtube_url?.includes("/shorts/")
+              )}
+              isFav={videoFavIds.includes(playingVideo.id)}
+              onToggleFav={(vid) => handleToggleVideoFav(typeof vid === "string" ? vid : vid?.id)}
+            />
+          </Suspense>
         )}
 
         {/* Shorts Player Modal */}
         {playingShort && (
-          <ShortsPlayerModal
-            initialVideo={playingShort}
-            shortsList={allShorts.length > 0 ? allShorts : [playingShort]}
-            channels={channels}
-            favSet={new Set(videoFavIds)}
-            onToggleFav={(vid) => handleToggleVideoFav(typeof vid === "string" ? vid : vid?.id)}
-            onClose={() => setPlayingShort(null)}
-          />
+          <Suspense fallback={null}>
+            <ShortsPlayerModal
+              initialVideo={playingShort}
+              shortsList={allShorts.length > 0 ? allShorts : [playingShort]}
+              channels={channels}
+              favSet={new Set(videoFavIds)}
+              onToggleFav={(vid) => handleToggleVideoFav(typeof vid === "string" ? vid : vid?.id)}
+              onClose={() => setPlayingShort(null)}
+            />
+          </Suspense>
         )}
       </div>
     </PullToRefresh>

@@ -138,9 +138,9 @@ export default function DarAlUloomSplash({
       if (isCancelled) return;
       setAssetsReady(true);
 
-      // Full 6-stage assembly completes at ~2980ms, then holds briefly and glides out smoothly
-      const exitStartMs = prefersReducedMotion ? 900 : previewMode ? 3250 : 2980;
-      const completeMs = prefersReducedMotion ? 1250 : previewMode ? 3680 : 3380;
+      // Fast startup reveal on normal sessions; full extended showcase in previewMode
+      const exitStartMs = prefersReducedMotion ? 700 : previewMode ? 3250 : 1550;
+      const completeMs = prefersReducedMotion ? 1000 : previewMode ? 3680 : 1950;
 
       // Stage 6: Smooth dimensional glide & fade transition into the Home page
       schedule(() => {

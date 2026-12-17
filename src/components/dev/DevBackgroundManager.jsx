@@ -20,6 +20,7 @@ import HeroBanner from "@/components/HeroBanner";
 import UserLayer, { USER_LAYER_EFFECTS } from "@/components/hero/UserLayer";
 import MediaLayer, { BLEND_MODES, MOTIONS } from "@/components/hero/MediaLayer";
 import AiLayerStudio from "@/components/dev/AiLayerStudio";
+import { sanitizeHtml } from "@/lib/sanitizeHtml";
 
 // ── Background types ──────────────────────────────────────────────────────────
 const BG_TYPES = [
@@ -645,7 +646,7 @@ export default function DevBackgroundManager() {
                     ? <MediaLayer cfg={layerForm} />
                     : layerForm.source === "ai"
                       ? (layerForm.html
-                          ? <div className="absolute inset-0" dangerouslySetInnerHTML={{ __html: layerForm.html }} />
+                          ? <div className="absolute inset-0" dangerouslySetInnerHTML={{ __html: sanitizeHtml(layerForm.html) }} />
                           : <p className="absolute inset-0 flex items-center justify-center text-[11px] text-white/60">المعاينة تظهر بعد إنشاء التأثير</p>)
                       : <UserLayer cfg={layerForm} />}
                 </div>

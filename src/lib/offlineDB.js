@@ -111,12 +111,48 @@ function openDB() {
 }
 
 const _memPdfs = new Map();
+const MAX_MEM_PDFS = 2;
+const MAX_MEM_PDF_BYTES = 40 * 1024 * 1024; // 40 MB RAM cap for in-memory PDF cache
+function _putMemPdfBounded(url, rec) {
+  if (!url || !rec) return;
+  const bytes = Number(rec.size || rec.buffer?.byteLength || 0);
+  if (bytes > MAX_MEM_PDF_BYTES) {
+    // Keep very large PDFs in IndexedDB only — never pin >40MB buffers in JS heap
+    _memPdfs.delete(url);
+    return;
+  }
+  _memPdfs.delete(url);
+  _memPdfs.set(url, rec);
+  let totalBytes = 0;
+  for (const v of _memPdfs.values()) {
+    totalBytes += Number(v?.size || v?.buffer?.byteLength || 0);
+  }
+  while (_memPdfs.size > MAX_MEM_PDFS || totalBytes > MAX_MEM_PDF_BYTES) {
+    const oldestKey = _memPdfs.keys().next().value;
+    if (!oldestKey || oldestKey === url) break;
+    const evicted = _memPdfs.get(oldestKey);
+    totalBytes -= Number(evicted?.size || evicted?.buffer?.byteLength || 0);
+    _memPdfs.delete(oldestKey);
+  }
+}
+
 const _memBooks = new Map();
 const _memVideos = new Map();
 const _memChannels = new Map();
 const _memSocial = new Map();
 const _memSettings = new Map();
 const _memVideoBlobs = new Map();
+const MAX_MEM_VIDEO_BLOBS = 1;
+function _putMemVideoBlobBounded(key, rec) {
+  if (!key || !rec) return;
+  _memVideoBlobs.delete(key);
+  while (_memVideoBlobs.size >= MAX_MEM_VIDEO_BLOBS) {
+    const oldestKey = _memVideoBlobs.keys().next().value;
+    if (!oldestKey) break;
+    _memVideoBlobs.delete(oldestKey);
+  }
+  _memVideoBlobs.set(key, rec);
+}
 
 function withIdbTimeout(promise, ms = 1200, fallbackValue = undefined) {
   return Promise.race([
@@ -353,7 +389,7 @@ export function isLikelyPdfBuffer(buffer) {
 export async function cachePdf(url, buffer, bookId, title) {
   if (!url || !buffer || !isLikelyPdfBuffer(buffer)) return;
   const rec = { url, buffer, bookId, title, size: buffer.byteLength, date: Date.now() };
-  _memPdfs.set(url, rec);
+  _putMemPdfBounded(url, rec);
   return withIdbTimeout(
     (async () => {
       try {
@@ -370,7 +406,10 @@ export async function getCachedPdf(url) {
   if (!url) return null;
   if (_memPdfs.has(url)) {
     const m = _memPdfs.get(url);
-    if (isLikelyPdfBuffer(m?.buffer)) return m;
+    if (isLikelyPdfBuffer(m?.buffer)) {
+      _putMemPdfBounded(url, m);
+      return m;
+    }
     _memPdfs.delete(url);
   }
   return withIdbTimeout(
@@ -379,7 +418,7 @@ export async function getCachedPdf(url) {
         const store = await tx("pdfs");
         const rec = await reqAsPromise(store.get(url));
         if (rec && isLikelyPdfBuffer(rec.buffer)) {
-          _memPdfs.set(url, rec);
+          _putMemPdfBounded(url, rec);
           return rec;
         }
         return null;
@@ -399,11 +438,8 @@ export async function getAllCachedPdfs() {
         const store = await tx("pdfs");
         const list = await reqAsPromise(store.getAll());
         if (Array.isArray(list) && list.length > 0) {
-          const validList = list.filter((rec) => rec?.url && isLikelyPdfBuffer(rec?.buffer));
-          for (const rec of validList) {
-            _memPdfs.set(rec.url, rec);
-          }
-          return validList;
+          // Do NOT hydrate all PDF ArrayBuffers into _memPdfs RAM cache when listing!
+          return list.filter((rec) => rec?.url && isLikelyPdfBuffer(rec?.buffer));
         }
         return Array.from(_memPdfs.values()).filter((rec) => isLikelyPdfBuffer(rec?.buffer));
       } catch {
@@ -524,9 +560,30 @@ export async function getAllCachedImages() {
   );
 }
 
+const MAX_IMAGE_BLOB_URLS = 120;
+const _imageBlobUrlCache = new Map();
+
 export async function getCachedImageBlobUrl(url) {
+  if (!url) return null;
+  if (_imageBlobUrlCache.has(url)) {
+    const existing = _imageBlobUrlCache.get(url);
+    _imageBlobUrlCache.delete(url);
+    _imageBlobUrlCache.set(url, existing);
+    return existing;
+  }
   const rec = await getCachedImage(url);
-  return rec && rec.blob ? URL.createObjectURL(rec.blob) : null;
+  if (!rec || !rec.blob) return null;
+  const blobUrl = URL.createObjectURL(rec.blob);
+  _imageBlobUrlCache.set(url, blobUrl);
+  while (_imageBlobUrlCache.size > MAX_IMAGE_BLOB_URLS) {
+    const oldestKey = _imageBlobUrlCache.keys().next().value;
+    const oldestUrl = _imageBlobUrlCache.get(oldestKey);
+    _imageBlobUrlCache.delete(oldestKey);
+    try {
+      if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+    } catch {}
+  }
+  return blobUrl;
 }
 
 // ─── Favorites (offline) ──────────────────────────────────────────────────────
@@ -766,31 +823,53 @@ function setSavedOfflineVideoIds(ids) {
 
 export async function getOfflineVideoRecord(videoId) {
   if (!videoId) return null;
-  if (_memVideoBlobs.has(String(videoId))) return _memVideoBlobs.get(String(videoId));
+  const key = String(videoId);
+  if (_memVideoBlobs.has(key)) return _memVideoBlobs.get(key);
   return withIdbTimeout(
     (async () => {
       try {
         const store = await tx("video_blobs");
         const rec =
           (await reqAsPromise(store.get(videoId))) ||
-          (await reqAsPromise(store.get(String(videoId)))) ||
+          (await reqAsPromise(store.get(key))) ||
           null;
-        if (rec) _memVideoBlobs.set(String(videoId), rec);
+        if (rec) _putMemVideoBlobBounded(key, rec);
         return rec;
       } catch {
-        return _memVideoBlobs.get(String(videoId)) || null;
+        return _memVideoBlobs.get(key) || null;
       }
     })(),
     1000,
-    _memVideoBlobs.get(String(videoId)) || null
+    _memVideoBlobs.get(key) || null
   );
 }
 
+const MAX_VIDEO_BLOB_URLS = 8;
+const _videoBlobUrlCache = new Map();
+
 export async function getOfflineVideoBlobUrl(videoId) {
+  const key = String(videoId || "");
+  if (!key) return null;
   const rec = await getOfflineVideoRecord(videoId);
   if (rec && rec.blob instanceof Blob && rec.blob.size > 0) {
+    let blobUrl = _videoBlobUrlCache.get(key);
+    if (blobUrl) {
+      _videoBlobUrlCache.delete(key);
+      _videoBlobUrlCache.set(key, blobUrl);
+    } else {
+      blobUrl = URL.createObjectURL(rec.blob);
+      _videoBlobUrlCache.set(key, blobUrl);
+      while (_videoBlobUrlCache.size > MAX_VIDEO_BLOB_URLS) {
+        const oldestKey = _videoBlobUrlCache.keys().next().value;
+        const oldestUrl = _videoBlobUrlCache.get(oldestKey);
+        _videoBlobUrlCache.delete(oldestKey);
+        try {
+          if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+        } catch {}
+      }
+    }
     return {
-      blobUrl: URL.createObjectURL(rec.blob),
+      blobUrl,
       mimeType: rec.mimeType || "video/mp4",
       size: rec.size || rec.blob.size,
       record: rec,
@@ -799,9 +878,25 @@ export async function getOfflineVideoBlobUrl(videoId) {
   return null;
 }
 
+export function revokeAllCachedBlobUrls() {
+  for (const url of _imageBlobUrlCache.values()) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  _imageBlobUrlCache.clear();
+  for (const url of _videoBlobUrlCache.values()) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  _videoBlobUrlCache.clear();
+}
+
 export async function removeVideoFromOffline(videoId) {
   if (!videoId) return;
-  _memVideoBlobs.delete(String(videoId));
+  const key = String(videoId);
+  _memVideoBlobs.delete(key);
+  if (_videoBlobUrlCache.has(key)) {
+    try { URL.revokeObjectURL(_videoBlobUrlCache.get(key)); } catch {}
+    _videoBlobUrlCache.delete(key);
+  }
   await withIdbTimeout(
     (async () => {
       try {
@@ -917,7 +1012,7 @@ export async function downloadVideoForOffline(video, onProgress) {
     size: videoBlob ? videoBlob.size : 0,
     date: Date.now(),
   };
-  _memVideoBlobs.set(vidKey, record);
+  _putMemVideoBlobBounded(vidKey, record);
   await withIdbTimeout(
     (async () => {
       try {

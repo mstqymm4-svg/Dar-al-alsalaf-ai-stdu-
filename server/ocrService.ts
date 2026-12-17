@@ -21,7 +21,6 @@
  *    - `words`: Structured word tokens with individual bounding boxes and confidence scores
  */
 
-import { GoogleGenAI, Type } from "@google/genai";
 import Tesseract from "tesseract.js";
 
 // ─── Coordinate & Cleaned JSON Interfaces for the UI Layer ───
@@ -204,15 +203,6 @@ const SORTED_KNOWN_WORDS_SERVER = [...KNOWN_WORDS_SERVER_LIST]
 
 const DUAL_JOINING_SERVER_REGEX = /^[بپتٹثجچحخسشصضطظعغفقکكگلمنہهھیيئ]$/;
 const SINGLE_LETTER_SERVER_REGEX = /^[\u0600-\u06FF\u0750-\u077F][\u064B-\u065F\u0670]*$/;
-
-function getAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
-}
 
 // ─── Coordinate Conversion Helpers ───
 

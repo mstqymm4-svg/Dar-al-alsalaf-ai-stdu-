@@ -39,16 +39,48 @@ export default function DevBackup() {
     toast.success(`تم تصدير ${books.length} كتاب ✓`);
   };
 
+  const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+  const isSafeImportUrl = (raw) => {
+    const s = String(raw || "").trim();
+    if (!s) return true;
+    if (s.startsWith("/") || s.startsWith("firestore://")) return true;
+    try {
+      const u = new URL(s);
+      return u.protocol === "https:" || u.protocol === "http:";
+    } catch {
+      return false;
+    }
+  };
+
   const handleImportSettings = (e) => {
     const file = e.target.files[0]; if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error("حجم ملف الإعدادات يتجاوز الحد المسموح (2MB)");
+      return;
+    }
     setImporting(true);
     const reader = new FileReader();
     reader.onload = async (ev) => {
       try {
         if (typeof ev.target?.result !== "string") throw new Error("Invalid file");
         const parsed = JSON.parse(ev.target.result);
-        const settings = parsed.data || parsed;
-        setSettings(settings);
+        const rawSettings = parsed?.data || parsed;
+        if (!rawSettings || typeof rawSettings !== "object" || Array.isArray(rawSettings)) {
+          throw new Error("Invalid settings object");
+        }
+        const safeSettings = {};
+        for (const [k, v] of Object.entries(rawSettings)) {
+          if (!k || FORBIDDEN_KEYS.has(k) || !/^[a-zA-Z0-9_.-]{1,80}$/.test(k)) continue;
+          if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") continue;
+          const strVal = String(v);
+          if (strVal.length > 50000) continue;
+          if (k.endsWith("_url") && !isSafeImportUrl(strVal)) continue;
+          safeSettings[k] = strVal;
+        }
+        if (Object.keys(safeSettings).length === 0) {
+          throw new Error("No valid settings found");
+        }
+        setSettings(safeSettings);
         const res = await flushAllPendingSettings();
         if (res.ok) toast.success("تم استيراد الإعدادات وحفظها سحابياً ✓");
         else toast.warning("تم الاستيراد محلياً — تعذر الحفظ السحابي");
@@ -60,17 +92,38 @@ export default function DevBackup() {
 
   const handleImportBooks = (e) => {
     const file = e.target.files[0]; if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("حجم ملف الكتب يتجاوز الحد المسموح (5MB)");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = async (ev) => {
       try {
         if (typeof ev.target?.result !== "string") throw new Error("Invalid file");
         const parsed = JSON.parse(ev.target.result);
-        const books = parsed.data || parsed;
-        if (!Array.isArray(books)) { toast.error("ملف غير صحيح"); return; }
+        const books = parsed?.data || parsed;
+        if (!Array.isArray(books) || books.length > 500) { toast.error("ملف غير صحيح"); return; }
         let count = 0;
         for (const book of books) {
-          const { id, created_date, updated_date, created_by_id, ...data } = book;
-          await base44.entities.Book.create(data);
+          if (!book || typeof book !== "object" || Array.isArray(book)) continue;
+          const title = String(book.title || "").trim().slice(0, 300);
+          if (!title) continue;
+          if (!isSafeImportUrl(book.cover_image) || !isSafeImportUrl(book.pdf_url)) continue;
+          const safeBook = {
+            title,
+            author: String(book.author || "").trim().slice(0, 200),
+            category: String(book.category || "").trim().slice(0, 100),
+            description: String(book.description || "").trim().slice(0, 5000),
+            cover_image: String(book.cover_image || "").trim().slice(0, 2000),
+            pdf_url: String(book.pdf_url || "").trim().slice(0, 2000),
+            language: String(book.language || "ar").trim().slice(0, 20),
+            status: book.status === "draft" ? "draft" : "published",
+            is_featured: Boolean(book.is_featured),
+          };
+          if (typeof book.pages_count === "number" && Number.isFinite(book.pages_count)) {
+            safeBook.pages_count = Math.max(0, Math.min(50000, Math.floor(book.pages_count)));
+          }
+          await base44.entities.Book.create(safeBook);
           count++;
         }
         toast.success(`تم استيراد ${count} كتاب ✓`);

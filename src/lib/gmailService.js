@@ -1,13 +1,16 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  auth,
+  browserPopupRedirectResolver,
+  markRedirectSignInPending,
+  consumeRedirectSignInPending,
+} from '@/lib/firebaseApp';
 import { getCurrentT } from '@/lib/i18n';
 
 export const SCOPES = [
@@ -28,9 +31,6 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/gmail.settings.basic',
   'https://www.googleapis.com/auth/gmail.settings.sharing',
 ];
-
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 provider.addScope('https://www.googleapis.com/auth/userinfo.email');
@@ -96,23 +96,25 @@ function isEmbeddedNativeWebView() {
 
 // Initialize auth state listener. Call this on app load.
 export const initAuth = (onAuthSuccess, onAuthFailure) => {
-  getRedirectResult(auth)
-    .then((result) => {
-      if (result) {
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        if (credential?.accessToken) {
-          cachedAccessToken = credential.accessToken;
+  if (consumeRedirectSignInPending('gmail')) {
+    getRedirectResult(auth, browserPopupRedirectResolver)
+      .then((result) => {
+        if (result) {
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (credential?.accessToken) {
+            cachedAccessToken = credential.accessToken;
+          }
+          currentGoogleUser = result.user;
+          notifyListeners();
+          if (cachedAccessToken && onAuthSuccess) {
+            onAuthSuccess(result.user, cachedAccessToken);
+          }
         }
-        currentGoogleUser = result.user;
-        notifyListeners();
-        if (cachedAccessToken && onAuthSuccess) {
-          onAuthSuccess(result.user, cachedAccessToken);
-        }
-      }
-    })
-    .catch(() => {
-      // ignore redirect errors on boot
-    });
+      })
+      .catch(() => {
+        // ignore redirect errors on boot
+      });
+  }
 
   return onAuthStateChanged(auth, async (user) => {
     currentGoogleUser = user;
@@ -142,7 +144,7 @@ export const googleSignIn = async () => {
     isSigningIn = true;
     let result;
     try {
-      result = await signInWithPopup(auth, provider);
+      result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
     } catch (firstErr) {
       const firstCode = firstErr?.code || '';
       if (
@@ -156,7 +158,7 @@ export const googleSignIn = async () => {
       basicProvider.addScope('https://www.googleapis.com/auth/userinfo.email');
       basicProvider.addScope('https://www.googleapis.com/auth/userinfo.profile');
       basicProvider.setCustomParameters({ prompt: 'select_account' });
-      result = await signInWithPopup(auth, basicProvider);
+      result = await signInWithPopup(auth, basicProvider, browserPopupRedirectResolver);
     }
 
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -181,7 +183,8 @@ export const googleSignIn = async () => {
       (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
     ) {
       try {
-        await signInWithRedirect(auth, provider);
+        markRedirectSignInPending('gmail');
+        await signInWithRedirect(auth, provider, browserPopupRedirectResolver);
         return null;
       } catch {
         throw createCodedError(t.gmailErrPopupBlocked, 'POPUP_BLOCKED');
