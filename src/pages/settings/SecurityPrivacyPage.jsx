@@ -536,12 +536,6 @@ export default function SecurityPrivacyPage() {
                   } catch {}
                   await loadSecurityData();
                 }}
-                onEmailUnlinked={async () => {
-                  setAccountEmail("");
-                  setAccountEmailState("");
-                  setShowEmailVerify(false);
-                  await loadSecurityData();
-                }}
               />
             </div>
           )}

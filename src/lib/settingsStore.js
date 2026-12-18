@@ -129,6 +129,7 @@ const VISITOR_THEME_COLOR_KEYS = new Set([
   "theme_preset",
   "color_preset_id",
   "color_primary",
+  "color_button",
   "color_accent",
   "color_bg",
   "color_fg",
@@ -138,6 +139,15 @@ const VISITOR_THEME_COLOR_KEYS = new Set([
   "color_border",
   "color_secondary",
   "color_destructive",
+  "color_dark_bg",
+  "color_dark_fg",
+  "color_dark_primary",
+  "color_dark_secondary",
+  "color_dark_accent",
+  "color_dark_card",
+  "color_dark_border",
+  "color_dark_button",
+  "offline_mode",
 ]);
 
 function isVisitorLocalThemeChange(key) {
@@ -712,7 +722,7 @@ function flushSave(key) {
 export async function flushAllPendingSettings() {
   const dirty = readDirtyMap();
   Object.entries(dirty).forEach(([k, v]) => {
-    if (USER_LOCAL_PREF_KEYS.has(k)) {
+    if (USER_LOCAL_PREF_KEYS.has(k) || isVisitorLocalThemeChange(k)) {
       clearDirtyKey(k);
       return;
     }
@@ -938,6 +948,9 @@ export function setSettings(obj) {
 export async function loadSettings(userEmail) {
   _userEmail = userEmail || "";
   USER_LOCAL_PREF_KEYS.forEach((k) => clearDirtyKey(k));
+  Object.keys(readDirtyMap()).forEach((k) => {
+    if (isVisitorLocalThemeChange(k)) clearDirtyKey(k);
+  });
 
   // 1. Apply localStorage immediately (fast path before DB resolves)
   const cached = ls.getAll();

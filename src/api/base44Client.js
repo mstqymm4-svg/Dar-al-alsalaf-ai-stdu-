@@ -2254,7 +2254,7 @@ function createPublicCatalogEntity({
       }
 
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isOnline && !isWriteQuotaExhausted()) {
+      if (isOnline && !serverRes?.ok && !isWriteQuotaExhausted()) {
         throw new Error("تعذر حفظ التعديلات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
       }
 

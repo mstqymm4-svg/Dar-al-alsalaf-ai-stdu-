@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Mail, CheckCircle2, ShieldCheck, Loader2, RefreshCw, AlertCircle, ArrowLeft, KeyRound, Sparkles, X, Lock } from "lucide-react";
+import { Mail, Loader2, RefreshCw, AlertCircle, ArrowLeft, KeyRound, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
 import { fetchApiJson, IS_NATIVE_APP } from "@/lib/apiBase";
@@ -9,19 +9,18 @@ import { setAccountEmail } from "@/lib/activeUser";
 /**
  * EmailVerification Component
  * Full-featured OTP Email Verification with 6-digit boxes, countdown,
- * attempt counter, instant verification helper, and 6-language + all-device support.
+ * attempt counter, and 6-language + all-device support.
  */
-export default function EmailVerification({ userEmail = "", onEmailVerified, onEmailUnlinked }) {
+export default function EmailVerification({ userEmail = "", onEmailVerified }) {
   const t = useT();
   const [emailInput, setEmailInput] = useState(userEmail || "");
-  const [step, setStep] = useState("input"); // 'input' | 'otp' | 'verified'
+  const [step, setStep] = useState("input"); // 'input' | 'otp'
   const [otpDigits, setOtpDigits] = useState(["", "", "", "", "", ""]);
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
   const [remainingAttempts, setRemainingAttempts] = useState(5);
-  const [verifiedEmail, setVerifiedEmail] = useState("");
   const [otpToken, setOtpToken] = useState("");
 
   const inputRefs = useRef([]);
@@ -30,14 +29,7 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
     const normalizedProp = (userEmail || "").toLowerCase().trim();
     if (normalizedProp && normalizedProp !== "guest@local") {
       setEmailInput((prev) => prev || normalizedProp);
-      const val = localStorage.getItem(`email_verified_${normalizedProp}`);
-      const isAlreadyVerified = val === "true" || val === "1";
-      if (isAlreadyVerified) {
-        setVerifiedEmail(normalizedProp);
-        setStep("verified");
-      }
     } else if (!normalizedProp) {
-      setVerifiedEmail("");
       setStep("input");
     }
   }, [userEmail]);
@@ -63,8 +55,7 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
     try {
       await base44.auth.signInWithVerifiedEmail(targetEmail);
     } catch {}
-    setVerifiedEmail(targetEmail);
-    setStep("verified");
+    setStep("input");
     toast.success(t.evSuccess);
     if (onEmailVerified) {
       onEmailVerified(targetEmail);
@@ -207,8 +198,7 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
       try {
         await base44.auth.signInWithVerifiedEmail(targetEmail);
       } catch {}
-      setVerifiedEmail(targetEmail);
-      setStep("verified");
+      setStep("input");
       toast.success(t.evSuccess || "تم توثيق البريد الإلكتروني بنجاح ✓");
       if (onEmailVerified) {
         onEmailVerified(targetEmail);
@@ -291,38 +281,13 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
     }
   };
 
-  const handleUnlinkEmail = () => {
-    if (verifiedEmail) {
-      try {
-        localStorage.removeItem(`email_verified_${verifiedEmail}`);
-      } catch {}
-    }
-    setVerifiedEmail("");
-    setOtpDigits(["", "", "", "", "", ""]);
-    setErrorMsg("");
-    setStep("input");
-    if (onEmailUnlinked) {
-      onEmailUnlinked();
-    }
-  };
-
   return (
     <div className="rounded-2xl p-4 sm:p-5 bg-card border border-border shadow-sm transition-all">
       {/* Top Header */}
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <div className="flex items-center gap-3 min-w-0">
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${
-              step === "verified"
-                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
-                : "bg-primary/15 text-primary border border-primary/25"
-            }`}
-          >
-            {step === "verified" ? (
-              <ShieldCheck className="w-5 h-5" />
-            ) : (
-              <Mail className="w-5 h-5" />
-            )}
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-sm bg-primary/15 text-primary border border-primary/25">
+            <Mail className="w-5 h-5" />
           </div>
           <div className="min-w-0">
             <h4 className="text-sm font-bold text-foreground truncate">
@@ -333,52 +298,7 @@ export default function EmailVerification({ userEmail = "", onEmailVerified, onE
             </p>
           </div>
         </div>
-
-        {step === "verified" && (
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            {t.verifiedSuccessBadge || "موثّق بنجاح"}
-          </span>
-        )}
       </div>
-
-      {/* STEP 3: VERIFIED STATE */}
-      {step === "verified" && (
-        <div className="rounded-xl p-3.5 sm:p-4 bg-emerald-500/10 border border-emerald-500/25 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-                <CheckCircle2 className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-muted-foreground">
-                  {t.linkedEmailTitle || "البريد الإلكتروني المرتبط"}
-                </p>
-                <p className="text-sm font-bold text-foreground truncate" dir="ltr">
-                  {verifiedEmail}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                <Lock className="w-3 h-3" />
-                {t.verifiedBadge || "موثّق"}
-              </span>
-              <button
-                type="button"
-                onClick={handleUnlinkEmail}
-                className="text-xs font-bold px-2.5 py-1 rounded-lg bg-background hover:bg-muted text-foreground border border-border transition-colors cursor-pointer"
-              >
-                {t.changeEmail || "تغيير البريد"}
-              </button>
-            </div>
-          </div>
-          <p className="text-[11px] leading-relaxed flex items-center gap-1.5 text-muted-foreground">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            {t.linkedAndProtected || "تم توثيق هذا البريد الإلكتروني بنجاح لحماية حسابك."}
-          </p>
-        </div>
-      )}
 
       {/* STEP 1: EMAIL INPUT */}
       {step === "input" && (
