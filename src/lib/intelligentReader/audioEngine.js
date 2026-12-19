@@ -2346,9 +2346,7 @@ class IntelligentAudioEngine {
     try {
       const title = this.book?.title || "القارئ الذكي — DAR AL TAWHID";
       const author = this.book?.author || "DAR AL TAWHID";
-      const cover =
-        this.book?.cover_image ||
-        "https://media.base44.com/images/public/69c8e483a69a0d215eee4ef7/54dd14ec4_generated_image.png";
+      const cover = this.book?.cover_image || "/assets/default-cover.jpg";
 
       navigator.mediaSession.metadata = new MediaMetadata({
         title: `${title} — صفحة ${this.pageNumber}`,

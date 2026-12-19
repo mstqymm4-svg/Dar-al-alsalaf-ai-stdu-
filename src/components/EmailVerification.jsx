@@ -46,22 +46,6 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((val || "").trim());
   };
 
-  const finalizeDirectVerification = async (targetEmail) => {
-    try {
-      localStorage.setItem(`email_verified_${targetEmail}`, "true");
-      localStorage.removeItem("dau_logged_out");
-    } catch {}
-    setAccountEmail(targetEmail);
-    try {
-      await base44.auth.signInWithVerifiedEmail(targetEmail);
-    } catch {}
-    setStep("input");
-    toast.success(t.evSuccess);
-    if (onEmailVerified) {
-      onEmailVerified(targetEmail);
-    }
-  };
-
   const requestServerOtp = async (targetEmail) => {
     const timeoutMs = IS_NATIVE_APP ? 5000 : 12000;
     return fetchApiJson(
@@ -110,22 +94,22 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
       }
 
       if (status === 429) {
-        const errText = t.otpRateLimited || t.sendFailed;
+        const errText = data?.error || t.otpRateLimited || t.sendFailed;
         setErrorMsg(errText);
         toast.error(errText);
         return;
       }
 
-      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
-        await finalizeDirectVerification(targetEmail);
-        return;
-      }
-
-      const errText = status === 400 ? t.invalidEmail : t.sendFailed;
+      const errText =
+        status === 400
+          ? t.invalidEmail
+          : data?.error || t.sendFailed || "تعذر إرسال رمز التحقق عبر الخادم حالياً.";
       setErrorMsg(errText);
       toast.error(errText);
     } catch {
-      await finalizeDirectVerification(targetEmail);
+      const errText = t.serverConnError || "تعذر الاتصال بالخادم، يرجى المحاولة مرة أخرى.";
+      setErrorMsg(errText);
+      toast.error(errText);
     } finally {
       setLoading(false);
     }
@@ -155,22 +139,19 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
       }
 
       if (status === 429) {
-        const errText = t.otpRateLimited || t.sendFailed;
+        const errText = data?.error || t.otpRateLimited || t.sendFailed;
         setErrorMsg(errText);
         toast.error(errText);
         return;
       }
 
-      if (IS_NATIVE_APP || data?.requiresGmailAuth || status === 401 || status >= 500) {
-        await finalizeDirectVerification(targetEmail);
-        return;
-      }
-
-      const errText = t.sendFailed;
+      const errText = data?.error || t.sendFailed || "تعذر إعادة إرسال رمز التحقق حالياً.";
       setErrorMsg(errText);
       toast.error(errText);
     } catch {
-      await finalizeDirectVerification(targetEmail);
+      const errText = t.serverConnError || "تعذر الاتصال بالخادم، يرجى المحاولة مرة أخرى.";
+      setErrorMsg(errText);
+      toast.error(errText);
     } finally {
       setLoading(false);
     }
@@ -189,22 +170,6 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
     const targetEmail = emailInput.toLowerCase().trim();
     setVerifying(true);
 
-    const finalizeVerifiedSuccess = async () => {
-      try {
-        localStorage.setItem(`email_verified_${targetEmail}`, "true");
-        localStorage.removeItem("dau_logged_out");
-      } catch {}
-      setAccountEmail(targetEmail);
-      try {
-        await base44.auth.signInWithVerifiedEmail(targetEmail);
-      } catch {}
-      setStep("input");
-      toast.success(t.evSuccess || "تم توثيق البريد الإلكتروني بنجاح ✓");
-      if (onEmailVerified) {
-        onEmailVerified(targetEmail);
-      }
-    };
-
     try {
       const { ok, data } = await fetchApiJson("/api/verify-otp", {
         method: "POST",
@@ -212,7 +177,7 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
         body: JSON.stringify({ email: targetEmail, otp: fullOtp, otpToken }),
       });
 
-      if (!ok || !data?.success) {
+      if (!ok || !data?.success || !data?.sessionToken) {
         const rawErr = String(data?.error || "");
         let errText = data?.error || t.invalidOtp || "رمز التحقق غير صحيح أو منتهي الصلاحية";
         if (rawErr.includes("منتهي") || rawErr.includes("انتهت")) {
@@ -230,7 +195,18 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
         return;
       }
 
-      await finalizeVerifiedSuccess();
+      try {
+        localStorage.setItem("dau_session_token", data.sessionToken);
+        localStorage.setItem(`email_verified_${targetEmail}`, "true");
+        localStorage.removeItem("dau_logged_out");
+      } catch {}
+      setAccountEmail(targetEmail);
+      await base44.auth.signInWithVerifiedEmail(targetEmail, "", { sessionToken: data.sessionToken });
+      setStep("input");
+      toast.success(t.evSuccess || "تم توثيق البريد الإلكتروني بنجاح ✓");
+      if (onEmailVerified) {
+        onEmailVerified(targetEmail);
+      }
     } catch {
       setErrorMsg(t.serverConnError || "تعذر الاتصال بالخادم، يرجى المحاولة مرة أخرى.");
       toast.error(t.serverConnError || "تعذر الاتصال بالخادم");

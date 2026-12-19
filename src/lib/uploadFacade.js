@@ -1,8 +1,9 @@
 /**
  * uploadFacade — unified upload entry point.
  *
- * Switches between Base44's Core.UploadFile and the independent backend's
- * /uploads endpoint based on INDEPENDENT_API_ENABLED.
+ * Switches between the local Firebase/Express upload adapter
+ * (`src/api/base44Client.js`) and the standalone backend's /uploads endpoint
+ * based on INDEPENDENT_API_ENABLED.
  *
  * Returns a normalized { file_url, url } so call sites can keep using
  * `const { file_url } = await uploads.upload({ file, kind })` regardless

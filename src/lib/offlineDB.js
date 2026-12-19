@@ -733,9 +733,37 @@ export async function clearAllCachedVideos() {
 }
 
 let _catalogPurgePromise = null;
+const FRESH_CATALOG_RESET_KEY = "dau_catalog_fresh_reset_v1";
 export async function purgeOldSeedMediaOnce() {
   if (_catalogPurgePromise) return _catalogPurgePromise;
-  _catalogPurgePromise = Promise.resolve();
+  _catalogPurgePromise = (async () => {
+    try {
+      if (typeof localStorage !== "undefined" && localStorage.getItem(FRESH_CATALOG_RESET_KEY) === "true") {
+        return;
+      }
+      _memBooks.clear();
+      _memVideos.clear();
+      _memChannels.clear();
+      _memSocial.clear();
+      for (const storeName of ["books", "videos", "channels", "social"]) {
+        await withIdbTimeout(
+          (async () => {
+            try {
+              const store = await tx(storeName, "readwrite");
+              store.clear();
+              await txDone(store);
+            } catch {}
+          })(),
+          1000
+        );
+      }
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(FRESH_CATALOG_RESET_KEY, "true");
+        localStorage.setItem("dau_books_initialized", "true");
+        localStorage.setItem("dau_videos_initialized", "true");
+      }
+    } catch {}
+  })();
   return _catalogPurgePromise;
 }
 

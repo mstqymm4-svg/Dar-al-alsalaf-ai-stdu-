@@ -17,7 +17,9 @@ function loadEnv() {
           if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
             val = val.slice(1, -1);
           }
-          process.env[key] = val;
+          if (process.env[key] === undefined) {
+            process.env[key] = val;
+          }
         }
       }
     }
@@ -73,7 +75,10 @@ function saveOtpStoreToDisk(map: Map<string, OtpRecord>) {
         obj[k] = v;
       }
     }
-    fs.writeFileSync(OTP_STORE_PATH, JSON.stringify(obj, null, 2), 'utf-8');
+    fs.writeFileSync(OTP_STORE_PATH, JSON.stringify(obj, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    try {
+      fs.chmodSync(OTP_STORE_PATH, 0o600);
+    } catch {}
   } catch (err) {
     console.warn('[OTP Service] Failed saving otp_store.json:', err);
   }
@@ -172,11 +177,11 @@ if (typeof cleanupTimer.unref === 'function') {
   cleanupTimer.unref();
 }
 
-// Helper to hash an OTP
+// Helper to HMAC-SHA256 hash an OTP using server secret (never plain unkeyed SHA-256)
 function hashOtp(email: string, otp: string): string {
   return crypto
-    .createHash('sha256')
-    .update(`${email.toLowerCase().trim()}:${otp}`)
+    .createHmac('sha256', getOtpTokenSecret())
+    .update(`${email.toLowerCase().trim()}:${otp.trim()}`)
     .digest('hex');
 }
 
@@ -414,16 +419,14 @@ function encodeMimeForGmailApi(options: {
     .replace(/=+$/, '');
 }
 
-let cachedOwnerGmailToken = '';
-
 async function sendMailViaGmailOAuthToken(
   accessToken: string,
   recipientEmail: string,
   subject: string,
   text: string,
   html: string
-): Promise<{ ok: boolean; sender?: string; verifiedViaGoogleOAuth?: boolean; mismatchEmail?: string; error?: string }> {
-  const cleanToken = (accessToken || cachedOwnerGmailToken || '').trim();
+): Promise<{ ok: boolean; sender?: string; mismatchEmail?: string; error?: string }> {
+  const cleanToken = (accessToken || '').trim();
   if (!cleanToken) {
     return { ok: false, error: 'Missing Google OAuth token' };
   }
@@ -434,19 +437,12 @@ async function sendMailViaGmailOAuthToken(
       headers: { Authorization: `Bearer ${cleanToken}` },
     });
     if (!userInfoRes.ok) {
-      if (cleanToken === cachedOwnerGmailToken) {
-        cachedOwnerGmailToken = '';
-      }
       return { ok: false, error: 'انتهت صلاحية جلسة Google، يرجى تسجيل الدخول مرة أخرى' };
     }
     const userInfo = (await userInfoRes.json()) as { email?: string; email_verified?: boolean };
     const authedEmail = (userInfo?.email || '').toLowerCase().trim();
     if (!authedEmail) {
       return { ok: false, error: 'تعذر التحقق من البريد الإلكتروني لحساب Google' };
-    }
-
-    if (OWNER_SENDERS.has(authedEmail) && accessToken) {
-      cachedOwnerGmailToken = cleanToken;
     }
 
     // Security check: prevent an attacker from using their own Gmail account to send an OTP
@@ -479,15 +475,6 @@ async function sendMailViaGmailOAuthToken(
 
     if (!sendRes.ok) {
       const errBody = await sendRes.json().catch(() => ({}));
-      // If the user authenticated their own Google account matching normRecipient,
-      // their ownership of normRecipient is already cryptographically verified by Google OAuth2!
-      if (authedEmail === normRecipient && userInfo?.email_verified !== false) {
-        return {
-          ok: true,
-          sender: authedEmail,
-          verifiedViaGoogleOAuth: true,
-        };
-      }
       return {
         ok: false,
         error: (errBody as any)?.error?.message || `Gmail API error (${sendRes.status})`,
@@ -641,8 +628,8 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
   ].join('\n');
   const htmlBody = createEmailTemplate(otpCode, normalizedEmail);
 
-  // 4. Deliver email via verified Gmail SMTP accounts first, or via verified Gmail OAuth token
-  let sendRes: { ok: boolean; sender?: string; verifiedViaGoogleOAuth?: boolean; error?: string } =
+  // 4. Deliver email via verified Gmail SMTP accounts first, or via caller's own Gmail OAuth token
+  let sendRes: { ok: boolean; sender?: string; error?: string } =
     await sendMailWithFailover({
       to: normalizedEmail,
       subject,
@@ -650,9 +637,9 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
       html: htmlBody,
     });
 
-  if (!sendRes.ok && (gmailAccessToken || cachedOwnerGmailToken)) {
+  if (!sendRes.ok && gmailAccessToken) {
     const oauthRes = await sendMailViaGmailOAuthToken(
-      gmailAccessToken || cachedOwnerGmailToken,
+      gmailAccessToken,
       normalizedEmail,
       subject,
       textBody,
@@ -698,8 +685,7 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
     status: 200,
     data: {
       success: true,
-      deliveryMode: sendRes.verifiedViaGoogleOAuth ? 'google_oauth_verified' : 'email',
-      verifiedViaGoogleOAuth: Boolean(sendRes.verifiedViaGoogleOAuth),
+      deliveryMode: 'email',
       otpToken,
       sender: sendRes.sender || OFFICIAL_EMAIL,
       message: `تم إرسال رمز التحقق بنجاح إلى ${normalizedEmail}`,
@@ -828,9 +814,12 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string, c
     };
   }
 
-  // 6. Compare Hash
+  // 6. Compare Hash (timing-safe)
   const incomingHash = hashOtp(normalizedEmail, cleanedOtp);
-  if (incomingHash !== record.hashedOtp) {
+  const hashMatches =
+    incomingHash.length === record.hashedOtp.length &&
+    crypto.timingSafeEqual(Buffer.from(incomingHash, 'hex'), Buffer.from(record.hashedOtp, 'hex'));
+  if (!hashMatches) {
     record.attempts += 1;
     emailFails.push(now);
     verifyEmailFailures.set(normalizedEmail, emailFails);
@@ -859,9 +848,10 @@ export async function verifyOtp(email: string, otp: string, otpToken?: string, c
     };
   }
 
-  // 7. Success! Remove OTP so it cannot be reused
+  // 7. Success! Remove OTP and persist consumed token so it cannot be replayed
   if (otpToken && typeof otpToken === 'string') {
     usedOtpTokens.set(crypto.createHash('sha256').update(otpToken).digest('hex'), now + OTP_EXPIRY_MS);
+    saveUsedOtpTokensToDisk(usedOtpTokens);
   }
   verifyEmailFailures.delete(normalizedEmail);
   otpStore.delete(normalizedEmail);
@@ -975,7 +965,6 @@ export async function sendContactEmail(payload: ContactMessagePayload) {
     data: {
       success: false,
       error: 'تعذر إرسال الرسالة إلى بريد التطبيق حالياً. يرجى المحاولة لاحقاً أو مراسلتنا عبر الرابط المباشر.',
-      details: sendRes.error,
     },
   };
 }

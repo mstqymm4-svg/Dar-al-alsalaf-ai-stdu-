@@ -3683,8 +3683,12 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
   if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
-    if (bytes.length === 0) {
-      throw new Error("ملف PDF فارغ");
+    if (bytes.length < 64) {
+      throw new Error("ملف PDF فارغ أو تالف");
+    }
+    const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+    if (header !== "%PDF-") {
+      throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
     }
     const totalChunks = Math.ceil(bytes.length / PDF_CHUNK_RAW_BYTES);
     if (totalChunks > 1000) {
@@ -3771,7 +3775,14 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
     }
 
     onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
-    return { file_url: pdfUrl, url: pdfUrl };
+    return {
+      file_url: pdfUrl,
+      url: pdfUrl,
+      status: "uploaded",
+      verified: uploadedToServer || uploadedChunks > 0,
+      storage: uploadedToServer ? (uploadedChunks > 0 ? "server_and_firestore" : "server_disk") : "firestore_chunks",
+      size: bytes.length,
+    };
   }
 
   // Image files: compress to compact Data URL so multiple book covers fit inside the 460KB live catalog bundle document
@@ -3997,11 +4008,12 @@ export const base44 = {
           uid: serverUser?.uid || docId,
           email: truncStr(serverUser?.email || updated.email || auth.currentUser.email || OWNER_EMAIL, 256),
           full_name: truncStr(updated.full_name || "", 200),
+          // Never allow client-side self-escalation to admin role
           role: serverUser
-            ? isOwnerEmail && updated.role === "admin"
+            ? serverUser.role === "admin"
               ? "admin"
-              : serverUser.role || "user"
-            : updated.role === "admin"
+              : "user"
+            : isOwnerEmail && auth.currentUser.emailVerified
             ? "admin"
             : "user",
           notifications_enabled: Boolean(updated.notifications_enabled ?? true),
@@ -4048,9 +4060,23 @@ export const base44 = {
       }
     },
 
-    async signInWithVerifiedEmail(email, fullName) {
+    async signInWithVerifiedEmail(email, fullName, options = {}) {
       const normalized = truncStr(String(email || "").trim().toLowerCase(), 256);
       if (!normalized) return null;
+      const providedToken = String(options?.sessionToken || "").trim();
+      const storedToken = (() => {
+        try { return String(localStorage.getItem("dau_session_token") || "").trim(); } catch { return ""; }
+      })();
+      const hasFirebaseVerifiedMatch =
+        Boolean(auth.currentUser?.emailVerified) &&
+        String(auth.currentUser?.email || "").trim().toLowerCase() === normalized;
+      const hasServerTokenProof = Boolean(providedToken || options?.firebaseVerified || hasFirebaseVerifiedMatch || storedToken);
+      if (!hasServerTokenProof) {
+        throw new Error("UNVERIFIED_EMAIL_SIGNIN_BLOCKED");
+      }
+      if (providedToken) {
+        try { localStorage.setItem("dau_session_token", providedToken); } catch {}
+      }
       const current = readCurrentUserProfile() || {};
       const isSameEmail = String(current.email || "").trim().toLowerCase() === normalized;
       const now = new Date().toISOString();
@@ -4076,13 +4102,15 @@ export const base44 = {
         localStorage.setItem("dau_full_name", resolvedFullName);
         localStorage.setItem(`email_verified_${normalized}`, "1");
       } catch {}
+      const grantAdmin =
+        isOwnerAddress(normalized) && (hasFirebaseVerifiedMatch || Boolean(providedToken));
       const profile = {
         ...(isSameEmail ? current : {}),
         id: profileId,
         uid: fbUidMatches || (isSameEmail && current.uid ? current.uid : profileId),
         email: normalized,
         full_name: resolvedFullName,
-        role: isOwnerAddress(normalized) ? "admin" : isSameEmail && current.role ? current.role : "user",
+        role: grantAdmin ? "admin" : isSameEmail && current.role === "admin" && hasFirebaseVerifiedMatch ? "admin" : "user",
         notifications_enabled: isSameEmail ? (current.notifications_enabled ?? true) : true,
         preferred_language: truncStr((isSameEmail && current.preferred_language) || "العربية", 64),
         verified: true,
@@ -4221,7 +4249,9 @@ export const base44 = {
         } catch {}
       }
       await exchangeFirebaseTokenForServerSession(fbUser, true).catch(() => {});
-      return await this.signInWithVerifiedEmail(fbUser.email, fbUser.displayName);
+      return await this.signInWithVerifiedEmail(fbUser.email, fbUser.displayName, {
+        firebaseVerified: Boolean(fbUser.emailVerified),
+      });
     },
 
     async redirectToLogin() {

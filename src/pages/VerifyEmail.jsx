@@ -61,25 +61,18 @@ export default function VerifyEmail() {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((val || "").trim());
   };
 
-  const isProtectedAdminEmail = (val) => {
-    const clean = (val || "").toLowerCase().trim();
-    return clean === "daraltawhid25@gmail.com" || clean === "mstqymm4@gmail.com";
-  };
-
-  const completeSignInSession = async (verifiedEmailAddr, displayName = "", sessionToken = "", isServerOtpVerified = true) => {
+  const completeSignInSession = async (verifiedEmailAddr, displayName = "", sessionToken = "") => {
     const cleanEmail = verifiedEmailAddr.toLowerCase().trim();
     const cleanName = (displayName || "").trim();
+    if (!sessionToken) {
+      throw new Error("MISSING_SERVER_SESSION_TOKEN");
+    }
     try {
-      // Never grant verified admin flag unless cryptographically verified by server OTP
-      if (isServerOtpVerified || !isProtectedAdminEmail(cleanEmail)) {
-        localStorage.setItem(`email_verified_${cleanEmail}`, "true");
-      }
-      if (sessionToken) {
-        localStorage.setItem("dau_session_token", sessionToken);
-      }
+      localStorage.setItem(`email_verified_${cleanEmail}`, "true");
+      localStorage.setItem("dau_session_token", sessionToken);
       localStorage.removeItem("dau_logged_out");
       setAccountEmail(cleanEmail);
-      await base44.auth.signInWithVerifiedEmail(cleanEmail, cleanName);
+      await base44.auth.signInWithVerifiedEmail(cleanEmail, cleanName, { sessionToken });
       restoreAccountData({ email: cleanEmail }).catch(() => {});
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("dau-email-change"));
@@ -88,6 +81,7 @@ export default function VerifyEmail() {
       if (checkUserAuth) await checkUserAuth({ silent: true });
     } catch (err) {
       console.warn("Session completion warning:", err);
+      throw err;
     }
   };
 
@@ -221,7 +215,7 @@ export default function VerifyEmail() {
         body: JSON.stringify({ email: targetEmail, otp: fullOtp, otpToken }),
       });
 
-      if (!ok || !data?.success) {
+      if (!ok || !data?.success || !data?.sessionToken) {
         const rawErr = String(data?.error || "");
         let errText = t.invalidOtp;
         if (rawErr.includes("منتهي") || rawErr.includes("انتهت")) {
@@ -242,7 +236,7 @@ export default function VerifyEmail() {
         return;
       }
 
-      await completeSignInSession(targetEmail, "", data?.sessionToken || "", true);
+      await completeSignInSession(targetEmail, "", data.sessionToken);
       setSwitchingAccount(false);
       setStep("success");
       toast.success(t.evSuccess);

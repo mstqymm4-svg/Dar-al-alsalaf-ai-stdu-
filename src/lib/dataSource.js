@@ -1,17 +1,17 @@
 /**
  * dataSource — unified data-access facade.
  *
- * Exposes an `entities` object matching Base44's entity interface
- * (list / filter / get / create / update / delete) and returning records
- * in the SAME snake_case shape the app already expects.
+ * Exposes an `entities` object with a consistent interface
+ * (list / filter / get / create / update / delete) returning records
+ * in the snake_case shape the app expects.
  *
- * When INDEPENDENT_API_ENABLED is true, calls are routed to the independent
- * REST API (src/lib/api/*) and results are normalized back to Base44's shape.
- * When false, it delegates to Base44 directly — so the live preview keeps
- * working unchanged until the independent backend is deployed.
+ * When INDEPENDENT_API_ENABLED is true, calls are routed to the standalone
+ * REST API (src/lib/api/*).
+ * When false, it delegates to the local Firebase + Express adapter in
+ * `src/api/base44Client.js` (keeping the legacy `base44` export alias for
+ * component compatibility — zero network calls go to Base44 cloud).
  *
- * Auth (base44.auth.*) is intentionally NOT routed here — it stays on Base44
- * until the auth/login UX migration is done separately.
+ * Auth is handled via Firebase Auth and the Express OTP/session endpoints.
  */
 import { base44 } from "@/api/base44Client";
 import { INDEPENDENT_API_ENABLED } from "@/lib/api/config";

@@ -283,8 +283,7 @@ export const WASWASA_BOOK_METADATA = {
   rating: 5,
   is_featured: true,
   pdf_url: WASWASA_PDF_URL,
-  cover_image:
-    "https://media.base44.com/images/public/69c8e483a69a0d215eee4ef7/54dd14ec4_generated_image.png",
+  cover_image: "/assets/default-cover.jpg",
   description:
     "كتاب علمي ومنهجي باللغة الأردية والعربية يعالج مشكلة الوساوس القهرية في العقيدة والطهارة والصلاة على ضوء القرآن الكريم والسنة النبوية وقواعد الفقهاء، مزود بطبقة القارئ الذكي الصوتي باللغة الأردية والعربية مع التلاوة القرآنية المسجلة.",
   structured_pages: WASWASA_STRUCTURED_PAGES,

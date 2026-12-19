@@ -361,8 +361,11 @@ export async function sendVerificationEmailViaGmail(recipientEmail, code) {
     throw createCodedError(getCurrentT().gmailErrSignInRequired, 'AUTH_REQUIRED');
   }
 
-  const appLogoUrl =
-    'https://media.base44.com/images/public/69c8e483a69a0d215eee4ef7/d46293c8d_C06AC024-1230-4B65-91B9-B30DDE077171.png';
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin.replace(/\/+$/, '')
+      : 'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app';
+  const appLogoUrl = `${origin}/assets/app-logo.png`;
   const subject = `DAR AL TAWHID - Code: ${code}`;
   const plain = [
     'Verify your email address',

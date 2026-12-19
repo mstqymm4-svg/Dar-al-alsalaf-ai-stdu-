@@ -7,6 +7,7 @@ import dns from 'dns';
 import net from 'net';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager.ts';
+import { logAuditEvent, getRecentAuditLogs, isAuditLogReady } from './server/auditLogger.ts';
 import { intelligentReaderRouter } from './server/intelligentReaderRouter.ts';
 import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
 
@@ -356,11 +357,13 @@ async function startServer() {
     const now = Date.now();
     const recent = (devUnlockAttempts.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
     if (recent.length >= 15) {
+      logAuditEvent({ event: 'admin_unlock', actor: 'developer', outcome: 'denied', resource: 'dev_panel', ip, details: { reason: 'rate_limited' } });
       return res.status(429).json({ ok: false, error: 'Too many unlock attempts. Please wait 15 minutes.' });
     }
     const provided = String(req.body?.password || '');
     const check = verifyDevPassword(provided);
     if (check.unconfigured) {
+      logAuditEvent({ event: 'admin_unlock', actor: 'developer', outcome: 'failure', resource: 'dev_panel', ip, details: { reason: 'unconfigured' } });
       return res.status(503).json({
         ok: false,
         error: 'DEV_PANEL_PASSWORD is not configured on the server. Set DEV_PANEL_PASSWORD in server secrets or sign in with an authorized admin Google account.',
@@ -369,17 +372,34 @@ async function startServer() {
     if (!check.ok) {
       recent.push(now);
       devUnlockAttempts.set(ip, recent);
+      logAuditEvent({ event: 'admin_unlock', actor: 'developer', outcome: 'failure', resource: 'dev_panel', ip, details: { reason: 'invalid_password' } });
       return res.status(401).json({ ok: false, error: 'Invalid developer password.' });
     }
+    logAuditEvent({ event: 'admin_unlock', actor: 'daraltawhid25@gmail.com', outcome: 'success', resource: 'dev_panel', ip });
     return res.json({
       ok: true,
       sessionToken: issueServerSessionToken('daraltawhid25@gmail.com'),
     });
   });
 
+  app.get('/api/dev/audit-logs', (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const logs = getRecentAuditLogs({
+      limit: Number(req.query.limit) || 100,
+      event: typeof req.query.event === 'string' ? req.query.event : undefined,
+      outcome: typeof req.query.outcome === 'string' ? req.query.outcome : undefined,
+    });
+    return res.json({ ok: true, logs, total: logs.length });
+  });
+
   const handleLogout = (req: express.Request, res: express.Response) => {
     const token = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
+    const actor = extractVerifiedEmailFromRequest(req) || 'anonymous';
     const revoked = token ? revokeSessionToken(token) : false;
+    logAuditEvent({ event: 'auth_logout', actor, outcome: 'success', resource: 'session', ip: getClientIp(req), details: { revoked } });
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, revoked });
   };
@@ -411,9 +431,11 @@ async function startServer() {
         JSON.stringify({ hash: `${salt}:${derived}`, updatedAt: new Date().toISOString() }, null, 2),
         { encoding: 'utf-8', mode: 0o600 }
       );
+      logAuditEvent({ event: 'admin_password_change', actor: extractVerifiedEmailFromRequest(req), outcome: 'success', resource: 'dev_panel', ip: getClientIp(req) });
       return res.json({ ok: true });
     } catch (e: any) {
-      return res.status(500).json({ ok: false, error: e?.message || 'Failed to update developer password.' });
+      logAuditEvent({ event: 'admin_password_change', actor: extractVerifiedEmailFromRequest(req), outcome: 'failure', resource: 'dev_panel', ip: getClientIp(req) });
+      return res.status(500).json({ ok: false, error: 'Failed to update developer password.' });
     }
   });
 
@@ -469,6 +491,14 @@ async function startServer() {
       if (isAdmin) {
         rememberAdminFirebaseToken(idToken);
       }
+      logAuditEvent({
+        event: 'auth_firebase_exchange',
+        actor: email,
+        outcome: 'success',
+        resource: isAdmin ? 'admin_session' : 'user_session',
+        ip: getClientIp(req),
+        details: { isAdmin },
+      });
       return res.json({
         ok: true,
         email,
@@ -476,7 +506,8 @@ async function startServer() {
         sessionToken: issueServerSessionToken(email),
       });
     } catch (e: any) {
-      return res.status(500).json({ ok: false, error: e?.message || 'Token verification failed.' });
+      logAuditEvent({ event: 'auth_firebase_exchange', actor: 'anonymous', outcome: 'failure', resource: 'session', ip: getClientIp(req) });
+      return res.status(500).json({ ok: false, error: 'Token verification failed.' });
     }
   });
 
@@ -490,6 +521,14 @@ async function startServer() {
     const token = bearerToken || (typeof gmailAccessToken === 'string' ? gmailAccessToken.trim() : '');
     const clientIp = getClientIp(req);
     const result = await sendOtp(email, clientIp, token || undefined);
+    logAuditEvent({
+      event: 'otp_send',
+      actor: String(email || 'anonymous').trim().toLowerCase(),
+      outcome: result.status === 200 ? 'success' : result.status === 429 || result.status === 403 ? 'denied' : 'failure',
+      resource: 'email_otp',
+      ip: clientIp,
+      details: { status: result.status, code: (result.data as any)?.code || null },
+    });
     return res.status(result.status).json(result.data);
   };
   app.post('/send-otp', handleSendOtp);
@@ -498,9 +537,18 @@ async function startServer() {
   // POST /verify-otp and /api/verify-otp: Verify 6-digit OTP code
   const handleVerifyOtp = async (req: express.Request, res: express.Response) => {
     const { email, otp, otpToken } = req.body || {};
-    const result = await verifyOtp(email, otp, otpToken, getClientIp(req));
-    if (result.status === 200 && result.data?.success && email) {
-      const cleanEmail = String(email).trim().toLowerCase();
+    const clientIp = getClientIp(req);
+    const result = await verifyOtp(email, otp, otpToken, clientIp);
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    logAuditEvent({
+      event: 'otp_verify',
+      actor: cleanEmail || 'anonymous',
+      outcome: result.status === 200 && result.data?.success ? 'success' : result.status === 429 ? 'denied' : 'failure',
+      resource: 'email_otp',
+      ip: clientIp,
+      details: { status: result.status },
+    });
+    if (result.status === 200 && result.data?.success && cleanEmail) {
       return res.status(200).json({
         ...result.data,
         sessionToken: issueServerSessionToken(cleanEmail),
@@ -511,9 +559,35 @@ async function startServer() {
   app.post('/verify-otp', handleVerifyOtp);
   app.post('/api/verify-otp', handleVerifyOtp);
 
-  // Health check endpoint
+  // Health check endpoint (non-secret operational status)
   app.get('/api/health', (_req, res) => {
-    return res.json({ ok: true, status: 'healthy', timestamp: new Date().toISOString() });
+    const smtpConfigured = Boolean(
+      (process.env.SMTP_PASS || '').trim() || (process.env.GMAIL_APP_PASSWORD || '').trim()
+    );
+    let storageWritable = false;
+    try {
+      const targetDir = path.join(__dirname, 'data-export', 'books_storage');
+      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+      fs.accessSync(targetDir, fs.constants.W_OK);
+      storageWritable = true;
+    } catch {
+      storageWritable = false;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      status: 'healthy',
+      timestamp: new Date().toISOString(),
+      storageMode: 'local_disk_single_instance',
+      services: {
+        smtpConfigured,
+        devPasswordConfigured: isDevPasswordConfigured(),
+        firebaseConfigured: Boolean(getFirebaseWebApiKey()),
+        storageWritable,
+        catalogLoaded: Boolean(liveCatalogCache?.collections),
+        auditLogReady: isAuditLogReady(),
+      },
+    });
   });
 
   // ─── Persistent Server-Side Database Store ──────────────────────────────────
@@ -550,32 +624,13 @@ async function startServer() {
   }
 
   const hydrateCatalogFromDataExport = (store: LiveCatalogStore): LiveCatalogStore => {
-    const deletedSet = new Set(store.deletedIds || []);
     const collections = { ...(store.collections || {}) };
-    const exportMap: Record<string, string> = {
-      books: path.join(__dirname, 'data-export', 'Books.json'),
-      videos: path.join(__dirname, 'data-export', 'Videos.json'),
-      video_channels: path.join(__dirname, 'data-export', 'VideoChannels.json'),
-      social_channels: path.join(__dirname, 'data-export', 'SocialChannels.json'),
-    };
     let latestExportDate = '';
 
-    for (const [col, filePath] of Object.entries(exportMap)) {
-      const existing = Array.isArray(collections[col]) ? collections[col] : [];
-      if (existing.length === 0 && fs.existsSync(filePath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const nonDeleted = parsed.filter((item: any) => item && !deletedSet.has(String(item.id || '')));
-            if (nonDeleted.length > 0) {
-              collections[col] = nonDeleted;
-              for (const item of nonDeleted) {
-                const ts = String(item?.updated_date || item?.created_date || '');
-                if (ts && ts > latestExportDate) latestExportDate = ts;
-              }
-            }
-          }
-        } catch {}
+    // Books, videos, and channels start clean — never auto-seed legacy catalog JSONs on boot.
+    for (const col of ['books', 'videos', 'video_channels', 'social_channels']) {
+      if (!Array.isArray(collections[col])) {
+        collections[col] = [];
       }
     }
 
@@ -1084,6 +1139,7 @@ async function startServer() {
     // Cryptographically invalidate older session tokens and issue a fresh token for the caller
     revokeAllTokensForEmail(cleanEmail);
     const freshToken = issueServerSessionToken(cleanEmail);
+    logAuditEvent({ event: 'user_password_change', actor: cleanEmail, outcome: 'success', resource: 'user_account', ip });
     return res.json({
       ok: true,
       hasPassword: true,
@@ -1216,6 +1272,7 @@ async function startServer() {
       }
     }
 
+    logAuditEvent({ event: 'sessions_revoked', actor: cleanEmail, outcome: 'success', resource: 'user_sessions', ip: getClientIp(req), details: { removedCount, revokeAll: Boolean(revokeAll) } });
     return res.json({
       ok: true,
       removedCount,
@@ -1267,6 +1324,7 @@ async function startServer() {
       revokeAllTokensForEmail(cleanEmail);
     }
 
+    logAuditEvent({ event: 'account_deleted', actor: cleanEmail, outcome: 'success', resource: 'user_account', ip: getClientIp(req), details: { deletedRecords } });
     return res.json({
       ok: true,
       deletedRecords,
@@ -1331,6 +1389,13 @@ async function startServer() {
     let items: any[] = rawItems;
     if (col === 'app_settings') {
       items = rawItems.filter((x: any) => x && !String(x.setting_key || '').startsWith('__live_'));
+    } else if (col === 'users') {
+      // Never expose stored password hashes to the client
+      items = rawItems.map((u: any) => {
+        if (!u || typeof u !== 'object') return u;
+        const { password_hash: _omitHash, ...safeUser } = u;
+        return safeUser;
+      });
     } else if (isPersonal && verifiedEmail) {
       const allowAllForAdmin = admin && String(req.query.scope || '').trim() === 'all';
       items = allowAllForAdmin
@@ -1447,6 +1512,17 @@ async function startServer() {
       });
     }
 
+    if (ADMIN_WRITE_COLLECTIONS.has(col)) {
+      logAuditEvent({
+        event: `catalog_upsert_${col}`,
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: col,
+        ip: getClientIp(req),
+        details: { count: writtenCount },
+      });
+    }
+
     return res.json({
       ok: true,
       verified: true,
@@ -1510,6 +1586,16 @@ async function startServer() {
         verified: false,
         collection: col,
         error: writeResult.error || 'Failed to persist deletion to disk',
+      });
+    }
+
+    if (ADMIN_WRITE_COLLECTIONS.has(col)) {
+      logAuditEvent({
+        event: `catalog_delete_${col}`,
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: `${col}/${targetId}`,
+        ip: getClientIp(req),
       });
     }
 
@@ -1916,27 +2002,56 @@ async function startServer() {
     }
   } catch {}
 
+  const resolveSafePdfPath = (baseDir: string, fileId: string): string | null => {
+    const cleanId = String(fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!cleanId) return null;
+    const resolvedBase = path.resolve(baseDir);
+    const resolvedTarget = path.resolve(resolvedBase, `${cleanId}.pdf`);
+    if (!resolvedTarget.startsWith(resolvedBase + path.sep)) return null;
+    return resolvedTarget;
+  };
+
   app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '80mb' }), async (req, res) => {
+    const ip = getClientIp(req);
     if (!isAdminRequest(req)) {
+      logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'anonymous', outcome: 'denied', resource: 'book_pdf', ip });
       return res.status(401).json({ ok: false, error: 'Admin authentication required to upload books.' });
     }
     try {
       const rawId = String(req.query.fileId || `book_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
-      if (!rawId) return res.status(400).json({ error: 'Invalid fileId' });
+      const targetPath = resolveSafePdfPath(BOOKS_STORAGE_DIR, rawId);
+      if (!rawId || !targetPath) return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid fileId' });
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
       if (buf.length < 64 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
-        return res.status(400).json({ error: 'Invalid PDF file signature (%PDF- required)' });
+        logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: `book_pdf/${rawId}`, ip, details: { reason: 'invalid_signature' } });
+        return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid PDF file signature (%PDF- required)' });
       }
-      const targetPath = path.join(BOOKS_STORAGE_DIR, `${rawId}.pdf`);
       await fs.promises.writeFile(targetPath, buf);
-      return res.json({ ok: true, fileId: rawId, size: buf.length, url: `/api/book-pdf/${rawId}` });
-    } catch (e: any) {
-      return res.status(500).json({ error: e?.message || 'Failed to store PDF on server' });
+      // Verify file persisted cleanly with exact expected byte size
+      const stat = await fs.promises.stat(targetPath);
+      if (!stat.isFile() || stat.size !== buf.length) {
+        logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: `book_pdf/${rawId}`, ip, details: { reason: 'size_mismatch' } });
+        return res.status(500).json({ ok: false, status: 'failed', error: 'Stored PDF verification failed' });
+      }
+      logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `book_pdf/${rawId}`, ip, details: { size: stat.size } });
+      return res.json({
+        ok: true,
+        verified: true,
+        status: 'uploaded',
+        fileId: rawId,
+        size: stat.size,
+        url: `/api/book-pdf/${rawId}`,
+      });
+    } catch {
+      logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: 'book_pdf', ip });
+      return res.status(500).json({ ok: false, status: 'failed', error: 'Failed to store PDF on server' });
     }
   });
 
   app.delete('/api/book-pdf/:fileId', (req, res) => {
+    const ip = getClientIp(req);
     if (!isAdminRequest(req)) {
+      logAuditEvent({ event: 'pdf_delete', actor: extractVerifiedEmailFromRequest(req) || 'anonymous', outcome: 'denied', resource: 'book_pdf', ip });
       return res.status(401).json({ ok: false, error: 'Admin authentication required to delete books.' });
     }
     try {
@@ -1944,34 +2059,36 @@ async function startServer() {
       if (!rawId) return res.status(400).json({ ok: false, error: 'Invalid fileId' });
       let removed = false;
       for (const dir of [PRIMARY_BOOKS_STORAGE_DIR, FALLBACK_BOOKS_STORAGE_DIR]) {
-        const p = path.join(dir, `${rawId}.pdf`);
-        if (fs.existsSync(p)) {
+        const p = resolveSafePdfPath(dir, rawId);
+        if (p && fs.existsSync(p)) {
           try {
             fs.unlinkSync(p);
             removed = true;
           } catch {}
         }
       }
+      logAuditEvent({ event: 'pdf_delete', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `book_pdf/${rawId}`, ip, details: { removed } });
       return res.json({ ok: true, fileId: rawId, removed });
-    } catch (e: any) {
-      return res.status(500).json({ ok: false, error: e?.message || 'Failed to delete PDF' });
+    } catch {
+      return res.status(500).json({ ok: false, error: 'Failed to delete PDF' });
     }
   });
 
   app.head('/api/book-pdf/:fileId', (req, res) => {
     try {
-      const rawId = String(req.params.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      if (!rawId) return res.status(400).end();
-      const primaryPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
-      const fallbackPath = path.join(FALLBACK_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
-      const targetPath = fs.existsSync(primaryPath)
-        ? primaryPath
-        : fs.existsSync(fallbackPath)
-        ? fallbackPath
-        : '';
+      const primaryPath = resolveSafePdfPath(PRIMARY_BOOKS_STORAGE_DIR, String(req.params.fileId || ''));
+      const fallbackPath = resolveSafePdfPath(FALLBACK_BOOKS_STORAGE_DIR, String(req.params.fileId || ''));
+      if (!primaryPath && !fallbackPath) return res.status(400).end();
+      const targetPath =
+        primaryPath && fs.existsSync(primaryPath)
+          ? primaryPath
+          : fallbackPath && fs.existsSync(fallbackPath)
+          ? fallbackPath
+          : '';
       if (!targetPath) return res.status(404).end();
       const stat = fs.statSync(targetPath);
       res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Length', String(stat.size));
       res.setHeader('Accept-Ranges', 'bytes');
       return res.status(200).end();
@@ -1987,14 +2104,15 @@ async function startServer() {
         .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
         .replace(/\.pdf$/i, '')
         .trim();
-      if (!rawId) return res.status(400).json({ error: 'Invalid fileId' });
-      const primaryPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
-      const fallbackPath = path.join(FALLBACK_BOOKS_STORAGE_DIR, `${rawId}.pdf`);
-      let targetPath = fs.existsSync(primaryPath)
-        ? primaryPath
-        : fs.existsSync(fallbackPath)
-        ? fallbackPath
-        : '';
+      const primaryPath = resolveSafePdfPath(PRIMARY_BOOKS_STORAGE_DIR, rawId);
+      const fallbackPath = resolveSafePdfPath(FALLBACK_BOOKS_STORAGE_DIR, rawId);
+      if (!rawId || (!primaryPath && !fallbackPath)) return res.status(400).json({ error: 'Invalid fileId' });
+      let targetPath =
+        primaryPath && fs.existsSync(primaryPath)
+          ? primaryPath
+          : fallbackPath && fs.existsSync(fallbackPath)
+          ? fallbackPath
+          : '';
 
       // If exact fileId is not found on disk, check if any book in liveCatalogCache has a matching title or if another stored PDF exists
       if (!targetPath) {
@@ -2021,11 +2139,13 @@ async function startServer() {
                 .trim();
               if (bTitle !== normTitle) return false;
               const sibId = String(b?.pdf_url || '').replace('firestore://book_files/', '').trim();
-              return sibId && fs.existsSync(path.join(PRIMARY_BOOKS_STORAGE_DIR, `${sibId}.pdf`));
+              const sibPath = resolveSafePdfPath(PRIMARY_BOOKS_STORAGE_DIR, sibId);
+              return Boolean(sibPath && fs.existsSync(sibPath));
             });
             if (sibling) {
               const sibId = String(sibling.pdf_url).replace('firestore://book_files/', '').trim();
-              targetPath = path.join(PRIMARY_BOOKS_STORAGE_DIR, `${sibId}.pdf`);
+              const sibPath = resolveSafePdfPath(PRIMARY_BOOKS_STORAGE_DIR, sibId);
+              if (sibPath) targetPath = sibPath;
             }
           }
         } catch {}
@@ -2037,6 +2157,7 @@ async function startServer() {
       const stat = fs.statSync(targetPath);
       const fileSize = stat.size;
       res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=86400');
 
