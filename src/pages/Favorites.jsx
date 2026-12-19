@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Heart, BookOpen, Video, Search, X, Compass } from "lucide-react";
 import BookCard from "../components/BookCard";
 import VideoCard from "@/components/VideoCard";
@@ -47,7 +47,7 @@ export default function Favorites() {
   }, [channels]);
 
   const loadFavorites = async () => {
-    const u = await base44.auth.me().catch(() => null);
+    const u = await appClient.auth.me().catch(() => null);
     setUser(u);
     const em = getAccountEmail(u) || "guest@local";
     setVideoFavIds(getVideoFavIds(em));

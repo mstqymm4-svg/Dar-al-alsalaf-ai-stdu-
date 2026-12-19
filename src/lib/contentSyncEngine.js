@@ -10,7 +10,7 @@
  * 6. User data protection — never touches favorites, bookmarks, reading position
  */
 
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { entities } from "@/lib/dataSource";
 import * as db from "@/lib/offlineDB";
 import { refreshSettingsFromRemote } from "@/lib/settingsStore";
@@ -184,8 +184,8 @@ export async function syncAllContent(forceReconcile = false) {
   try {
     // Force a single fresh Firestore REST bundle fetch shared across all 5 collections below
     let bundleRes = null;
-    if (typeof base44.refreshCatalogBundle === "function") {
-      bundleRes = await base44.refreshCatalogBundle().catch(() => null);
+    if (typeof appClient.refreshCatalogBundle === "function") {
+      bundleRes = await appClient.refreshCatalogBundle().catch(() => null);
     }
 
     const remoteBundle = bundleRes?.bundle;
@@ -223,7 +223,7 @@ export async function syncAllContent(forceReconcile = false) {
 
     // Sync pending favorites (user data — never affected by content sync)
     try {
-      const u = await base44.auth.me().catch(() => null);
+      const u = await appClient.auth.me().catch(() => null);
       if (u) {
         const { syncPendingFavorites } = await import("@/lib/offlineSync");
         await syncPendingFavorites(u.email);
@@ -294,8 +294,8 @@ export function startContentSyncEngine() {
 
   // Start real-time Firestore listeners so DevPanel changes propagate immediately
   const stopRealtime =
-    typeof base44.startRealtimeCatalogSync === "function"
-      ? base44.startRealtimeCatalogSync()
+    typeof appClient.startRealtimeCatalogSync === "function"
+      ? appClient.startRealtimeCatalogSync()
       : null;
 
   // Forward local/realtime entity CRUD changes directly to all subscribed pages

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -93,7 +93,7 @@ export default function ChannelVideosImportModal({
     setSelectedIds(new Set());
     setProgress({ current: 0, total: 0 });
 
-    base44.entities.Video.list("-created_date", 1000)
+    appClient.entities.Video.list("-created_date", 1000)
       .then((list) => {
         const set = new Set();
         (list || []).forEach((v) => {
@@ -155,7 +155,7 @@ export default function ChannelVideosImportModal({
       const v = toImport[i];
       const isShort = v.video_type === "short" || contentType === "shorts" || v.youtube_url?.includes("/shorts/");
       try {
-        await base44.entities.Video.create({
+        await appClient.entities.Video.create({
           title: v.title,
           youtube_url: v.youtube_url,
           duration: v.duration || (isShort ? "0:60" : ""),

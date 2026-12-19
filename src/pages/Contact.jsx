@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { WhatsAppIcon } from "@/components/BrandIcons";
 import { toast } from "sonner";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { useT } from "@/lib/i18n";
 import { getSetting, subscribeToSettings } from "@/lib/settingsStore";
 import { getAccountEmail } from "@/lib/activeUser";
@@ -68,7 +68,7 @@ export default function Contact() {
   // Pre-fill full name and email if user is logged in & subscribe to live contact settings
   useEffect(() => {
     const unsub = subscribeToSettings(() => setSettingsTick((n) => n + 1));
-    base44.auth
+    appClient.auth
       .me()
       .then((u) => {
         const em = getAccountEmail(u);

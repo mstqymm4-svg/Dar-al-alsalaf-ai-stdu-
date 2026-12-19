@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { useAuth } from "@/lib/AuthContext";
 import { getAccountEmail, setAccountEmail } from "@/lib/activeUser";
 import { restoreAccountData } from "@/lib/accountSync";
@@ -39,7 +39,7 @@ export default function VerifyEmail() {
   const inputRefs = useRef([]);
 
   useEffect(() => {
-    base44.auth
+    appClient.auth
       .me()
       .then((u) => {
         if (u?.email && u.email !== "guest@local" && !email) {
@@ -72,7 +72,7 @@ export default function VerifyEmail() {
       localStorage.setItem("dau_session_token", sessionToken);
       localStorage.removeItem("dau_logged_out");
       setAccountEmail(cleanEmail);
-      await base44.auth.signInWithVerifiedEmail(cleanEmail, cleanName, { sessionToken });
+      await appClient.auth.signInWithVerifiedEmail(cleanEmail, cleanName, { sessionToken });
       restoreAccountData({ email: cleanEmail }).catch(() => {});
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("dau-email-change"));

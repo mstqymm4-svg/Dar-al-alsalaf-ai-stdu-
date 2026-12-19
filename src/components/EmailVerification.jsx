@@ -3,7 +3,7 @@ import { Mail, Loader2, RefreshCw, AlertCircle, ArrowLeft, KeyRound, Sparkles, X
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
 import { fetchApiJson, IS_NATIVE_APP } from "@/lib/apiBase";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { setAccountEmail } from "@/lib/activeUser";
 
 /**
@@ -201,7 +201,7 @@ export default function EmailVerification({ userEmail = "", onEmailVerified }) {
         localStorage.removeItem("dau_logged_out");
       } catch {}
       setAccountEmail(targetEmail);
-      await base44.auth.signInWithVerifiedEmail(targetEmail, "", { sessionToken: data.sessionToken });
+      await appClient.auth.signInWithVerifiedEmail(targetEmail, "", { sessionToken: data.sessionToken });
       setStep("input");
       toast.success(t.evSuccess || "تم توثيق البريد الإلكتروني بنجاح ✓");
       if (onEmailVerified) {

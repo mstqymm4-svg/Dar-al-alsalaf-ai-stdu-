@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Plus, Pencil, Trash2, BookOpen, Upload, Shield, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -109,7 +109,7 @@ export default function Admin() {
 
   const loadBooks = async () => {
     setLoading(true);
-    const allBooks = await base44.entities.Book.list('-created_date', 1000);
+    const allBooks = await appClient.entities.Book.list('-created_date', 1000);
     setBooks(allBooks);
     setLoading(false);
   };
@@ -178,10 +178,10 @@ export default function Admin() {
 
     try {
       if (editingBook) {
-        await base44.entities.Book.update(editingBook.id, data);
+        await appClient.entities.Book.update(editingBook.id, data);
         toast.success(dt.adminBookUpdated);
       } else {
-        await base44.entities.Book.create(data);
+        await appClient.entities.Book.create(data);
         toast.success(dt.adminBookAdded);
       }
       setDialogOpen(false);
@@ -200,7 +200,7 @@ export default function Admin() {
     }
     setConfirmDeleteId(null);
     try {
-      await base44.entities.Book.delete(book.id);
+      await appClient.entities.Book.delete(book.id);
       toast.success(dt.adminBookDeleted);
       await loadBooks();
     } catch (err) {
@@ -224,7 +224,7 @@ export default function Admin() {
         setForm((prev) => ({ ...prev, title: prev.title || derivedTitle }));
       }
 
-      const uploadRes = await base44.integrations.Core.UploadFile({ file });
+      const uploadRes = await appClient.integrations.Core.UploadFile({ file });
       const file_url = uploadRes?.file_url || uploadRes?.url || "";
       if (!file_url) throw new Error(dt.adminUploadLinkErr);
 

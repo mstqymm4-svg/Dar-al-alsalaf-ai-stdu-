@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import { subscribeToSettings, flushAllPendingSettings, getSaveStatus, onSaveStatus } from "@/lib/settingsStore";
 import { setThemeMode, getThemeState } from "@/lib/themeEngine";
-import { auth, base44 } from "@/api/base44Client";
+import { auth, appClient } from "@/api/appClient";
 import { onAuthStateChanged } from "firebase/auth";
 import { forceSyncNow } from "@/lib/contentSyncEngine";
 import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
@@ -204,10 +204,10 @@ export default function DevPanel() {
     try {
       const settingsRes = await flushAllPendingSettings();
       await Promise.allSettled([
-        base44.entities.Book.flushPending?.(),
-        base44.entities.Video.flushPending?.(),
-        base44.entities.VideoChannel.flushPending?.(),
-        base44.entities.SocialChannel.flushPending?.(),
+        appClient.entities.Book.flushPending?.(),
+        appClient.entities.Video.flushPending?.(),
+        appClient.entities.VideoChannel.flushPending?.(),
+        appClient.entities.SocialChannel.flushPending?.(),
       ]);
       await forceSyncNow();
       if (settingsRes?.ok === false) {

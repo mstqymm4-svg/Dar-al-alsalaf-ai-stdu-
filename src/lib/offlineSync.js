@@ -9,7 +9,7 @@
  * 5. Provide offline-aware data access for pages
  */
 
-import { base44, fetchFirestorePdfBuffer } from "@/api/base44Client";
+import { appClient, fetchFirestorePdfBuffer } from "@/api/appClient";
 import { entities } from "@/lib/dataSource";
 import * as db from "@/lib/offlineDB";
 import { getSetting } from "@/lib/settingsStore";
@@ -540,7 +540,7 @@ export async function fullSync(onProgress) {
 
   // Sync pending favorites
   try {
-    const u = await base44.auth.me().catch(() => null);
+    const u = await appClient.auth.me().catch(() => null);
     if (u) {
       onProgress?.({ step: "favorites", status: "started" });
       await syncPendingFavorites(getAccountEmail(u));

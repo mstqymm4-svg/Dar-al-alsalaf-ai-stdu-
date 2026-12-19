@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Heart, Star, BookOpen, ArrowRight, FileText, User, BookMarked, Download, CheckCircle, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
@@ -34,7 +34,7 @@ export default function BookDetails() {
   const loadBook = async (isActive = () => true) => {
     const [b, u] = await Promise.all([
       getBook(id),
-      base44.auth.me().catch(() => null),
+      appClient.auth.me().catch(() => null),
     ]);
     if (!isActive()) return;
     if (b) setBook(b);

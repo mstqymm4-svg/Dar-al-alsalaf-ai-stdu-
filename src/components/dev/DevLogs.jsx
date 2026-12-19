@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Activity, RefreshCw, Search, Clock, User, Tag, Download, ShieldAlert, CheckCircle2, XCircle } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ export default function DevLogs() {
     setAuditError("");
     try {
       const [settingsRows, auditRes] = await Promise.all([
-        base44.entities.AppSettings.list('-updated_date', 100).catch(() => []),
+        appClient.entities.AppSettings.list('-updated_date', 100).catch(() => []),
         fetch(apiUrl("/api/dev/audit-logs?limit=150"), {
           cache: "no-store",
           headers: getAuthHeaders(),

@@ -15,7 +15,7 @@ import {
   ImageIcon, Sparkles, Globe, Star
 } from "lucide-react";
 import { getSetting, setSettings, flushAllPendingSettings } from "@/lib/settingsStore";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import HeroBanner from "@/components/HeroBanner";
 import UserLayer, { USER_LAYER_EFFECTS } from "@/components/hero/UserLayer";
 import MediaLayer, { BLEND_MODES, MOTIONS } from "@/components/hero/MediaLayer";
@@ -278,7 +278,7 @@ export default function DevBackgroundManager() {
     setUploading(true); setUploadPct(0); setUploadLabel(label);
     const timer = setInterval(() => setUploadPct(p => Math.min(p + 7, 88)), 350);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
       clearInterval(timer); setUploadPct(100);
       onDone(file_url);
       toast.success("✓ تم رفع الملف بنجاح");

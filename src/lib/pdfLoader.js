@@ -1,7 +1,7 @@
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { apiUrl, getApiCandidateUrls, getAuthHeaders } from "@/lib/apiBase";
-import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/base44Client";
+import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/appClient";
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { generateWaswasaPdfArrayBuffer } from "./intelligentReader/sampleUrduBook";

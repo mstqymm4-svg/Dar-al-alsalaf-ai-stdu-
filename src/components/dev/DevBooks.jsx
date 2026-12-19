@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44, deleteFirestorePdfChunks } from "@/api/base44Client";
+import { appClient, deleteFirestorePdfChunks } from "@/api/appClient";
 import { BookPlus, Pencil, Trash2, Upload, Check, Search, RefreshCw, BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,7 +52,7 @@ export default function DevBooks() {
 
   const loadBooks = async () => {
     setLoading(true);
-    const all = await base44.entities.Book.list('-created_date', 1000);
+    const all = await appClient.entities.Book.list('-created_date', 1000);
     setBooks(all);
     setLoading(false);
   };
@@ -109,11 +109,11 @@ export default function DevBooks() {
         rating: Number(form.rating) || 0,
       };
       if (editBook) {
-        const updated = await base44.entities.Book.update(editBook.id, data);
+        const updated = await appClient.entities.Book.update(editBook.id, data);
         setBooks(prev => prev.map(b => b.id === editBook.id ? { ...b, ...updated } : b));
         toast.success("تم تحديث الكتاب بنجاح ✓");
       } else {
-        const created = await base44.entities.Book.create(data);
+        const created = await appClient.entities.Book.create(data);
         setBooks(prev => [created, ...prev.filter(b => b.id !== created.id)]);
         toast.success("تمت إضافة الكتاب بنجاح ✓");
       }
@@ -133,7 +133,7 @@ export default function DevBooks() {
     }
     setConfirmDeleteId(null);
     try {
-      await base44.entities.Book.delete(book.id);
+      await appClient.entities.Book.delete(book.id);
       await deleteCachedBook(book.id).catch(() => {});
       if (book.pdf_url) {
         await deleteCachedPdf(book.pdf_url).catch(() => {});
@@ -155,7 +155,7 @@ export default function DevBooks() {
     const count = selected.length;
     const ids = [...selected];
     const selectedBooks = books.filter(b => ids.includes(b.id));
-    const results = await Promise.allSettled(ids.map(id => base44.entities.Book.delete(id)));
+    const results = await Promise.allSettled(ids.map(id => appClient.entities.Book.delete(id)));
     const failed = results.filter(r => r.status === "rejected").length;
     const succeeded = count - failed;
     await Promise.all([
@@ -191,7 +191,7 @@ export default function DevBooks() {
       }
 
       // 1. Upload & cache the file immediately so form.pdf_url is set right away (<200ms)
-      const uploadRes = await base44.integrations.Core.UploadFile({
+      const uploadRes = await appClient.integrations.Core.UploadFile({
         file,
         onProgress: isPdf
           ? ({ percent, speedText }) => {
@@ -214,7 +214,7 @@ export default function DevBooks() {
 
       // If editing an existing book, auto-save the new file URL immediately so closing the dialog never loses the uploaded file
       if (editBook?.id) {
-        base44.entities.Book.update(editBook.id, {
+        appClient.entities.Book.update(editBook.id, {
           [field]: file_url,
           ...(isPdf && derivedTitle && !form.title ? { title: derivedTitle } : {}),
         }).then(() => loadBooks()).catch(() => {});
@@ -242,7 +242,7 @@ export default function DevBooks() {
                 p.pages_count || (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : ""),
             }));
             if (editBook?.id && (extractedMeta.numPages > 0 || extractedMeta.outline?.length > 0)) {
-              base44.entities.Book.update(editBook.id, {
+              appClient.entities.Book.update(editBook.id, {
                 ...(Array.isArray(extractedMeta.outline) && extractedMeta.outline.length > 0 ? { toc: extractedMeta.outline } : {}),
                 ...(extractedMeta.numPages > 0 ? { pages_count: Number(extractedMeta.numPages) } : {}),
               }).then(() => loadBooks()).catch(() => {});
@@ -284,7 +284,7 @@ export default function DevBooks() {
       const file = new File([blob], filename, { type: "application/pdf" });
       const extractedMeta = await inspectPdfFileForBook(file);
 
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
       if (String(file_url || "").startsWith("https://local.daraluloom.app/")) {
         // Keep the shareable HTTPS URL instead of replacing it with a device-only local URL
         setForm(p => ({

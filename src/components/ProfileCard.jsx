@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import {
   Camera,
   Loader2,
@@ -171,7 +171,7 @@ export default function ProfileCard({
       }
 
       try {
-        await base44.auth.updateMe({ full_name: trimmed });
+        await appClient.auth.updateMe({ full_name: trimmed });
       } catch {}
 
       if (localEmail && localEmail !== "guest@local") {
@@ -199,7 +199,7 @@ export default function ProfileCard({
     if (!file) return;
     setUploading(true);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
       if (file_url) {
         setAvatarUrl(localEmail, file_url);
         setAvatar(file_url);
@@ -208,7 +208,7 @@ export default function ProfileCard({
           pushAccountData({ email: localEmail }).catch(() => {});
         }
         try {
-          await base44.auth.updateMe({ avatar_url: file_url });
+          await appClient.auth.updateMe({ avatar_url: file_url });
         } catch {}
         toast.success(t.photoSavedSuccess || "تم تحديث الصورة الشخصية ✓");
       }

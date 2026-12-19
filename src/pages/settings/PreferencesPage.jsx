@@ -7,7 +7,7 @@ import {
   Check,
 } from "lucide-react";
 import { toast } from "sonner";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { useT } from "@/lib/i18n";
 import { getSetting, setSetting } from "@/lib/settingsStore";
 import { getAccountEmail, getDownloadedBookIds } from "@/lib/activeUser";
@@ -59,7 +59,7 @@ export default function PreferencesPage() {
 
   const syncPreferencesToAccount = async (patch = {}) => {
     try {
-      await base44.auth.updateMe(patch);
+      await appClient.auth.updateMe(patch);
       const email = getAccountEmail();
       if (email) pushAccountData(email).catch(() => {});
     } catch {}

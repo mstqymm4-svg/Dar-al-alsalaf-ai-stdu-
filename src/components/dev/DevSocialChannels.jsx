@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,7 +45,7 @@ export default function DevSocialChannels() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const data = await base44.entities.SocialChannel.list("sort_order", 200);
+    const data = await appClient.entities.SocialChannel.list("sort_order", 200);
     setChannels(data || []);
     setLoading(false);
   }, []);
@@ -58,10 +58,10 @@ export default function DevSocialChannels() {
     setSaving(true);
     try {
       if (editing) {
-        await base44.entities.SocialChannel.update(editing.id, form);
+        await appClient.entities.SocialChannel.update(editing.id, form);
         toast.success("تم تحديث القناة ✓");
       } else {
-        await base44.entities.SocialChannel.create(form);
+        await appClient.entities.SocialChannel.create(form);
         toast.success("تمت إضافة القناة ✓");
       }
       setShowForm(false); setEditing(null);
@@ -86,7 +86,7 @@ export default function DevSocialChannels() {
 
   const handleToggleVisible = async (ch) => {
     try {
-      await base44.entities.SocialChannel.update(ch.id, { visible: !ch.visible });
+      await appClient.entities.SocialChannel.update(ch.id, { visible: !ch.visible });
       load();
     } catch (e) {
       toast.error("فشل التحديث: " + (e?.message || ""));
@@ -100,7 +100,7 @@ export default function DevSocialChannels() {
     }
     setConfirmDeleteId(null);
     try {
-      await base44.entities.SocialChannel.delete(ch.id);
+      await appClient.entities.SocialChannel.delete(ch.id);
       toast.success("تم الحذف ✓");
       load();
     } catch (e) {
@@ -112,7 +112,7 @@ export default function DevSocialChannels() {
     const file = e.target.files[0]; if (!file) return;
     setUploading(true);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
       setForm((prev) => ({ ...prev, icon_url: file_url }));
       toast.success("تم رفع الصورة");
     } catch (e) { toast.error("فشل الرفع"); }
@@ -125,8 +125,8 @@ export default function DevSocialChannels() {
     if (swapIdx < 0 || swapIdx >= channels.length) return;
     const swapCh = channels[swapIdx];
     try {
-      await base44.entities.SocialChannel.update(ch.id, { sort_order: swapCh.sort_order });
-      await base44.entities.SocialChannel.update(swapCh.id, { sort_order: ch.sort_order });
+      await appClient.entities.SocialChannel.update(ch.id, { sort_order: swapCh.sort_order });
+      await appClient.entities.SocialChannel.update(swapCh.id, { sort_order: ch.sort_order });
       load();
     } catch (e) {
       toast.error("فشل تغيير الترتيب");

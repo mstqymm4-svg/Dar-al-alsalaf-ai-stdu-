@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import {
   getCachedBooks,
   getCachedVideos,
@@ -65,7 +65,7 @@ export default function DevTesting() {
       icon: "📚",
       run: async () => {
         const t0 = performance.now();
-        const books = await base44.entities.Book.list("-created_date", 100);
+        const books = await appClient.entities.Book.list("-created_date", 100);
         const ms = Math.round(performance.now() - t0);
         if (Array.isArray(books)) {
           return {
@@ -84,7 +84,7 @@ export default function DevTesting() {
       icon: "🎥",
       run: async () => {
         const t0 = performance.now();
-        const videos = await base44.entities.Video.filter({ is_short: false }, "-created_date", 100);
+        const videos = await appClient.entities.Video.filter({ is_short: false }, "-created_date", 100);
         const ms = Math.round(performance.now() - t0);
         return {
           pass: Array.isArray(videos),
@@ -100,7 +100,7 @@ export default function DevTesting() {
       icon: "⚡",
       run: async () => {
         const t0 = performance.now();
-        const shorts = await base44.entities.Video.filter({ is_short: true }, "-created_date", 100);
+        const shorts = await appClient.entities.Video.filter({ is_short: true }, "-created_date", 100);
         const ms = Math.round(performance.now() - t0);
         return {
           pass: Array.isArray(shorts),
@@ -116,7 +116,7 @@ export default function DevTesting() {
       icon: "🧪",
       run: async () => {
         const t0 = performance.now();
-        const videos = await base44.entities.Video.list("-created_date", 200);
+        const videos = await appClient.entities.Video.list("-created_date", 200);
         const shorts = Array.isArray(videos)
           ? videos.filter((v) => v && (v.video_type === "short" || v.is_short))
           : [];
@@ -163,8 +163,8 @@ export default function DevTesting() {
       run: async () => {
         const t0 = performance.now();
         const [vChannels, sChannels] = await Promise.all([
-          base44.entities.VideoChannel.list("-created_date", 50),
-          base44.entities.SocialChannel.list("sort_order", 50),
+          appClient.entities.VideoChannel.list("-created_date", 50),
+          appClient.entities.SocialChannel.list("sort_order", 50),
         ]);
         const ms = Math.round(performance.now() - t0);
         return {
@@ -182,8 +182,8 @@ export default function DevTesting() {
       run: async () => {
         const t0 = performance.now();
         const [settings, favs] = await Promise.all([
-          base44.entities.AppSettings.list("-created_date", 50),
-          base44.entities.Favorite.list("-created_date", 50),
+          appClient.entities.AppSettings.list("-created_date", 50),
+          appClient.entities.Favorite.list("-created_date", 50),
         ]);
         const ms = Math.round(performance.now() - t0);
         return {
@@ -357,7 +357,7 @@ export default function DevTesting() {
       name: "مصادقة المستخدم وصلاحيات لوحة المطور",
       icon: "🛡️",
       run: async () => {
-        const user = await base44.auth.me();
+        const user = await appClient.auth.me();
         return {
           pass: !!user,
           ms: 5,
@@ -403,7 +403,7 @@ export default function DevTesting() {
     setRepairing(true);
     try {
       // 1. Clean any leftover diagnostic test shorts/videos
-      const allVids = await base44.entities.Video.list("-created_date", 300);
+      const allVids = await appClient.entities.Video.list("-created_date", 300);
       let cleaned = 0;
       if (Array.isArray(allVids)) {
         for (const v of allVids) {
@@ -412,7 +412,7 @@ export default function DevTesting() {
             v?.title === "__اختبار_شورت_تلقائي__" ||
             v?.title === "__اختبار_شورت_محدث__"
           ) {
-            await base44.entities.Video.delete(v.id);
+            await appClient.entities.Video.delete(v.id);
             cleaned++;
           }
         }

@@ -1,6 +1,6 @@
 import React, { createContext, useState, useContext, useEffect, useRef, useCallback, useMemo } from "react";
 import { onAuthStateChanged } from "firebase/auth";
-import { base44, auth } from "@/api/base44Client";
+import { appClient, auth } from "@/api/appClient";
 
 const AuthContext = createContext();
 
@@ -33,7 +33,7 @@ export const AuthProvider = ({ children }) => {
           setIsLoadingAuth(true);
         }
         setAuthError(null);
-        const currentUser = await base44.auth.me();
+        const currentUser = await appClient.auth.me();
         if (currentUser) {
           setUser((prev) => {
             if (
@@ -71,14 +71,14 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
     setIsAuthenticated(false);
     if (shouldRedirect) {
-      await base44.auth.logout("/");
+      await appClient.auth.logout("/");
     } else {
-      await base44.auth.logout();
+      await appClient.auth.logout();
     }
   }, []);
 
   const navigateToLogin = useCallback(() => {
-    base44.auth.redirectToLogin();
+    appClient.auth.redirectToLogin();
   }, []);
 
   useEffect(() => {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { getActiveUser, getAccountEmail, markVideoWatched } from "@/lib/activeUser";
 import { useT } from "@/lib/i18n";
 import { catLabel } from "@/lib/i18n-terms";
@@ -300,7 +300,7 @@ export default function VideoPlayer({
       if (!activeUser?.email) return;
 
       try {
-        const existing = await base44.entities.WatchHistory.filter({
+        const existing = await appClient.entities.WatchHistory.filter({
           user_email: activeUser.email,
           video_id: currentVideo.id,
         });
@@ -315,9 +315,9 @@ export default function VideoPlayer({
           completed,
         };
         if (existing.length > 0) {
-          await base44.entities.WatchHistory.update(existing[0].id, payload);
+          await appClient.entities.WatchHistory.update(existing[0].id, payload);
         } else {
-          await base44.entities.WatchHistory.create(payload);
+          await appClient.entities.WatchHistory.create(payload);
         }
       } catch {}
     },
@@ -329,7 +329,7 @@ export default function VideoPlayer({
     if (!currentVideo?.id) return;
     markVideoWatched(getAccountEmail(userRef.current), currentVideo.id);
 
-    base44.entities.Video.update(currentVideo.id, {
+    appClient.entities.Video.update(currentVideo.id, {
       views_count: (currentVideo.views_count || 0) + 1,
     }).catch(() => {});
 

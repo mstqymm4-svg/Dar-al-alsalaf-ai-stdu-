@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { BookOpen, Users, Activity, TrendingUp, Star, FileText, Clock, Video, Heart, Tv, RefreshCw } from "lucide-react";
 import StatCard from "@/components/dev/StatCard";
 import CategoryBreakdown from "@/components/dev/CategoryBreakdown";
@@ -16,11 +16,11 @@ export default function DevDashboard() {
   const loadAll = async () => {
     setLoading(true);
     const [books, videos, channels, favs, users] = await Promise.all([
-      base44.entities.Book.list('-created_date', 1000).catch(() => []),
-      base44.entities.Video.list('-created_date', 1000).catch(() => []),
-      base44.entities.VideoChannel.list('-created_date', 1000).catch(() => []),
-      base44.entities.Favorite.list('-created_date', 1000).catch(() => []),
-      base44.entities.User.list('-created_date', 500).catch(() => []),
+      appClient.entities.Book.list('-created_date', 1000).catch(() => []),
+      appClient.entities.Video.list('-created_date', 1000).catch(() => []),
+      appClient.entities.VideoChannel.list('-created_date', 1000).catch(() => []),
+      appClient.entities.Favorite.list('-created_date', 1000).catch(() => []),
+      appClient.entities.User.list('-created_date', 500).catch(() => []),
     ]);
     const cats = new Set(books.map(b => b.category));
     setStats({

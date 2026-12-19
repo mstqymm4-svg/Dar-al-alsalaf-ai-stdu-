@@ -5,7 +5,7 @@ export interface AuthUser {
   id: string;
   email: string;
   fullName?: string;
-  role: "USER" | "ADMIN" | "SUPER_ADMIN";
+  role: "USER" | "ADMIN";
   isActive: boolean;
   preferredLanguage: string;
   notificationsEnabled: boolean;

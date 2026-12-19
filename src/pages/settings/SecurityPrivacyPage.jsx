@@ -21,7 +21,7 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { toast } from "sonner";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { useT } from "@/lib/i18n";
 import { apiUrl } from "@/lib/apiBase";
 import { getAccountEmail, setAccountEmail } from "@/lib/activeUser";
@@ -79,7 +79,7 @@ export default function SecurityPrivacyPage() {
   const sessionId = getOrCreateDeviceSessionId();
 
   const loadSecurityData = async () => {
-    const u = await base44.auth.me().catch(() => null);
+    const u = await appClient.auth.me().catch(() => null);
     const em = getAccountEmail(u);
     setAccountEmailState(em);
 
@@ -333,7 +333,7 @@ export default function SecurityPrivacyPage() {
         localStorage.removeItem("dau_avatar_local");
         localStorage.removeItem("dau_cover_local");
       } catch {}
-      base44.auth.logout("/");
+      appClient.auth.logout("/");
     } finally {
       setDeletingAccount(false);
     }
@@ -485,7 +485,26 @@ export default function SecurityPrivacyPage() {
             </div>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const target = String(accountEmail || "").trim();
+                if (!target) {
+                  toast.error("يرجى ربط بريد إلكتروني بحسابك أولاً");
+                  return;
+                }
+                try {
+                  await appClient.auth.requestPasswordReset(target);
+                  toast.success("تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني");
+                } catch {
+                  toast.error("تعذر إرسال رابط إعادة التعيين. تأكد من تفعيل Email/Password في Firebase Console.");
+                }
+              }}
+              className="text-xs font-semibold text-primary hover:underline"
+            >
+              نسيت كلمة المرور؟ إرسال رابط إعادة التعيين
+            </button>
             <button
               type="submit"
               disabled={savingPw}

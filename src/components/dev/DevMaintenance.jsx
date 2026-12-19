@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Trash2, RefreshCw, Database, AlertTriangle, CheckCircle, HardDrive, Zap, Wrench, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -22,10 +22,10 @@ export default function DevMaintenance() {
     setLoading(true);
     try {
       const [books, favs, videos, channels] = await Promise.all([
-        base44.entities.Book.list("-created_date", 1000).catch(() => []),
-        base44.entities.Favorite.list("-created_date", 1000).catch(() => []),
-        base44.entities.Video.list("-created_date", 1000).catch(() => []),
-        base44.entities.VideoChannel.list("-created_date", 1000).catch(() => []),
+        appClient.entities.Book.list("-created_date", 1000).catch(() => []),
+        appClient.entities.Favorite.list("-created_date", 1000).catch(() => []),
+        appClient.entities.Video.list("-created_date", 1000).catch(() => []),
+        appClient.entities.VideoChannel.list("-created_date", 1000).catch(() => []),
       ]);
       setStats({
         books: books.length,
@@ -91,15 +91,15 @@ export default function DevMaintenance() {
     try {
       if (executeDelete && orphanIds.length > 0) {
         setConfirmAction(null);
-        await Promise.allSettled(orphanIds.map(id => base44.entities.Favorite.delete(id)));
+        await Promise.allSettled(orphanIds.map(id => appClient.entities.Favorite.delete(id)));
         toast.success(`تم حذف ${orphanIds.length} مفضلة معلّقة ✓`);
         setOrphanIds([]);
         await loadStats();
         return;
       }
       const [books, favs] = await Promise.all([
-        base44.entities.Book.list("-created_date", 1000),
-        base44.entities.Favorite.list("-created_date", 1000),
+        appClient.entities.Book.list("-created_date", 1000),
+        appClient.entities.Favorite.list("-created_date", 1000),
       ]);
       const ids = new Set(books.map(b => b.id));
       const orphans = favs.filter(f => f.book_id && !ids.has(f.book_id));
@@ -122,7 +122,7 @@ export default function DevMaintenance() {
     setOptimizing(true);
     try {
       // Check for books without required fields
-      const books = await base44.entities.Book.list("-created_date", 1000);
+      const books = await appClient.entities.Book.list("-created_date", 1000);
       const incomplete = books.filter((b) => !b.title || !b.author);
       if (incomplete.length > 0) {
         toast.warning(`وجدت ${incomplete.length} كتاب بناقص بيانات`);

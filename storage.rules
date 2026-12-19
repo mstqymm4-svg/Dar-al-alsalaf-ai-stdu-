@@ -1,0 +1,66 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        firestore.exists(/databases/ai-studio-darassalaf-98fc9d74-9215-4e71-bb92-cec9b65cebab/documents/admins/$(request.auth.uid))
+        || request.auth.token.email == 'daraltawhid25@gmail.com'
+        || request.auth.token.email == 'mstqymm4@gmail.com'
+      );
+    }
+
+    function isSafeImage() {
+      return request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)')
+        && !request.resource.contentType.matches('image/svg.*')
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    function isSafePdf() {
+      return request.resource.contentType == 'application/pdf'
+        && request.resource.size >= 64
+        && request.resource.size <= 150 * 1024 * 1024;
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Library PDF files: public read, admin-only write/delete
+    match /books/{fileId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isSafePdf();
+      allow delete: if isAdmin();
+    }
+
+    // Book covers, video thumbnails, and channel icons: public read, admin-only write/delete, no SVG
+    match /covers/{fileId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isSafeImage();
+      allow delete: if isAdmin();
+    }
+
+    match /channels/{fileId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isSafeImage();
+      allow delete: if isAdmin();
+    }
+
+    // User profile avatars & covers: authenticated verified owner read/write/delete, no SVG
+    match /users/{userId}/{fileId} {
+      allow read: if true;
+      allow create, update: if isVerifiedUser() && request.auth.uid == userId && isSafeImage();
+      allow delete: if isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+    }
+  }
+}

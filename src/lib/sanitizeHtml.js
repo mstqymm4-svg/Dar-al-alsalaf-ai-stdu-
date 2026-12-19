@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 
 const SANITIZE_CONFIG = {
-  USE_PROFILES: { html: true, svg: true, svgFilters: true },
+  USE_PROFILES: { html: true, svg: false, svgFilters: false },
   FORBID_TAGS: [
     "script",
     "iframe",

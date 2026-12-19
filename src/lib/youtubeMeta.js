@@ -155,7 +155,7 @@ export async function fetchChannelMetadata(url) {
 }
 
 /**
- * Automatically downloads and uploads the channel logo to app storage via base44.integrations.Core.UploadFile,
+ * Automatically downloads and uploads the channel logo to app storage via appClient.integrations.Core.UploadFile,
  * with fallback to the high-res external YouTube image URL.
  */
 export async function autoUploadChannelLogo(logoUrl, channelName = "channel") {
@@ -176,14 +176,14 @@ export async function autoUploadChannelLogo(logoUrl, channelName = "channel") {
     }
 
     if (blob) {
-      const { base44 } = await import("@/api/base44Client");
-      if (base44?.integrations?.Core?.UploadFile) {
+      const { appClient } = await import("@/api/appClient");
+      if (appClient?.integrations?.Core?.UploadFile) {
         const ext = blob.type.includes("png") ? "png" : "jpg";
         const cleanName = (channelName || "channel").replace(/[^a-zA-Z0-9_\u0600-\u06FF]/g, "_");
         const file = new File([blob], `${cleanName}_logo_${Date.now()}.${ext}`, {
           type: blob.type || "image/jpeg",
         });
-        const uploaded = await base44.integrations.Core.UploadFile({ file });
+        const uploaded = await appClient.integrations.Core.UploadFile({ file });
         if (uploaded?.file_url) {
           return uploaded.file_url;
         }

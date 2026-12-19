@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { Zap, RefreshCw, Cpu, Clock, Database, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { toast } from "sonner";
 
 export default function DevPerformance() {
@@ -30,7 +30,7 @@ export default function DevPerformance() {
   const pingDB = async () => {
     setPinging(true);
     const start = performance.now();
-    await base44.entities.AppSettings.list('-updated_date', 1);
+    await appClient.entities.AppSettings.list('-updated_date', 1);
     const ms = Math.round(performance.now() - start);
     setDbPing(ms);
     setPinging(false);

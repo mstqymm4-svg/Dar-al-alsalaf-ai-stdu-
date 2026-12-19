@@ -1,5 +1,5 @@
 import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 
 /**
  * Uploads a file with real-time progress tracking using the independent server/Firebase pipeline.
@@ -16,7 +16,7 @@ export function uploadFileWithProgress(file, onProgress) {
 
   const isPdf = file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf");
   if (!isPdf) {
-    return base44.integrations.Core.UploadFile({
+    return appClient.integrations.Core.UploadFile({
       file,
       onProgress: ({ percent, loaded, total }) => {
         if (onProgress && total) {

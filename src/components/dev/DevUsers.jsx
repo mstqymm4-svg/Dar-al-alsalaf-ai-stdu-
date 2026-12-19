@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Users, UserPlus, Mail, Shield, User, RefreshCw, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,7 @@ export default function DevUsers() {
 
   const loadUsers = async () => {
     setLoading(true);
-    const all = await base44.entities.User.list('-created_date', 100);
+    const all = await appClient.entities.User.list('-created_date', 100);
     setUsers(all);
     setLoading(false);
   };
@@ -26,7 +26,7 @@ export default function DevUsers() {
   const handleInvite = async () => {
     if (!inviteEmail) { toast.error("أدخل البريد الإلكتروني"); return; }
     setInviting(true);
-    await base44.users.inviteUser(inviteEmail, inviteRole);
+    await appClient.users.inviteUser(inviteEmail, inviteRole);
     toast.success(`تم إرسال دعوة إلى ${inviteEmail} ✓`);
     setInviteEmail("");
     setInviting(false);
@@ -41,7 +41,7 @@ export default function DevUsers() {
     setConfirmAction(null);
     const nextRole = u.role === "admin" ? "user" : "admin";
     try {
-      await base44.entities.User.update(u.id, { role: nextRole });
+      await appClient.entities.User.update(u.id, { role: nextRole });
       setUsers(prev => prev.map(x => x.id === u.id ? { ...x, role: nextRole } : x));
       toast.success("تم تحديث الدور ✓");
     } catch (e) {
@@ -56,7 +56,7 @@ export default function DevUsers() {
     }
     setConfirmAction(null);
     try {
-      await base44.entities.User.delete(u.id);
+      await appClient.entities.User.delete(u.id);
       setUsers(prev => prev.filter(x => x.id !== u.id));
       toast.success("تمت الإزالة ✓");
     } catch (e) {

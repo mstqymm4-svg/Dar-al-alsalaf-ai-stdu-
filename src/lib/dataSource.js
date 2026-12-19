@@ -8,12 +8,11 @@
  * When INDEPENDENT_API_ENABLED is true, calls are routed to the standalone
  * REST API (src/lib/api/*).
  * When false, it delegates to the local Firebase + Express adapter in
- * `src/api/base44Client.js` (keeping the legacy `base44` export alias for
- * component compatibility — zero network calls go to Base44 cloud).
+ * `src/api/appClient.js` (zero network calls go to Base44 cloud).
  *
  * Auth is handled via Firebase Auth and the Express OTP/session endpoints.
  */
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { INDEPENDENT_API_ENABLED } from "@/lib/api/config";
 import { booksApi } from "@/lib/api/booksApi";
 import { videosApi } from "@/lib/api/videosApi";
@@ -542,7 +541,7 @@ function createResilientEntities(primary, fallback) {
   });
 }
 
-const baseEntities = INDEPENDENT_API_ENABLED ? independent : (base44?.entities || {});
+const baseEntities = INDEPENDENT_API_ENABLED ? independent : (appClient?.entities || {});
 export const entities = createResilientEntities(baseEntities, localFallback);
 
 export { INDEPENDENT_API_ENABLED };

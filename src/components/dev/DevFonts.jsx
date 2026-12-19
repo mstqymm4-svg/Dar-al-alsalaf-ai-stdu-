@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Type, Upload, Check, RotateCcw, Eye, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -109,7 +109,7 @@ export default function DevFonts() {
     if (!file) return;
     setUploading(true);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
       const fontName = file.name.replace(/\.[^.]+$/, "");
       const newFont = { name: fontName, label: fontName, category: "مرفوع", url: "", file_url, value: `'${fontName}', sans-serif` };
       const updated = [...customFonts.filter(f => f.name !== fontName), newFont];

@@ -4,6 +4,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  sendPasswordResetEmail,
 } from "firebase/auth";
 import {
   firebaseApp as app,
@@ -3923,8 +3924,8 @@ const entitiesProxy = new Proxy(entitiesMap, {
   },
 });
 
-// ─── Unified Client Exporting the Exact `base44` Interface ───────────────────
-export const base44 = {
+// ─── Unified Firebase + Express App Client ───────────────────────────────────
+export const appClient = {
   entities: entitiesProxy,
 
   async refreshCatalogBundle() {
@@ -4058,6 +4059,15 @@ export const base44 = {
       if (redirectUrl && typeof window !== "undefined") {
         window.location.href = redirectUrl;
       }
+    },
+
+    async requestPasswordReset(email) {
+      const target = String(email || "").trim().toLowerCase();
+      if (!target || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+        throw new Error("يرجى إدخال بريد إلكتروني صحيح");
+      }
+      await sendPasswordResetEmail(auth, target);
+      return { ok: true, email: target };
     },
 
     async signInWithVerifiedEmail(email, fullName, options = {}) {

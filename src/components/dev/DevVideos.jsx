@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -55,7 +55,7 @@ function ChannelsTab() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const data = await base44.entities.VideoChannel.list("sort_order", 200);
+    const data = await appClient.entities.VideoChannel.list("sort_order", 200);
     setChannels(data || []);
     setLoading(false);
   }, []);
@@ -129,13 +129,13 @@ function ChannelsTab() {
     setSavingAndImporting(true);
     try {
       if (editing) {
-        await base44.entities.VideoChannel.update(editing.id, form);
+        await appClient.entities.VideoChannel.update(editing.id, form);
         toast.success("تم تحديث القناة");
         setShowForm(false);
         setEditing(null);
         load();
       } else {
-        const newCh = await base44.entities.VideoChannel.create(form);
+        const newCh = await appClient.entities.VideoChannel.create(form);
         toast.success("تمت إضافة القناة بنجاح");
 
         // If auto-import is enabled on creation
@@ -146,7 +146,7 @@ function ChannelsTab() {
             if (fetchedVideos && fetchedVideos.length > 0) {
               let count = 0;
               for (const v of fetchedVideos) {
-                await base44.entities.Video.create({
+                await appClient.entities.Video.create({
                   title: v.title,
                   youtube_url: v.youtube_url,
                   duration: v.duration || "",
@@ -189,7 +189,7 @@ function ChannelsTab() {
     const file = e.target.files[0]; if (!file) return;
     setUploading(true);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
       setForm((prev) => ({ ...prev, channel_logo: file_url }));
       toast.success("تم رفع الشعار");
     } catch (e) { toast.error("فشل الرفع"); }
@@ -476,7 +476,7 @@ function ChannelsTab() {
 
               <Button size="icon" variant="ghost" className="h-8 w-8" onClick={async () => {
                 try {
-                  await base44.entities.VideoChannel.update(ch.id, { visible: !ch.visible });
+                  await appClient.entities.VideoChannel.update(ch.id, { visible: !ch.visible });
                   await load();
                 } catch (err) {
                   toast.error("فشل التحديث: " + (err?.message || "خطأ غير معروف"));
@@ -501,7 +501,7 @@ function ChannelsTab() {
                   <Button size="sm" variant="destructive" className="h-7 px-2 text-[11px]" onClick={async () => {
                     setConfirmDeleteChannelId(null);
                     try {
-                      await base44.entities.VideoChannel.delete(ch.id);
+                      await appClient.entities.VideoChannel.delete(ch.id);
                       toast.success("تم حذف القناة بنجاح ✓");
                       await load();
                     } catch (err) {
@@ -575,8 +575,8 @@ function ShortsTab() {
     setLoading(true);
     try {
       const [vData, chData] = await Promise.all([
-        base44.entities.Video.list("-created_date", 500),
-        base44.entities.VideoChannel.list("sort_order", 200),
+        appClient.entities.Video.list("-created_date", 500),
+        appClient.entities.VideoChannel.list("sort_order", 200),
       ]);
       const onlyShorts = (vData || []).filter((v) => isShortRecord(v));
       setShorts(onlyShorts);
@@ -642,7 +642,7 @@ function ShortsTab() {
     if (!file) return;
     setUploadingVideo(true);
     try {
-      const res = await base44.integrations.Core.UploadFile({ file });
+      const res = await appClient.integrations.Core.UploadFile({ file });
       const fileUrl = res?.file_url || URL.createObjectURL(file);
       const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/[-_]+/g, " ");
       setForm((prev) => ({
@@ -713,11 +713,11 @@ function ShortsTab() {
       };
 
       if (editing) {
-        const updated = await base44.entities.Video.update(editing.id, payload);
+        const updated = await appClient.entities.Video.update(editing.id, payload);
         setShorts((prev) => prev.map((item) => (item.id === editing.id ? { ...item, ...payload, ...(updated || {}) } : item)));
         toast.success("تم تحديث المقطع القصير (Short) ✓");
       } else {
-        const created = await base44.entities.Video.create(payload);
+        const created = await appClient.entities.Video.create(payload);
         if (created) {
           setShorts((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
         }
@@ -751,7 +751,7 @@ function ShortsTab() {
     setShorts((prev) => prev.filter((item) => item.id !== id));
     setSelectedIds((prev) => prev.filter((x) => x !== id));
     try {
-      await base44.entities.Video.delete(id);
+      await appClient.entities.Video.delete(id);
       toast.success("تم حذف الشورت نهائياً ✓");
     } catch (err) {
       toast.error("فشل الحذف: " + (err?.message || ""));
@@ -766,7 +766,7 @@ function ShortsTab() {
     setSelectedIds([]);
     setShorts((prev) => prev.filter((item) => !toDelete.includes(item.id)));
     try {
-      await Promise.all(toDelete.map((id) => base44.entities.Video.delete(id)));
+      await Promise.all(toDelete.map((id) => appClient.entities.Video.delete(id)));
       toast.success(`تم حذف ${toDelete.length} شورت بنجاح ✓`);
     } catch {
       toast.error("حدث خطأ أثناء حذف بعض المقاطع");
@@ -1236,7 +1236,7 @@ function ShortsTab() {
                         const nextVis = !s.visible;
                         setShorts((prev) => prev.map((x) => (x.id === s.id ? { ...x, visible: nextVis } : x)));
                         try {
-                          await base44.entities.Video.update(s.id, { visible: nextVis });
+                          await appClient.entities.Video.update(s.id, { visible: nextVis });
                         } catch {
                           toast.error("فشل التحديث");
                           await load();
@@ -1358,8 +1358,8 @@ function VideosTab() {
     setLoading(true);
     try {
       const [vData, chData] = await Promise.all([
-        base44.entities.Video.list("-created_date", 500),
-        base44.entities.VideoChannel.list("sort_order", 200),
+        appClient.entities.Video.list("-created_date", 500),
+        appClient.entities.VideoChannel.list("sort_order", 200),
       ]);
       // Keep only non-Short videos in VideosTab so Shorts are managed in ShortsTab
       setVideos((vData || []).filter((v) => !isShortRecord(v)));
@@ -1450,10 +1450,10 @@ function VideosTab() {
         video_type: form.video_type || "normal",
       };
       if (editing) {
-        await base44.entities.Video.update(editing.id, data);
+        await appClient.entities.Video.update(editing.id, data);
         toast.success("تم تحديث الفيديو ✓");
       } else {
-        await base44.entities.Video.create(data);
+        await appClient.entities.Video.create(data);
         toast.success("تمت إضافة الفيديو ✓");
       }
       setShowForm(false);
@@ -1487,7 +1487,7 @@ function VideosTab() {
     setSelectedVideoIds([]);
     setVideos((prev) => prev.filter((v) => !toDelete.includes(v.id)));
     try {
-      await Promise.all(toDelete.map((id) => base44.entities.Video.delete(id)));
+      await Promise.all(toDelete.map((id) => appClient.entities.Video.delete(id)));
       toast.success(`تم حذف ${toDelete.length} فيديو بنجاح ✓`);
     } catch {
       toast.error("حدث خطأ أثناء حذف بعض الفيديوهات");
@@ -1832,7 +1832,7 @@ function VideosTab() {
                     const nextFeat = !v.is_featured;
                     setVideos((prev) => prev.map((x) => (x.id === v.id ? { ...x, is_featured: nextFeat } : x)));
                     try {
-                      await base44.entities.Video.update(v.id, { is_featured: nextFeat });
+                      await appClient.entities.Video.update(v.id, { is_featured: nextFeat });
                     } catch (err) {
                       toast.error("فشل التحديث: " + (err?.message || "خطأ غير معروف"));
                       await load();
@@ -1842,7 +1842,7 @@ function VideosTab() {
                     const nextVis = !v.visible;
                     setVideos((prev) => prev.map((x) => (x.id === v.id ? { ...x, visible: nextVis } : x)));
                     try {
-                      await base44.entities.Video.update(v.id, { visible: nextVis });
+                      await appClient.entities.Video.update(v.id, { visible: nextVis });
                     } catch (err) {
                       toast.error("فشل التحديث: " + (err?.message || "خطأ غير معروف"));
                       await load();
@@ -1872,7 +1872,7 @@ function VideosTab() {
                         setConfirmDeleteVideoId(null);
                         setVideos((prev) => prev.filter((item) => item.id !== v.id));
                         try {
-                          await base44.entities.Video.delete(v.id);
+                          await appClient.entities.Video.delete(v.id);
                           toast.success("تم حذف الفيديو بنجاح ✓");
                         } catch (err) {
                           toast.error("فشل الحذف: " + (err?.message || "خطأ غير معروف"));

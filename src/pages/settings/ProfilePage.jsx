@@ -19,7 +19,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 import { useAuth } from "@/lib/AuthContext";
 import { useT } from "@/lib/i18n";
 import {
@@ -69,7 +69,7 @@ export default function ProfilePage() {
 
   const loadProfileAndActivity = async () => {
     try {
-      const u = authUser || (await base44.auth.me().catch(() => null));
+      const u = authUser || (await appClient.auth.me().catch(() => null));
       const em = getAccountEmail(u);
       setAccountEmailState(em);
 
@@ -154,7 +154,7 @@ export default function ProfilePage() {
     try {
       let finalUrl = pendingAvatarPreview.previewUrl;
       try {
-        const res = await base44.integrations.Core.UploadFile({
+        const res = await appClient.integrations.Core.UploadFile({
           file: pendingAvatarPreview.file,
         });
         if (res?.file_url) finalUrl = res.file_url;
@@ -164,7 +164,7 @@ export default function ProfilePage() {
       setAvatarUrlState(finalUrl);
       setPendingAvatarPreview(null);
       try {
-        await base44.auth.updateMe({ avatar_url: finalUrl });
+        await appClient.auth.updateMe({ avatar_url: finalUrl });
       } catch {}
       if (accountEmail) {
         pushAccountData(accountEmail).catch(() => {});
@@ -198,7 +198,7 @@ export default function ProfilePage() {
     try {
       let finalUrl = pendingCoverPreview.previewUrl;
       try {
-        const res = await base44.integrations.Core.UploadFile({
+        const res = await appClient.integrations.Core.UploadFile({
           file: pendingCoverPreview.file,
         });
         if (res?.file_url) finalUrl = res.file_url;
@@ -208,7 +208,7 @@ export default function ProfilePage() {
       setCoverUrlState(finalUrl);
       setPendingCoverPreview(null);
       try {
-        await base44.auth.updateMe({ cover_url: finalUrl });
+        await appClient.auth.updateMe({ cover_url: finalUrl });
       } catch {}
       if (accountEmail) {
         pushAccountData(accountEmail).catch(() => {});
@@ -224,7 +224,7 @@ export default function ProfilePage() {
     setCoverUrlState(defUrl);
     setPendingCoverPreview(null);
     try {
-      await base44.auth.updateMe({ cover_url: defUrl });
+      await appClient.auth.updateMe({ cover_url: defUrl });
     } catch {}
     toast.success(t.profileResetCover || "تمت استعادة الغلاف الافتراضي");
   };
@@ -239,7 +239,7 @@ export default function ProfilePage() {
     }
     setSavingProfile(true);
     try {
-      await base44.auth.updateMe({
+      await appClient.auth.updateMe({
         full_name: trimmedName,
       });
       try {

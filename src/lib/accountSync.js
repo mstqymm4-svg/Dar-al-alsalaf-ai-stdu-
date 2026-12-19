@@ -7,7 +7,7 @@
  * app and reinstalls it, signing in with the same email brings everything
  * back automatically.
  */
-import { base44 } from "@/api/base44Client";
+import { appClient } from "@/api/appClient";
 
 // localStorage keys that make up the user's account data
 const KEY_PREFIXES = [
@@ -63,13 +63,13 @@ export async function pushAccountData(user, { force = false } = {}) {
     if (!force && _lastPushedPayloadByEmail.get(emailKey) === payload) {
       return true;
     }
-    const records = await base44.entities.AccountData.filter({ account_email: user.email });
+    const records = await appClient.entities.AccountData.filter({ account_email: user.email });
     if (records.length > 0) {
       if (records[0].data !== payload) {
-        await base44.entities.AccountData.update(records[0].id, { data: payload });
+        await appClient.entities.AccountData.update(records[0].id, { data: payload });
       }
     } else {
-      await base44.entities.AccountData.create({ account_email: user.email, data: payload });
+      await appClient.entities.AccountData.create({ account_email: user.email, data: payload });
     }
     _lastPushedPayloadByEmail.set(emailKey, payload);
     try { localStorage.setItem(LAST_SYNC_KEY, String(Date.now())); } catch {}
@@ -87,7 +87,7 @@ export async function pushAccountData(user, { force = false } = {}) {
 export async function restoreAccountData(user) {
   if (!user?.email || !navigator.onLine) return false;
   try {
-    const records = await base44.entities.AccountData.filter({ account_email: user.email });
+    const records = await appClient.entities.AccountData.filter({ account_email: user.email });
     if (!records.length) return false;
     const keys = JSON.parse(records[0].data || "{}").keys || {};
     let restored = 0;
@@ -125,7 +125,7 @@ export function startAccountSyncEngine() {
   };
 
   const syncForCurrentUser = () => {
-    base44.auth
+    appClient.auth
       .me()
       .then(async (u) => {
         if (!u) {

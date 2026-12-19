@@ -1,4 +1,4 @@
-import { auth, db, base44 } from "./base44Client";
+import { auth, db, appClient } from "./appClient";
 
 export const BOOTSTRAP_ADMIN_EMAIL = "daraltawhid25@gmail.com";
 const ADMIN_EMAILS = new Set(["daraltawhid25@gmail.com", "mstqymm4@gmail.com"]);
@@ -13,5 +13,5 @@ export function checkAdminSession(fbUser) {
   return !!fbUser.emailVerified && !!fbUser.email && ADMIN_EMAILS.has(fbUser.email.toLowerCase());
 }
 
-export { auth, db, base44 };
-export default base44;
+export { auth, db, appClient };
+export default appClient;
