@@ -91,6 +91,7 @@ class IntelligentAudioEngine {
     this._currentBlobUrl = null;
     this._abortController = null;
     this._loadedSentenceKey = "";
+    this._isUsingWebSpeech = false;
     this._prefetchedAudioBlobUrls = new Map(); // remoteUrl -> blobUrl (LRU max 40)
     this._pendingAudioFetches = new Map(); // remoteUrl -> Promise<string|null>
 
@@ -343,11 +344,8 @@ class IntelligentAudioEngine {
     if (this.audioEl) {
       this.audioEl.pause();
     }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
+    webSpeechService.cancel();
+    this._isUsingWebSpeech = false;
     this._activeQuranQueue = null;
     this._activeQuranAyahIdx = 0;
     this._activeQuranWordRanges = [];
@@ -381,8 +379,21 @@ class IntelligentAudioEngine {
   }) {
     const incomingBookId = String(book?.id || "");
     const incomingPageNum = Number(pageNumber || 1);
+    const isDifferentBook = Boolean(this.bookId && incomingBookId && this.bookId !== incomingBookId);
     const isSameBookAndPage =
       this.bookId === incomingBookId && this.pageNumber === incomingPageNum;
+
+    // If switching to a completely different book, persist previous book's position and stop its active audio cleanly
+    if (isDifferentBook) {
+      this._persistPosition();
+      if (this.playerState === "playing" || this.playerState === "loading" || this.playerState === "paused") {
+        this.stop();
+      }
+      this._lastRecitedQuranVerseKey = null;
+      this._lastNextPagePrefetchKey = null;
+      this._loadedSentenceKey = "";
+      this._pendingRestoredPosition = null;
+    }
 
     // If the user is passively scrolling in VerticalPageStream while audio is actively playing/loading
     // on another page, keep the active audio page context locked so playback and highlighting never desync.
@@ -399,6 +410,7 @@ class IntelligentAudioEngine {
     // from the previous page so old audio never plays over the new page.
     if (
       !isSameBookAndPage &&
+      !isDifferentBook &&
       (this.playerState === "playing" || this.playerState === "loading")
     ) {
       this.cancelCurrentAudioForPageTransition();
@@ -496,11 +508,6 @@ class IntelligentAudioEngine {
       this._crossedPageInTopicMode = false;
     }
 
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      this._setError("NETWORK_OFFLINE");
-      return;
-    }
-
     let sentences = this.pageData?.sentences || [];
 
     // If text is not yet extracted or is empty, automatically trigger/await extraction before trying to play
@@ -561,9 +568,23 @@ class IntelligentAudioEngine {
     }
     this._completedBoundaryAdvancePending = false;
 
-    // If paused on the exact same sentence and no explicit jump requested, resume cleanly
+    // If paused on the exact same Web Speech sentence and no explicit jump requested, resume Web Speech cleanly
+    if (
+      this._isUsingWebSpeech &&
+      sentenceIndex === null &&
+      wordIndex === null &&
+      this.playerState === "paused"
+    ) {
+      webSpeechService.resume();
+      this.playerState = "playing";
+      this._emit();
+      return;
+    }
+
+    // If paused on the exact same HTMLAudioElement sentence and no explicit jump requested, resume cleanly
     const clipMaxSec = this._activeClipEndMs > 0 ? this._activeClipEndMs / 1000 : this.durationSec;
     if (
+      !this._isUsingWebSpeech &&
       sentenceIndex === null &&
       wordIndex === null &&
       this.playerState === "paused" &&
@@ -673,11 +694,8 @@ class IntelligentAudioEngine {
     if (this.audioEl) {
       this.audioEl.pause();
     }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
+    webSpeechService.cancel();
+    this._isUsingWebSpeech = false;
 
     // Reset multi-ayah & partial-clip state when starting a sentence
     this._activeQuranQueue = null;
@@ -902,15 +920,12 @@ class IntelligentAudioEngine {
         })
         .filter(Boolean);
 
-      // Lock automatic optimal male scholarly voices:
-      // - English: en-US-AndrewNeural ("english_scholar_neural")
-      // - Arabic:  ar-SA-HamedNeural  ("arabic_hadith_charon")
-      // - Urdu:    ur-PK-AsadNeural   ("pakistani_scholar_charon")
+      // Respect saved user voice preferences with optimal male scholarly defaults
       const voiceId = isEnglish
         ? "english_scholar_neural"
         : isArabic
-        ? "arabic_hadith_charon"
-        : "pakistani_scholar_charon";
+        ? settings?.defaultArabicVoice || "arabic_hadith_charon"
+        : settings?.urduVoiceId || settings?.defaultUrduVoice || "pakistani_scholar_charon";
       const languageCode = isEnglish ? "en-US" : isArabic ? "ar-SA" : "ur-PK";
 
       // Explicit Engine Separation
@@ -1579,11 +1594,12 @@ class IntelligentAudioEngine {
         : nextSent.language === "ur" || detectIsUrduScript(baseNormalized));
     const isArabic = !isEnglish && !isUrdu;
     const targetLang = isEnglish ? "en" : isArabic ? "ar" : "ur";
+    const settings = loadReaderSettings();
     const voiceId = isEnglish
       ? "english_scholar_neural"
       : isArabic
-      ? "arabic_hadith_charon"
-      : "pakistani_scholar_charon";
+      ? settings?.defaultArabicVoice || "arabic_hadith_charon"
+      : settings?.urduVoiceId || settings?.defaultUrduVoice || "pakistani_scholar_charon";
     const langCode = isEnglish ? "en-US" : isArabic ? "ar-SA" : "ur-PK";
     const spokenText = canonicalizeTextForLanguage(
       baseNormalized,
@@ -1608,7 +1624,6 @@ class IntelligentAudioEngine {
       })
       .filter(Boolean);
 
-    const settings = loadReaderSettings();
     const hadithRateDelta = Number(settings?.hadithProsodyRateDelta ?? -3);
     const pitchDeltaHz = Number(settings?.prosodyPitchDeltaHz ?? -1);
     const prosodyPayload = {
@@ -1658,7 +1673,7 @@ class IntelligentAudioEngine {
       return false;
     }
     const settings = loadReaderSettings();
-    return webSpeechService.speakSentence({
+    const started = webSpeechService.speakSentence({
       sentence,
       startAtWordIndex,
       settings,
@@ -1666,6 +1681,7 @@ class IntelligentAudioEngine {
       volume: this.volume,
       onStart: (meta) => {
         if (sessionId !== this._playSessionId) return;
+        this._isUsingWebSpeech = true;
         this.playerState = "playing";
         this.wordIndex = startAtWordIndex;
         if (meta?.estimatedDurationMs) {
@@ -1682,13 +1698,17 @@ class IntelligentAudioEngine {
       },
       onEnd: () => {
         if (sessionId !== this._playSessionId) return;
+        this._isUsingWebSpeech = false;
         this._handleSentenceEnded();
       },
       onError: () => {
         if (sessionId !== this._playSessionId) return;
+        this._isUsingWebSpeech = false;
         this._setError("TTS_FAILED", "تعذر تشغيل محرك النطق المحلي (Web Speech API).");
       },
     });
+    if (started) this._isUsingWebSpeech = true;
+    return started;
   }
 
   _startHighResSyncLoop() {
@@ -2057,6 +2077,7 @@ class IntelligentAudioEngine {
       this.audioEl.currentTime = 0;
     }
     webSpeechService.cancel();
+    this._isUsingWebSpeech = false;
     this._activeClipStartMs = 0;
     this._activeClipEndMs = 0;
     this._clipEndTriggered = false;

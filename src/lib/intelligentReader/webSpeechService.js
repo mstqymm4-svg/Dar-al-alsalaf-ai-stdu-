@@ -343,6 +343,8 @@ class WebSpeechService {
     this._voicesLoaded = false;
     this._activeUtterance = null;
     this._fallbackTimerId = null;
+    this._fallbackPausedAt = 0;
+    this._fallbackTickFn = null;
     this._listeners = new Set();
 
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -724,9 +726,10 @@ class WebSpeechService {
 
         // Start fallback timer in case the browser voice doesn't fire native `word` boundary events
         stopFallbackTimer();
-        this._fallbackTimerId = setInterval(() => {
-          if (receivedNativeBoundary || !startedAtMs) return;
-          const elapsed = performance.now() - startedAtMs;
+        let accumulatedPausedMs = 0;
+        const tick = () => {
+          if (receivedNativeBoundary || !startedAtMs || this._fallbackPausedAt > 0) return;
+          const elapsed = Math.max(0, performance.now() - startedAtMs - accumulatedPausedMs);
           const ratio = Math.max(0, Math.min(0.999, elapsed / estimatedDurationMs));
           const targetChar = Math.floor(ratio * totalSpokenChars);
           let matchedIdx = currentWordIdx;
@@ -741,7 +744,11 @@ class WebSpeechService {
             currentWordIdx = matchedIdx;
             onWordBoundary?.(currentWordIdx);
           }
-        }, 75);
+        };
+        this._fallbackTickFn = (pausedDeltaMs) => {
+          accumulatedPausedMs += pausedDeltaMs;
+        };
+        this._fallbackTimerId = setInterval(tick, 75);
       };
 
       utter.onboundary = (event) => {
@@ -786,6 +793,9 @@ class WebSpeechService {
   }
 
   pause() {
+    if (!this._fallbackPausedAt && this._fallbackTimerId) {
+      this._fallbackPausedAt = performance.now();
+    }
     if (!this.isSupported()) return;
     try {
       window.speechSynthesis.pause();
@@ -793,6 +803,11 @@ class WebSpeechService {
   }
 
   resume() {
+    if (this._fallbackPausedAt > 0) {
+      const pausedDelta = Math.max(0, performance.now() - this._fallbackPausedAt);
+      this._fallbackPausedAt = 0;
+      this._fallbackTickFn?.(pausedDelta);
+    }
     if (!this.isSupported()) return;
     try {
       window.speechSynthesis.resume();
@@ -804,6 +819,8 @@ class WebSpeechService {
       clearInterval(this._fallbackTimerId);
       this._fallbackTimerId = null;
     }
+    this._fallbackPausedAt = 0;
+    this._fallbackTickFn = null;
     this._activeUtterance = null;
     if (!this.isSupported()) return;
     try {

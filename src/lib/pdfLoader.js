@@ -31,6 +31,7 @@ configurePdfWorker();
 export { pdfjsLib };
 
 const syncedServerFileIds = new Set();
+const inFlightSyncFileIds = new Set();
 
 function syncCachedPdfToServerIfMissing(url, buffer) {
   if (!url || !url.startsWith("firestore://book_files/") || !buffer || buffer.byteLength < 100) {
@@ -39,43 +40,79 @@ function syncCachedPdfToServerIfMissing(url, buffer) {
   const authHeaders = getAuthHeaders();
   if (!authHeaders["X-Session-Token"]) return;
   const fileId = url.replace("firestore://book_files/", "").split("/")[0].trim();
-  if (!fileId || syncedServerFileIds.has(fileId)) return;
-  syncedServerFileIds.add(fileId);
+  if (!fileId || syncedServerFileIds.has(fileId) || inFlightSyncFileIds.has(fileId)) return;
+  inFlightSyncFileIds.add(fileId);
 
   const bytesCopy = buffer.slice(0);
   (async () => {
-    const checkUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}`);
-    let existsOnServer = false;
-    for (const checkUrl of checkUrls) {
-      try {
-        const headResp = await fetch(checkUrl, { method: "HEAD" });
-        if (headResp.ok) {
-          existsOnServer = true;
-          break;
-        }
-      } catch {}
-    }
-    if (existsOnServer) return;
-    for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
-      try {
-        const res = await fetch(uploadUrl, {
-          method: "POST",
-          headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
-          body: bytesCopy,
-        });
-        if (res.ok) break;
-      } catch {}
+    try {
+      const checkUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}`);
+      let existsOnServer = false;
+      for (const checkUrl of checkUrls) {
+        try {
+          const headResp = await fetch(checkUrl, { method: "HEAD" });
+          if (headResp.ok) {
+            existsOnServer = true;
+            break;
+          }
+        } catch {}
+      }
+      if (existsOnServer) {
+        syncedServerFileIds.add(fileId);
+        return;
+      }
+      for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
+        try {
+          const res = await fetch(uploadUrl, {
+            method: "POST",
+            headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
+            body: bytesCopy,
+          });
+          if (res.ok) {
+            syncedServerFileIds.add(fileId);
+            break;
+          }
+        } catch {}
+      }
+    } finally {
+      inFlightSyncFileIds.delete(fileId);
     }
   })().catch(() => {});
 }
 
 // Memory Cache for Instant Resume during the same session (strictly bounded for mobile RAM safety)
 const activeDocuments = new Map();
+const inFlightDocumentLoads = new Map();
 const pageTextCache = new Map();
 const IS_COMPACT_DEVICE =
   typeof window !== "undefined" &&
   (window.innerWidth < 768 || Boolean(window.Capacitor?.isNativePlatform?.()));
 const MAX_ACTIVE_DOCS = IS_COMPACT_DEVICE ? 1 : 2;
+
+function cacheActiveDocument(url, pdfDocument) {
+  if (!url || !pdfDocument) return;
+  if (activeDocuments.has(url)) {
+    const prev = activeDocuments.get(url);
+    activeDocuments.delete(url);
+    if (prev && prev !== pdfDocument) {
+      evictPageTextForDoc(prev);
+      try {
+        prev.destroy();
+      } catch {}
+    }
+  } else {
+    while (activeDocuments.size >= MAX_ACTIVE_DOCS) {
+      const oldestKey = activeDocuments.keys().next().value;
+      const oldestDoc = activeDocuments.get(oldestKey);
+      activeDocuments.delete(oldestKey);
+      evictPageTextForDoc(oldestDoc);
+      try {
+        oldestDoc.destroy();
+      } catch {}
+    }
+  }
+  activeDocuments.set(url, pdfDocument);
+}
 
 function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
   if (!pdfDocument || !url) return;
@@ -111,6 +148,24 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
     activeDocuments.delete(url);
   }
 
+  // Dedupe concurrent in-flight loads of the exact same URL
+  if (url && inFlightDocumentLoads.has(url)) {
+    return inFlightDocumentLoads.get(url);
+  }
+
+  const loadPromise = _loadPdfDocumentInternal(url, _metadata);
+  if (url) {
+    inFlightDocumentLoads.set(url, loadPromise);
+    loadPromise.finally(() => {
+      if (inFlightDocumentLoads.get(url) === loadPromise) {
+        inFlightDocumentLoads.delete(url);
+      }
+    });
+  }
+  return loadPromise;
+}
+
+async function _loadPdfDocumentInternal(url, _metadata = {}) {
   let loadingTask;
   let source = "remote";
   let loadedRawBuffer = null;
@@ -291,17 +346,8 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
       persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
     }
 
-    // Store in Memory Cache (LRU eviction)
-    if (activeDocuments.size >= MAX_ACTIVE_DOCS) {
-      const oldestKey = activeDocuments.keys().next().value;
-      const oldestDoc = activeDocuments.get(oldestKey);
-      activeDocuments.delete(oldestKey);
-      evictPageTextForDoc(oldestDoc);
-      try {
-        oldestDoc.destroy();
-      } catch {}
-    }
-    activeDocuments.set(url, pdfDocument);
+    // Store in Memory Cache (bounded LRU eviction)
+    cacheActiveDocument(url, pdfDocument);
 
     return pdfDocument;
   } catch (error) {
@@ -318,9 +364,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
         if (source !== "cache") {
           persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
         }
-        if (url) {
-          activeDocuments.set(url, pdfDocument);
-        }
+        cacheActiveDocument(url, pdfDocument);
         return pdfDocument;
       } catch {
         // Proceed to force-repair retry below
@@ -335,7 +379,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
         const pdfDocument = await retryTask.promise;
         if (url) {
           cachePdf(url, forceRepaired, _metadata?.bookId || url, _metadata?.title || "book.pdf").catch(() => {});
-          activeDocuments.set(url, pdfDocument);
+          cacheActiveDocument(url, pdfDocument);
         }
         return pdfDocument;
       } catch {
@@ -355,7 +399,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
         });
         const pdfDocument = await fallbackTask.promise;
         persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
-        activeDocuments.set(url, pdfDocument);
+        cacheActiveDocument(url, pdfDocument);
         return pdfDocument;
       } catch {
         try {
@@ -369,7 +413,7 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
           });
           const pdfDocument = await proxyTask.promise;
           persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
-          activeDocuments.set(url, pdfDocument);
+          cacheActiveDocument(url, pdfDocument);
           return pdfDocument;
         } catch {
           // Proceed to error handler below
@@ -515,7 +559,9 @@ export async function extractRealPdfOutline(pdfDoc) {
 export async function inspectPdfFileForBook(fileOrBuffer) {
   if (!fileOrBuffer) return { numPages: 0, outline: [] };
   let tempDoc = null;
+  let tempTask = null;
   let timer = null;
+  let timedOut = false;
   try {
     const inspectPromise = (async () => {
       const arrayBuffer =
@@ -524,14 +570,22 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
           : typeof fileOrBuffer.arrayBuffer === "function"
           ? await fileOrBuffer.arrayBuffer()
           : null;
-      if (!arrayBuffer) return { numPages: 0, outline: [] };
+      if (!arrayBuffer || timedOut) return { numPages: 0, outline: [] };
 
       const task = pdfjsLib.getDocument({
         data: arrayBuffer,
         disableAutoFetch: true,
         disableStream: true,
       });
-      tempDoc = await task.promise;
+      tempTask = task;
+      const doc = await task.promise;
+      if (timedOut) {
+        try {
+          doc.destroy();
+        } catch {}
+        return { numPages: 0, outline: [] };
+      }
+      tempDoc = doc;
       const numPages = Number(tempDoc?.numPages || 0);
       const outline = await extractRealPdfOutline(tempDoc);
       return {
@@ -541,7 +595,15 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
     })();
 
     const timeoutPromise = new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ numPages: 0, outline: [] }), 4000);
+      timer = setTimeout(() => {
+        timedOut = true;
+        if (tempTask && typeof tempTask.destroy === "function") {
+          try {
+            tempTask.destroy();
+          } catch {}
+        }
+        resolve({ numPages: 0, outline: [] });
+      }, 4000);
     });
 
     return await Promise.race([inspectPromise, timeoutPromise]);
@@ -552,6 +614,11 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
     if (tempDoc) {
       try {
         tempDoc.destroy();
+      } catch {}
+    }
+    if (tempTask && typeof tempTask.destroy === "function") {
+      try {
+        tempTask.destroy();
       } catch {}
     }
   }

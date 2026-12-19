@@ -2,7 +2,7 @@
  * DAR AL TAWHID — Comprehensive Intelligent Reader Settings, Voice Tester & OCR Inspector Modal
  */
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   X,
   Play,
@@ -34,6 +34,7 @@ import {
 } from "@/lib/intelligentReader/webSpeechService";
 import { formatBytes } from "@/lib/offlineDB";
 import { apiUrl } from "@/lib/apiBase";
+import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
 import { useT } from "@/lib/i18n";
 
 const SAMPLE_URDU_TEST_TEXT =
@@ -56,6 +57,9 @@ export default function ReaderSettingsModal({
   const [activeTab, setActiveTab] = useState("settings"); // "settings" | "voices" | "ocr" | "cache"
   const [testingVoiceId, setTestingVoiceId] = useState(null);
   const [testError, setTestError] = useState("");
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const testAudioRef = useRef(null);
+  const testBlobUrlRef = useRef(null);
   const [cacheStats, setCacheStats] = useState({
     ocrCount: 0,
     ocrBytes: 0,
@@ -64,11 +68,35 @@ export default function ReaderSettingsModal({
     totalBytes: 0,
   });
 
+  const stopTestAudio = () => {
+    if (testAudioRef.current) {
+      try {
+        testAudioRef.current.pause();
+        testAudioRef.current.src = "";
+      } catch {}
+      testAudioRef.current = null;
+    }
+    if (testBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(testBlobUrlRef.current);
+      } catch {}
+      testBlobUrlRef.current = null;
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       getReaderCacheStats().then(setCacheStats).catch(() => {});
+    } else {
+      stopTestAudio();
+      setConfirmClearCache(false);
     }
+    return () => {
+      if (!isOpen) stopTestAudio();
+    };
   }, [isOpen, activeTab]);
+
+  useEffect(() => () => stopTestAudio(), []);
 
   if (!isOpen) return null;
 
@@ -83,6 +111,8 @@ export default function ReaderSettingsModal({
     t[`dialect_${String(d.code).replace(/-/g, "_")}`] || d.label;
 
   const handleTestVoice = async (voiceId, langCode, sampleText) => {
+    stopTestAudio();
+    intelligentAudioEngine.pause("immediate");
     setTestingVoiceId(voiceId);
     setTestError("");
     try {
@@ -117,12 +147,28 @@ export default function ReaderSettingsModal({
         }
         const blob = new Blob([bytes], { type: data.mimeType || "audio/wav" });
         const url = URL.createObjectURL(blob);
+        testBlobUrlRef.current = url;
         const audio = new Audio(url);
+        testAudioRef.current = audio;
         audio.playbackRate = settings?.defaultSpeed || 1;
         audio.volume = settings?.volume ?? 1;
+        const cleanup = () => {
+          if (testBlobUrlRef.current === url) {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {}
+            testBlobUrlRef.current = null;
+          }
+          if (testAudioRef.current === audio) {
+            testAudioRef.current = null;
+          }
+        };
+        audio.addEventListener("ended", cleanup, { once: true });
+        audio.addEventListener("error", cleanup, { once: true });
         await audio.play();
       }
     } catch (e) {
+      stopTestAudio();
       setTestError(e?.message || t.rsmTestVoiceError);
     } finally {
       setTestingVoiceId(null);
@@ -130,6 +176,11 @@ export default function ReaderSettingsModal({
   };
 
   const handleClearCache = async () => {
+    if (!confirmClearCache) {
+      setConfirmClearCache(true);
+      return;
+    }
+    setConfirmClearCache(false);
     await clearReaderCache();
     const fresh = await getReaderCacheStats();
     setCacheStats(fresh);
@@ -991,14 +1042,33 @@ export default function ReaderSettingsModal({
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleClearCache}
-                  className="px-3.5 py-2 rounded-xl border border-red-500/40 text-red-600 text-xs font-bold flex items-center gap-1.5 hover:bg-red-500/10"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{t.rsmClearCacheBtn}</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleClearCache}
+                    className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 ${
+                      confirmClearCache
+                        ? "border-red-600 bg-red-600 text-white hover:bg-red-700"
+                        : "border-red-500/40 text-red-600 hover:bg-red-500/10"
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {confirmClearCache
+                        ? t.rsmConfirmClearCache || "تأكيد مسح ذاكرة التخزين المؤقت"
+                        : t.rsmClearCacheBtn}
+                    </span>
+                  </button>
+                  {confirmClearCache && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearCache(false)}
+                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                    >
+                      {t.cancel || "إلغاء"}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="p-4 rounded-xl bg-[#155E75]/10 border border-[#0891B2]/30 text-xs space-y-1.5">

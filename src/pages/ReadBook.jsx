@@ -21,10 +21,13 @@ export default function ReadBook() {
     let active = true;
     const loadBook = async () => {
       setLoading(true);
+      setBook(null);
       try {
         const b = await getBook(id);
-        if (active && b) setBook(b);
-      } catch {}
+        if (active) setBook(b || null);
+      } catch {
+        if (active) setBook(null);
+      }
       if (active) setLoading(false);
     };
     loadBook();
@@ -148,6 +151,7 @@ export default function ReadBook() {
 
       <div className="flex-1 overflow-hidden relative">
         <ProBookViewer
+          key={book.id}
           book={book}
           pdfUrl={book.pdf_url || book.file_url || book.url}
           title={book.title}

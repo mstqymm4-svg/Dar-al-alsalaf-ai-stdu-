@@ -75,6 +75,7 @@ function PdfPageRenderer({
   const renderTaskRef = useRef(null);
   const lastRenderedKeyRef = useRef("");
   const hasRenderedRef = useRef(false);
+  const lastRenderedPageIdentityRef = useRef("");
   const onAspectRatioRef = useRef(onAspectRatio);
   onAspectRatioRef.current = onAspectRatio;
 
@@ -98,6 +99,7 @@ function PdfPageRenderer({
   }, []);
 
   const docId = pdf?.fingerprints?.[0] || pdf?.fingerprint || "pdf";
+  const pageIdentity = `${docId}_${pageNumber}`;
   // Quantize targetWidth/targetHeight to 2px steps so sub-pixel scrollbar jitter never cancels a render
   const qW = Math.floor(Math.max(0, targetWidth) / 2) * 2;
   const qH = Math.floor(Math.max(0, targetHeight) / 2) * 2;
@@ -106,14 +108,37 @@ function PdfPageRenderer({
   const renderKey = `${docId}_${pageNumber}_${fitMode}_${qW}_${qH}_${qWinW}_${qWinH}_${Math.round(zoom * 20)}`;
 
   useEffect(() => {
-    if (!pdf || !pageNumber) return;
-    if (lastRenderedKeyRef.current === renderKey && hasRenderedRef.current) {
+    if (!pdf || !pageNumber) {
+      setRendering(false);
+      return;
+    }
+
+    const isDifferentPage = lastRenderedPageIdentityRef.current !== pageIdentity;
+    if (!isDifferentPage && lastRenderedKeyRef.current === renderKey && hasRenderedRef.current) {
+      setError(false);
       setRendering(false);
       return;
     }
 
     let cancelled = false;
     setError(false);
+    setRendering(true);
+
+    if (isDifferentPage) {
+      hasRenderedRef.current = false;
+      lastRenderedKeyRef.current = "";
+      setHasRenderedOnce(false);
+      setPageDimensions({ width: 0, height: 0 });
+      const canvas = canvasRef.current;
+      if (canvas) {
+        try {
+          const ctx = canvas.getContext("2d");
+          if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+          canvas.width = 0;
+          canvas.height = 0;
+        } catch {}
+      }
+    }
 
     const render = async () => {
       try {
@@ -204,8 +229,10 @@ function PdfPageRenderer({
           }
 
           lastRenderedKeyRef.current = renderKey;
+          lastRenderedPageIdentityRef.current = pageIdentity;
           hasRenderedRef.current = true;
           setHasRenderedOnce(true);
+          setError(false);
           setRendering(false);
         } finally {
           offscreen.width = 0;
@@ -213,6 +240,7 @@ function PdfPageRenderer({
         }
       } catch (e) {
         if (e?.name !== "RenderingCancelledException" && !cancelled) {
+          hasRenderedRef.current = false;
           setError(true);
           setRendering(false);
         }
@@ -230,7 +258,7 @@ function PdfPageRenderer({
         renderTaskRef.current = null;
       }
     };
-  }, [pdf, pageNumber, zoom, fitMode, targetWidth, targetHeight, winSize.w, winSize.h, renderKey]);
+  }, [pdf, pageNumber, zoom, fitMode, targetWidth, targetHeight, winSize.w, winSize.h, renderKey, pageIdentity]);
 
   const canvasFilter = themeFilter !== undefined ? themeFilter : getCanvasFilter(theme);
   const containerBg = getCanvasBg(theme);
@@ -288,8 +316,12 @@ function PdfPageRenderer({
       {/* Overlay layers (SmartWordHighlightLayer, PageAnnotationLayer, etc.) */}
       {enhancedChildren}
 
-      {rendering && !hasRenderedOnce && !error && (
-        <div className={`absolute inset-0 flex flex-col items-center justify-center gap-2 ${containerBg} text-stone-400`}>
+      {rendering && !error && (
+        <div
+          className={`absolute inset-0 flex flex-col items-center justify-center gap-2 ${
+            hasRenderedOnce ? "bg-black/5 backdrop-blur-[1px]" : containerBg
+          } text-stone-400 pointer-events-none z-10`}
+        >
           <Loader2 className="w-5 h-5 text-primary animate-spin" />
           <span className="text-xs font-mono tabular-nums">
             {t.pageNo || "ص"} {pageNumber}
@@ -297,8 +329,8 @@ function PdfPageRenderer({
         </div>
       )}
 
-      {error && !hasRenderedOnce && (
-        <div className={`absolute inset-0 flex items-center justify-center ${containerBg} px-4 text-center`}>
+      {error && (
+        <div className={`absolute inset-0 flex items-center justify-center ${containerBg} px-4 text-center z-20`}>
           <span className="text-xs text-destructive font-medium">
             {t.renderPageFail || "فشل عرض الصفحة"} {pageNumber}
           </span>

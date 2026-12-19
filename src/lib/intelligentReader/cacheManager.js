@@ -35,13 +35,8 @@ let _cacheDb = null;
 let _legacyCleaned = false;
 
 function cleanupLegacyCachesOnce() {
-  if (_legacyCleaned || typeof indexedDB === "undefined") return;
+  // Disabled destructive indexedDB.deleteDatabase calls to preserve any legacy cached user/OCR/audio data.
   _legacyCleaned = true;
-  for (const oldName of LEGACY_DB_NAMES) {
-    try {
-      indexedDB.deleteDatabase(oldName);
-    } catch {}
-  }
 }
 
 function openCacheDb() {

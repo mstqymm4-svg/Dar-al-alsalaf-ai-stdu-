@@ -110,16 +110,24 @@ export function setAvatarUrl(email, url) {
 }
 
 // ── Profile cover image (per account email, defaults to the geometric visual identity) ──
-export const DEFAULT_PROFILE_COVER = "/assets/aistudio/1796475533623_13db7e7c.jpg";
+export const DEFAULT_PROFILE_COVER = "/assets/default-cover.jpg";
 const COVER_KEY = (email) => `dau_cover_${email || "local"}`;
+const REMOVED_LEGACY_COVER_SUBSTR = "1796475533623_13db7e7c";
+
+function normalizeCoverUrl(url) {
+  if (!url || String(url).includes(REMOVED_LEGACY_COVER_SUBSTR)) {
+    return "";
+  }
+  return url;
+}
 
 export function getCoverUrl(email) {
   try {
     if (email && email !== "guest@local") {
-      const byEmail = localStorage.getItem(COVER_KEY(email));
+      const byEmail = normalizeCoverUrl(localStorage.getItem(COVER_KEY(email)));
       if (byEmail) return byEmail;
     }
-    return localStorage.getItem("dau_cover_local") || DEFAULT_PROFILE_COVER;
+    return normalizeCoverUrl(localStorage.getItem("dau_cover_local")) || DEFAULT_PROFILE_COVER;
   } catch {
     return DEFAULT_PROFILE_COVER;
   }

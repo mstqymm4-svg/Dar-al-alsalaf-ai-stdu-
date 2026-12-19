@@ -25,6 +25,7 @@ import {
   getDownloadedBookIds,
   getVideoFavIds,
   getWatchedVideoIds,
+  DEFAULT_PROFILE_COVER,
 } from "@/lib/activeUser";
 import { getFavoriteIds } from "@/lib/offlineSync";
 import { pushAccountData } from "@/lib/accountSync";
@@ -258,7 +259,7 @@ export default function ProfileCard({
       <div className={embedded ? "px-3 pt-3 sm:px-4 sm:pt-4" : "p-2.5 sm:p-3 pb-0"}>
         <div className="relative h-28 sm:h-36 w-full rounded-2xl overflow-hidden border border-border/70 bg-muted">
           <img
-            src="/assets/aistudio/1796475533623_13db7e7c.jpg"
+            src={DEFAULT_PROFILE_COVER}
             alt=""
             aria-hidden="true"
             className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"

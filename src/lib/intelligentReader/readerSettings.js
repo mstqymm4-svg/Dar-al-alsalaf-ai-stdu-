@@ -147,8 +147,7 @@ export const PROSODY_PRESETS = [
   },
 ];
 
-// Locked automatic optimal defaults (Male voices + Sheikh Saud Al-Shuraim + Auto language detection + Auto highlighting)
-const LOCKED_AUTOMATIC_OVERRIDES = {
+const DEFAULT_AUTOMATIC_PREFERENCES = {
   defaultUrduVoice: "pakistani_scholar_charon",
   urduVoiceId: "pakistani_scholar_charon",
   defaultArabicVoice: "arabic_hadith_charon",
@@ -164,7 +163,7 @@ const LOCKED_AUTOMATIC_OVERRIDES = {
 };
 
 export const DEFAULT_READER_SETTINGS = {
-  ...LOCKED_AUTOMATIC_OVERRIDES,
+  ...DEFAULT_AUTOMATIC_PREFERENCES,
   readHeadingsEnabled: true,
   prosodyEnabled: true,
   arabicTashkeelEnabled: true,
@@ -181,6 +180,68 @@ export const DEFAULT_READER_SETTINGS = {
   themeMode: "day",
   defaultDisplayMode: "reading_listening",
 };
+
+function sanitizeUserPreferences(candidate) {
+  const validUrduVoices = new Set(URDU_VOICES.map((v) => v.id));
+  const validArabicVoices = new Set(ARABIC_VOICES.map((v) => v.id));
+  const validReciters = new Set(QURAN_RECITERS.map((r) => r.id));
+  const validLangs = new Set(["auto", "ur-PK", "ar-SA", "en-US"]);
+  const validTransitions = new Set(["auto", "manual"]);
+  const validPauseModes = new Set(["immediate", "complete_sentence", "complete_paragraph", "complete_topic"]);
+  const validHighlightColors = new Set(HIGHLIGHT_COLORS.map((c) => c.id));
+
+  const urduVoice =
+    validUrduVoices.has(candidate?.urduVoiceId)
+      ? candidate.urduVoiceId
+      : validUrduVoices.has(candidate?.defaultUrduVoice)
+      ? candidate.defaultUrduVoice
+      : DEFAULT_AUTOMATIC_PREFERENCES.defaultUrduVoice;
+
+  const arabicVoice = validArabicVoices.has(candidate?.defaultArabicVoice)
+    ? candidate.defaultArabicVoice
+    : DEFAULT_AUTOMATIC_PREFERENCES.defaultArabicVoice;
+
+  const quranReciterId = validReciters.has(candidate?.quranReciterId)
+    ? candidate.quranReciterId
+    : DEFAULT_AUTOMATIC_PREFERENCES.quranReciterId;
+
+  const readingLanguage = validLangs.has(candidate?.readingLanguage)
+    ? candidate.readingLanguage
+    : DEFAULT_AUTOMATIC_PREFERENCES.readingLanguage;
+
+  const pageTransitionMode = validTransitions.has(candidate?.pageTransitionMode)
+    ? candidate.pageTransitionMode
+    : DEFAULT_AUTOMATIC_PREFERENCES.pageTransitionMode;
+
+  const pauseBehavior = validPauseModes.has(candidate?.pauseBehavior)
+    ? candidate.pauseBehavior
+    : DEFAULT_AUTOMATIC_PREFERENCES.pauseBehavior;
+
+  const highlightColorId = validHighlightColors.has(candidate?.highlightColorId)
+    ? candidate.highlightColorId
+    : DEFAULT_READER_SETTINGS.highlightColorId;
+
+  const rawSpeed = Number(candidate?.defaultSpeed);
+  const rawVol = Number(candidate?.volume);
+
+  return {
+    defaultUrduVoice: urduVoice,
+    urduVoiceId: urduVoice,
+    defaultArabicVoice: arabicVoice,
+    quranReciterId,
+    readingLanguage,
+    wordHighlightEnabled: candidate?.wordHighlightEnabled !== false,
+    sentenceHighlightEnabled: candidate?.sentenceHighlightEnabled !== false,
+    autoOcrNastaliq: candidate?.autoOcrNastaliq !== false,
+    pageTransitionMode,
+    pauseBehavior,
+    backgroundReadingEnabled: candidate?.backgroundReadingEnabled !== false,
+    autoResumeEnabled: candidate?.autoResumeEnabled !== false,
+    highlightColorId,
+    defaultSpeed: Number.isFinite(rawSpeed) && rawSpeed >= 0.5 && rawSpeed <= 3 ? rawSpeed : 1,
+    volume: Number.isFinite(rawVol) ? Math.max(0, Math.min(1, rawVol)) : 1,
+  };
+}
 
 function sanitizeProsodySettings(candidate) {
   const preset =
@@ -228,15 +289,12 @@ export function loadReaderSettings(userEmail) {
     const key = getSettingsStorageKey(userEmail);
     const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : {};
-    // Always enforce LOCKED_AUTOMATIC_OVERRIDES so stale "ar" or "ur" language overrides
-    // in localStorage can NEVER force the wrong language voice!
+    const safeParsed = parsed && typeof parsed === "object" ? parsed : {};
     return {
       ...DEFAULT_READER_SETTINGS,
-      ...(parsed || {}),
-      ...sanitizeProsodySettings(parsed || {}),
-      ...LOCKED_AUTOMATIC_OVERRIDES,
-      defaultSpeed: Number(parsed?.defaultSpeed) > 0 ? Number(parsed.defaultSpeed) : 1,
-      volume: typeof parsed?.volume === "number" ? parsed.volume : 1,
+      ...safeParsed,
+      ...sanitizeProsodySettings(safeParsed),
+      ...sanitizeUserPreferences(safeParsed),
     };
   } catch {
     return { ...DEFAULT_READER_SETTINGS };
@@ -254,7 +312,7 @@ export function saveReaderSettings(partialSettings, userEmail) {
     const updated = {
       ...merged,
       ...sanitizeProsodySettings(merged),
-      ...LOCKED_AUTOMATIC_OVERRIDES,
+      ...sanitizeUserPreferences(merged),
       updatedAt: Date.now(),
     };
     localStorage.setItem(key, JSON.stringify(updated));

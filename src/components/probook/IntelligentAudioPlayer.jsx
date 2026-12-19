@@ -259,6 +259,7 @@ function IntelligentAudioPlayer({
   return (
     <div
       dir="rtl"
+      data-viewer-ui="true"
       className="w-full shrink-0 z-30 border-t border-slate-700/80 bg-[#111827] text-white select-none"
     >
       <div className="max-w-5xl mx-auto px-2.5 sm:px-4 py-2 space-y-1.5">

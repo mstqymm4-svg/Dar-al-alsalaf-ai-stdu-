@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import { Loader2, AlertCircle, RotateCcw, X } from "lucide-react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { Loader2, AlertCircle, RotateCcw, X, ChevronUp, ChevronDown } from "lucide-react";
 import {
   loadPdfDocument,
   extractPageText,
@@ -78,6 +78,46 @@ const READER_THEMES = {
   },
 };
 
+const MAX_ZOOM = 4.0;
+const MIN_ZOOM = 0.6;
+
+function normalizeSearchWithMap(input) {
+  const src = String(input || "");
+  let normalized = "";
+  const map = [];
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    // Skip Arabic diacritics & tatweel while keeping original character offsets mapped
+    if (/[\u064B-\u065F\u0670\u0640]/.test(ch)) continue;
+    let out = ch.toLowerCase();
+    if (out === "أ" || out === "إ" || out === "آ" || out === "ٱ") out = "ا";
+    else if (out === "ى") out = "ي";
+    else if (out === "ة") out = "ه";
+    normalized += out;
+    map.push(i);
+  }
+  return { normalized, map };
+}
+
+function detectBookIsRtl(book, fallbackDir) {
+  const lang = String(book?.language || book?.lang || "").trim().toLowerCase();
+  if (/^(ar|ur|fa|ps|sd|he)/.test(lang)) return true;
+  if (/^(en|fr|es|de|tr|id|ms|ru|zh)/.test(lang)) return false;
+  const title = String(book?.title || "");
+  if (/[\u0600-\u06FF\u0750-\u077F]/.test(title)) return true;
+  if (/[a-zA-Z]{3,}/.test(title) && !/[\u0600-\u06FF]/.test(title)) return false;
+  return (fallbackDir || "rtl") !== "ltr";
+}
+
+function isInteractiveViewerTarget(target) {
+  if (!target || typeof target.closest !== "function") return false;
+  return Boolean(
+    target.closest(
+      "[data-viewer-ui], button, input, textarea, select, a, [role='button'], [data-word-id]"
+    )
+  );
+}
+
 export default function ProBookViewer({
   book,
   pdfUrl: pdfUrlProp,
@@ -109,6 +149,11 @@ export default function ProBookViewer({
             toc: initialOutline || [],
           },
     [book, bookId, titleProp, pdfUrl, initialOutline]
+  );
+
+  const isBookRtl = useMemo(
+    () => detectBookIsRtl(effectiveBook, t.dir),
+    [effectiveBook, t.dir]
   );
 
   // PDF Document state
@@ -183,6 +228,7 @@ export default function ProBookViewer({
   // Search System
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState([]);
+  const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
   const [isSearching, setIsSearching] = useState(false);
   const searchAbortRef = useRef(0);
   const searchDebounceRef = useRef(null);
@@ -200,14 +246,38 @@ export default function ProBookViewer({
           delete next[k];
         }
       }
+      pageDataMapRef.current = next;
       return next;
     });
   }, []);
 
   const [scrollTriggerPage, setScrollTriggerPage] = useState(null);
+  const [pageTransitionDir, setPageTransitionDir] = useState(0); // -1 | 0 | 1
   const viewerRootRef = useRef(null);
-  const touchStartX = useRef(null);
-  const touchStartY = useRef(null);
+  const singlePageFrameRef = useRef(null);
+  const viewportContentRef = useRef(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef({ x: 0, y: 0 });
+  const gestureRef = useRef({
+    pinching: false,
+    panning: false,
+    swiping: false,
+    startDist: 0,
+    startZoom: 1,
+    liveZoom: 1,
+    startPanX: 0,
+    startPanY: 0,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    lastTapTime: 0,
+    lastTapX: 0,
+    lastTapY: 0,
+    rafId: null,
+  });
+  const flipLockRef = useRef(false);
+  const flipTimerRef = useRef(null);
   const autoContinueNextPageRef = useRef(null);
   const pageDataMapRef = useRef(pageDataMap);
   const isPassiveScrollRef = useRef(false);
@@ -217,6 +287,14 @@ export default function ProBookViewer({
   useEffect(() => {
     pageDataMapRef.current = pageDataMap;
   }, [pageDataMap]);
+
+  useEffect(() => {
+    return () => {
+      if (flipTimerRef.current) clearTimeout(flipTimerRef.current);
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      if (gestureRef.current.rafId) cancelAnimationFrame(gestureRef.current.rafId);
+    };
+  }, []);
 
   const themeCfg = READER_THEMES[theme] || READER_THEMES.light;
 
@@ -245,12 +323,38 @@ export default function ProBookViewer({
     };
   }, []);
 
-  // Load saved bookmarks
+  // Reset book-scoped UI state cleanly when bookId changes
   useEffect(() => {
+    setRealPdfOutline(
+      Array.isArray(initialOutline) && initialOutline.length > 0
+        ? initialOutline
+        : []
+    );
+    setActivePageData(null);
+    setPageDataMap({});
+    pageDataMapRef.current = {};
+    ++searchAbortRef.current;
+    setSearchQuery("");
+    setSearchResults([]);
+    setActiveSearchIndex(-1);
+    setIsSearching(false);
+    setIsAnnotationActive(false);
+    setZoom(1.0);
+    panRef.current = { x: 0, y: 0 };
+    if (singlePageFrameRef.current) {
+      singlePageFrameRef.current.style.transform = "";
+    }
     try {
       const savedBm = localStorage.getItem(`dau_bookmarks_${bookId}`);
-      if (savedBm) setBookmarks(JSON.parse(savedBm));
-    } catch {}
+      if (savedBm) {
+        const parsed = JSON.parse(savedBm);
+        setBookmarks(Array.isArray(parsed) ? parsed : []);
+      } else {
+        setBookmarks([]);
+      }
+    } catch {
+      setBookmarks([]);
+    }
   }, [bookId]);
 
   // Load PDF Document
@@ -281,17 +385,13 @@ export default function ProBookViewer({
           return true;
         }
       })();
-      const savedPos = rememberPos
-        ? loadReadingPosition(
-            bookId,
-            computeFileFingerprint(effectiveBook)
-          )
-        : null;
+      const savedPos = rememberPos ? loadReadingPosition(bookId) : null;
       const targetStartPage =
         initialPage && Number(initialPage) > 1
           ? Number(initialPage)
           : savedPos?.pageNumber || Number(initialPage) || 1;
       const validInit = Math.min(Math.max(1, targetStartPage), count);
+      currentPageRef.current = validInit;
       setCurrentPage(validInit);
       setScrollTriggerPage({ page: validInit, seq: Date.now() });
 
@@ -362,11 +462,7 @@ export default function ProBookViewer({
           setActivePageData(data);
         }
         if (data) {
-          pageDataMapRef.current = {
-            ...(pageDataMapRef.current || {}),
-            [targetPageNumber]: data,
-          };
-          setPageDataMap((prev) => ({ ...prev, [targetPageNumber]: data }));
+          putBoundedPageData(targetPageNumber, data);
         }
         return data;
       } catch (e) {
@@ -643,18 +739,35 @@ export default function ProBookViewer({
     syncAnnotationMeta();
   }, [syncAnnotationMeta, isAnnotationActive, annotationRevision]);
 
+  const triggerSinglePageTransition = useCallback((dir) => {
+    if (viewMode !== "single") return;
+    setPageTransitionDir(dir);
+    flipLockRef.current = true;
+    if (flipTimerRef.current) clearTimeout(flipTimerRef.current);
+    flipTimerRef.current = setTimeout(() => {
+      setPageTransitionDir(0);
+      flipLockRef.current = false;
+    }, 220);
+  }, [viewMode]);
+
   const nextPage = useCallback(() => {
     const step = viewMode === "spread" ? 2 : 1;
     const maxPage = totalPages > 0 ? totalPages : currentPage + step;
     const clamped = Math.min(maxPage, currentPage + step);
-    updateCurrentPage(clamped, true, false);
-  }, [viewMode, totalPages, currentPage, updateCurrentPage]);
+    if (clamped !== currentPage) {
+      triggerSinglePageTransition(isBookRtl ? 1 : -1);
+      updateCurrentPage(clamped, true, false);
+    }
+  }, [viewMode, totalPages, currentPage, updateCurrentPage, triggerSinglePageTransition, isBookRtl]);
 
   const prevPage = useCallback(() => {
     const step = viewMode === "spread" ? 2 : 1;
     const clamped = Math.max(1, currentPage - step);
-    updateCurrentPage(clamped, true, false);
-  }, [viewMode, currentPage, updateCurrentPage]);
+    if (clamped !== currentPage) {
+      triggerSinglePageTransition(isBookRtl ? -1 : 1);
+      updateCurrentPage(clamped, true, false);
+    }
+  }, [viewMode, currentPage, updateCurrentPage, triggerSinglePageTransition, isBookRtl]);
 
   const handleUpdateReaderSettings = useCallback((partial) => {
     const updated = saveReaderSettings(partial);
@@ -742,16 +855,31 @@ export default function ProBookViewer({
     [bookId]
   );
 
-  // Fullscreen toggle
+  // Fullscreen toggle with webkit fallback and fullscreenchange sync
+  useEffect(() => {
+    const syncFs = () => {
+      setIsFullscreen(
+        Boolean(document.fullscreenElement || document.webkitFullscreenElement)
+      );
+    };
+    document.addEventListener("fullscreenchange", syncFs);
+    document.addEventListener("webkitfullscreenchange", syncFs);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFs);
+      document.removeEventListener("webkitfullscreenchange", syncFs);
+    };
+  }, []);
+
   const toggleFullscreen = useCallback(() => {
     const el = viewerRootRef.current;
     if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().catch(() => {});
-      setIsFullscreen(true);
+    const activeFs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!activeFs) {
+      const req = el.requestFullscreen || el.webkitRequestFullscreen;
+      Promise.resolve(req?.call(el)).catch(() => {});
     } else {
-      document.exitFullscreen?.().catch(() => {});
-      setIsFullscreen(false);
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      Promise.resolve(exit?.call(document)).catch(() => {});
     }
   }, []);
 
@@ -777,7 +905,7 @@ export default function ProBookViewer({
     }
   }, [bookId, syncAnnotationMeta]);
 
-  // In-Book Full-Text Search (debounced + progressive batches + Arabic diacritic normalization)
+  // In-Book Full-Text Search (debounced + progressive batches + full Arabic/English normalization with offset mapping)
   const handleSearchChange = (q) => {
     setSearchQuery(q);
     if (searchDebounceRef.current) {
@@ -788,42 +916,53 @@ export default function ProBookViewer({
     if (!trimmed || !pdfDoc || trimmed.length < 2) {
       ++searchAbortRef.current;
       setSearchResults([]);
+      setActiveSearchIndex(-1);
       setIsSearching(false);
       return;
     }
 
     const runId = ++searchAbortRef.current;
     setIsSearching(true);
+    setActiveSearchIndex(-1);
 
     searchDebounceRef.current = setTimeout(async () => {
-      const stripDiacritics = (s) =>
-        String(s || "")
-          .toLowerCase()
-          .replace(/[\u064B-\u065F\u0670]/g, "")
-          .replace(/[أإآٱ]/g, "ا");
-      const normNeedle = stripDiacritics(trimmed);
+      const { normalized: normNeedle } = normalizeSearchWithMap(trimmed);
+      if (!normNeedle) {
+        if (searchAbortRef.current === runId) {
+          setSearchResults([]);
+          setIsSearching(false);
+        }
+        return;
+      }
+
       const matches = [];
-      const maxPagesToScan = Math.min(totalPages, 250);
+      const maxPagesToScan = totalPages || pdfDoc?.numPages || 0;
 
       for (let p = 1; p <= maxPagesToScan; p++) {
         if (searchAbortRef.current !== runId) return;
         const text = await extractPageText(pdfDoc, p);
         if (text) {
-          const normText = stripDiacritics(text);
+          const { normalized: normText, map } = normalizeSearchWithMap(text);
           const idx = normText.indexOf(normNeedle);
           if (idx >= 0) {
-            const start = Math.max(0, idx - 35);
-            const end = Math.min(text.length, idx + trimmed.length + 45);
-            const snippet =
-              (start > 0 ? "..." : "") +
-              text.slice(start, end) +
-              (end < text.length ? "..." : "");
-            matches.push({ page: p, snippet });
-            if (matches.length >= 40) break;
+            const origMatchStart = map[idx] ?? 0;
+            const origMatchEnd = (map[Math.min(map.length - 1, idx + normNeedle.length - 1)] ?? origMatchStart) + 1;
+            const start = Math.max(0, origMatchStart - 35);
+            const end = Math.min(text.length, origMatchEnd + 45);
+            const prefix = start > 0 ? "..." : "";
+            const suffix = end < text.length ? "..." : "";
+            matches.push({
+              page: p,
+              before: prefix + text.slice(start, origMatchStart),
+              match: text.slice(origMatchStart, origMatchEnd),
+              after: text.slice(origMatchEnd, end) + suffix,
+              snippet: prefix + text.slice(start, end) + suffix,
+            });
+            if (matches.length >= 120) break;
           }
         }
-        // Stream intermediate matches & yield main thread every 15 pages
-        if (p % 15 === 0) {
+        // Stream intermediate matches & yield main thread every 12 pages
+        if (p % 12 === 0) {
           if (searchAbortRef.current !== runId) return;
           if (matches.length > 0) setSearchResults([...matches]);
           await new Promise((r) => setTimeout(r, 0));
@@ -832,12 +971,23 @@ export default function ProBookViewer({
 
       if (searchAbortRef.current === runId) {
         setSearchResults(matches);
+        setActiveSearchIndex(matches.length > 0 ? 0 : -1);
         setIsSearching(false);
       }
-    }, 260);
+    }, 240);
   };
 
-  // Keyboard shortcuts
+  const jumpToSearchResult = useCallback((idx) => {
+    if (!searchResults.length) return;
+    const wrapped = (idx + searchResults.length) % searchResults.length;
+    setActiveSearchIndex(wrapped);
+    const target = searchResults[wrapped];
+    if (target?.page) {
+      goToPage(target.page);
+    }
+  }, [searchResults, goToPage]);
+
+  // Keyboard shortcuts (respect actual book RTL/LTR reading direction)
   useEffect(() => {
     const onKeyDown = (e) => {
       if (
@@ -846,49 +996,211 @@ export default function ProBookViewer({
         e.target.tagName === "SELECT"
       )
         return;
-      if (e.key === "ArrowLeft") nextPage();
-      else if (e.key === "ArrowRight") prevPage();
-      else if (e.key === "+" || e.key === "=")
-        setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)));
-      else if (e.key === "-")
-        setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)));
+      if (e.key === "ArrowLeft") {
+        if (isBookRtl) nextPage();
+        else prevPage();
+      } else if (e.key === "ArrowRight") {
+        if (isBookRtl) prevPage();
+        else nextPage();
+      } else if (e.key === "+" || e.key === "=") {
+        setZoom((z) => Math.min(MAX_ZOOM, +(z + 0.2).toFixed(2)));
+      } else if (e.key === "-") {
+        setZoom((z) => {
+          const next = Math.max(MIN_ZOOM, +(z - 0.2).toFixed(2));
+          if (next <= 1.02) panRef.current = { x: 0, y: 0 };
+          return next;
+        });
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [nextPage, prevPage]);
+  }, [nextPage, prevPage, isBookRtl]);
 
-  // Touch swipe navigation for single page mode
+  // rAF helper to apply smooth CSS transform during pinch / pan without re-rendering PDF canvas
+  const applyLiveTransform = useCallback((scaleFactor, tx, ty) => {
+    const el = singlePageFrameRef.current;
+    if (!el) return;
+    if (gestureRef.current.rafId) cancelAnimationFrame(gestureRef.current.rafId);
+    gestureRef.current.rafId = requestAnimationFrame(() => {
+      gestureRef.current.rafId = null;
+      if (!singlePageFrameRef.current) return;
+      if (scaleFactor === 1 && tx === 0 && ty === 0) {
+        singlePageFrameRef.current.style.transform = "";
+      } else {
+        singlePageFrameRef.current.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scaleFactor})`;
+      }
+    });
+  }, []);
+
+  const hasActiveTextSelection = () => {
+    try {
+      const sel = window.getSelection?.();
+      return Boolean(sel && sel.toString().trim().length > 0);
+    } catch {
+      return false;
+    }
+  };
+
+  // Touch gestures: Pinch-to-Zoom (up to 400%), Pan while zoomed, Double-Tap to 200%, Horizontal Swipe Flip
   const handleTouchStart = (e) => {
-    if (
-      (isAnnotationActive && annotationTool !== "pan") ||
-      viewMode === "vertical" ||
-      zoom > 1.15 ||
-      e.touches.length !== 1
-    )
+    if (isAnnotationActive && annotationTool !== "pan") return;
+    if (isInteractiveViewerTarget(e.target)) return;
+
+    const g = gestureRef.current;
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      g.pinching = true;
+      g.swiping = false;
+      g.panning = false;
+      g.startDist = Math.hypot(dx, dy) || 1;
+      g.startZoom = zoomRef.current;
+      g.liveZoom = zoomRef.current;
+      g.startPanX = panRef.current.x;
+      g.startPanY = panRef.current.y;
       return;
-    touchStartX.current = e.touches[0].clientX;
-    touchStartY.current = e.touches[0].clientY;
+    }
+
+    if (e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const now = Date.now();
+
+    // Double-tap toggle between 100% and 200% zoom in single-page mode
+    if (
+      viewMode === "single" &&
+      now - g.lastTapTime < 280 &&
+      Math.hypot(touch.clientX - g.lastTapX, touch.clientY - g.lastTapY) < 32
+    ) {
+      g.lastTapTime = 0;
+      const targetZoom = zoomRef.current > 1.35 ? 1.0 : 2.0;
+      setZoom(targetZoom);
+      panRef.current = { x: 0, y: 0 };
+      applyLiveTransform(1, 0, 0);
+      return;
+    }
+    g.lastTapTime = now;
+    g.lastTapX = touch.clientX;
+    g.lastTapY = touch.clientY;
+
+    if (viewMode === "vertical") return;
+
+    g.startX = touch.clientX;
+    g.startY = touch.clientY;
+    g.startTime = now;
+    if (zoomRef.current > 1.08) {
+      g.panning = true;
+      g.swiping = false;
+      g.startPanX = panRef.current.x;
+      g.startPanY = panRef.current.y;
+    } else {
+      g.swiping = !flipLockRef.current && !hasActiveTextSelection();
+      g.panning = false;
+    }
+  };
+
+  const handleTouchMove = (e) => {
+    const g = gestureRef.current;
+    if (g.pinching && e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, g.startZoom * (dist / g.startDist)));
+      g.liveZoom = nextZoom;
+      const ratio = nextZoom / g.startZoom;
+      applyLiveTransform(ratio, panRef.current.x, panRef.current.y);
+      return;
+    }
+    if (g.panning && e.touches.length === 1 && viewMode === "single") {
+      const tx = g.startPanX + (e.touches[0].clientX - g.startX);
+      const ty = g.startPanY + (e.touches[0].clientY - g.startY);
+      panRef.current = { x: tx, y: ty };
+      applyLiveTransform(1, tx, ty);
+    }
   };
 
   const handleTouchEnd = (e) => {
-    if (
-      (isAnnotationActive && annotationTool !== "pan") ||
-      viewMode === "vertical" ||
-      touchStartX.current === null ||
-      e.changedTouches.length !== 1
-    )
+    const g = gestureRef.current;
+    if (g.pinching) {
+      if (e.touches.length < 2) {
+        g.pinching = false;
+        const committed = Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, g.liveZoom)) * 20) / 20;
+        setZoom(committed);
+        if (committed <= 1.05) {
+          panRef.current = { x: 0, y: 0 };
+        }
+        applyLiveTransform(1, panRef.current.x, panRef.current.y);
+      }
       return;
-    const dx = e.changedTouches[0].clientX - touchStartX.current;
-    const dy = e.changedTouches[0].clientY - touchStartY.current;
-    touchStartX.current = null;
-    touchStartY.current = null;
+    }
 
-    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-      if (dx > 0) nextPage();
-      else prevPage();
-    } else if (Math.abs(dy) > 70 && Math.abs(dy) > Math.abs(dx) * 1.35) {
-      if (dy < 0) nextPage();
-      else prevPage();
+    if (g.panning) {
+      g.panning = false;
+      return;
+    }
+
+    if (
+      !g.swiping ||
+      viewMode === "vertical" ||
+      (isAnnotationActive && annotationTool !== "pan") ||
+      e.changedTouches.length !== 1
+    ) {
+      g.swiping = false;
+      return;
+    }
+
+    g.swiping = false;
+    const dx = e.changedTouches[0].clientX - g.startX;
+    const dy = e.changedTouches[0].clientY - g.startY;
+    const elapsed = Math.max(16, Date.now() - g.startTime);
+    const velocityX = Math.abs(dx) / elapsed;
+    const isHorizontalSwipe =
+      Math.abs(dx) > Math.abs(dy) * 1.25 &&
+      (Math.abs(dx) >= 50 || (Math.abs(dx) >= 28 && velocityX >= 0.35));
+
+    if (isHorizontalSwipe && !flipLockRef.current && !hasActiveTextSelection()) {
+      // RTL book: swipe right (dx > 0) flips to NEXT page; LTR book: swipe right flips to PREV page
+      if (isBookRtl) {
+        if (dx > 0) nextPage();
+        else prevPage();
+      } else {
+        if (dx < 0) nextPage();
+        else prevPage();
+      }
+    }
+  };
+
+  // Mouse drag horizontal flip support in single-page mode (desktop)
+  const handleMouseDown = (e) => {
+    if (e.button !== 0 || viewMode !== "single" || zoomRef.current > 1.08) return;
+    if (isAnnotationActive && annotationTool !== "pan") return;
+    if (isInteractiveViewerTarget(e.target) || flipLockRef.current) return;
+    const g = gestureRef.current;
+    g.swiping = true;
+    g.startX = e.clientX;
+    g.startY = e.clientY;
+    g.startTime = Date.now();
+  };
+
+  const handleMouseUp = (e) => {
+    const g = gestureRef.current;
+    if (!g.swiping || viewMode !== "single") return;
+    g.swiping = false;
+    if (hasActiveTextSelection() || flipLockRef.current) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    const elapsed = Math.max(16, Date.now() - g.startTime);
+    const velocityX = Math.abs(dx) / elapsed;
+    const isHorizontalDrag =
+      Math.abs(dx) > Math.abs(dy) * 1.3 &&
+      (Math.abs(dx) >= 65 || (Math.abs(dx) >= 34 && velocityX >= 0.4));
+    if (isHorizontalDrag) {
+      if (isBookRtl) {
+        if (dx > 0) nextPage();
+        else prevPage();
+      } else {
+        if (dx < 0) nextPage();
+        else prevPage();
+      }
     }
   };
 
@@ -979,16 +1291,35 @@ export default function ProBookViewer({
   );
 
   const handleZoomIn = useCallback(() => {
-    setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)));
+    setZoom((z) => Math.min(MAX_ZOOM, +(z + 0.2).toFixed(2)));
   }, []);
 
   const handleZoomOut = useCallback(() => {
-    setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)));
-  }, []);
+    setZoom((z) => {
+      const next = Math.max(MIN_ZOOM, +(z - 0.2).toFixed(2));
+      if (next <= 1.05) {
+        panRef.current = { x: 0, y: 0 };
+        applyLiveTransform(1, 0, 0);
+      }
+      return next;
+    });
+  }, [applyLiveTransform]);
 
   const handleResetZoom = useCallback(() => {
     setZoom(1.0);
-  }, []);
+    panRef.current = { x: 0, y: 0 };
+    applyLiveTransform(1, 0, 0);
+  }, [applyLiveTransform]);
+
+  const handleFitPage = useCallback(() => {
+    setFitMode("page");
+    setZoom(1.0);
+    panRef.current = { x: 0, y: 0 };
+    applyLiveTransform(1, 0, 0);
+    try {
+      localStorage.setItem("dau_reader_fitmode", "page");
+    } catch {}
+  }, [applyLiveTransform]);
 
   const handleOpenGoTo = useCallback(() => {
     setGoToInput(String(currentPageRef.current));
@@ -1071,12 +1402,16 @@ export default function ProBookViewer({
 
       {/* 2. Main Book Viewport (Largest element on screen, responsive across all devices) */}
       <div
+        ref={viewportContentRef}
         className="relative flex-1 min-h-0 flex flex-col items-center justify-center overflow-hidden"
         style={{
           filter: brightness < 100 ? `brightness(${brightness}%)` : undefined,
         }}
         onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onMouseDown={handleMouseDown}
+        onMouseUp={handleMouseUp}
       >
         {loading ? (
           <div className="flex flex-col items-center justify-center gap-3 p-6">
@@ -1129,7 +1464,19 @@ export default function ProBookViewer({
         ) : (
           /* Single Page View - Responsive across mobile, tablet, and desktop */
           <div className="w-full h-full overflow-auto flex items-start justify-center p-1 sm:p-3">
-            <div className="flex items-center justify-center gap-3 my-auto max-w-full">
+            <div
+              ref={singlePageFrameRef}
+              className="flex items-center justify-center gap-3 my-auto max-w-full origin-center"
+              style={{
+                transform:
+                  pageTransitionDir !== 0
+                    ? `translate3d(${pageTransitionDir * 22}px, 0, 0)`
+                    : undefined,
+                opacity: pageTransitionDir !== 0 ? 0.85 : 1,
+                transition: "transform 200ms ease-out, opacity 180ms ease-out",
+                willChange: "transform",
+              }}
+            >
               <div className="relative inline-block shadow-xl rounded-lg overflow-hidden max-w-full">
                 <PdfPageRenderer
                   pdfDoc={pdfDoc}
@@ -1177,7 +1524,7 @@ export default function ProBookViewer({
         {activePanel === "toc" && (
           <TocPanel
             show={true}
-            isRTL={true}
+            isRTL={isBookRtl}
             darkMode={theme === "dark" || theme === "dusk"}
             theme={theme}
             outline={
@@ -1207,6 +1554,7 @@ export default function ProBookViewer({
         {activePanel === "search" && (
           <div
             dir={t.dir || "rtl"}
+            data-viewer-ui="true"
             className="absolute top-2 right-2 sm:right-4 w-80 sm:w-96 max-w-[94vw] max-h-[75vh] flex flex-col rounded-2xl border shadow-2xl z-40 overflow-hidden"
             style={{
               backgroundColor: themeCfg.toolbar,
@@ -1219,6 +1567,13 @@ export default function ProBookViewer({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => handleSearchChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && searchResults.length > 0) {
+                    jumpToSearchResult(
+                      e.shiftKey ? activeSearchIndex - 1 : activeSearchIndex + 1
+                    );
+                  }
+                }}
                 placeholder={t.idxSearchPlaceholder || "ابحث في الكتاب..."}
                 autoFocus
                 className="flex-1 px-3 py-1.5 rounded-xl border border-emerald-600 bg-transparent text-xs font-medium focus:outline-none"
@@ -1231,6 +1586,31 @@ export default function ProBookViewer({
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {searchResults.length > 0 && (
+              <div className="px-3 py-1.5 border-b border-current/10 flex items-center justify-between text-[11px]">
+                <span className="font-bold opacity-80 tabular-nums">
+                  {activeSearchIndex >= 0 ? activeSearchIndex + 1 : 0} / {searchResults.length}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => jumpToSearchResult(activeSearchIndex - 1)}
+                    className="p-1 rounded-lg hover:bg-current/10"
+                    title={t.tbPrev || "السابق"}
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToSearchResult(activeSearchIndex + 1)}
+                    className="p-1 rounded-lg hover:bg-current/10"
+                    title={t.tbNext || "التالي"}
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
               {isSearching ? (
                 <div className="text-xs opacity-70 py-4 text-center">
@@ -1239,19 +1619,34 @@ export default function ProBookViewer({
               ) : searchResults.length > 0 ? (
                 searchResults.map((res, idx) => (
                   <button
-                    key={`sr-${idx}`}
+                    key={`sr-${res.page}-${idx}`}
                     type="button"
                     onClick={() => {
+                      setActiveSearchIndex(idx);
                       goToPage(res.page);
                       setActivePanel(null);
                     }}
-                    className="w-full text-start p-2.5 rounded-xl border border-current/10 hover:border-emerald-600 transition-colors space-y-1"
+                    className={`w-full text-start p-2.5 rounded-xl border transition-colors space-y-1 ${
+                      idx === activeSearchIndex
+                        ? "border-emerald-600 bg-emerald-600/10"
+                        : "border-current/10 hover:border-emerald-600"
+                    }`}
                   >
                     <div className="text-[11px] font-bold text-emerald-600">
                       {t.pageNo || "ص"} {res.page}
                     </div>
                     <div className="text-xs opacity-85 line-clamp-2">
-                      {res.snippet}
+                      {res.match ? (
+                        <>
+                          {res.before}
+                          <mark className="bg-amber-300/60 dark:bg-amber-500/40 text-inherit rounded px-0.5 font-bold">
+                            {res.match}
+                          </mark>
+                          {res.after}
+                        </>
+                      ) : (
+                        res.snippet
+                      )}
                     </div>
                   </button>
                 ))
@@ -1357,6 +1752,7 @@ export default function ProBookViewer({
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onResetZoom={handleResetZoom}
+        onFitPage={handleFitPage}
         onToggleFullscreen={toggleFullscreen}
         onToggleAnnotation={handleToggleAnnotation}
         isAnnotationActive={isAnnotationActive}

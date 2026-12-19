@@ -45,6 +45,7 @@ export default function FloatingBackgroundAudioBar() {
   return (
     <div
       dir="rtl"
+      data-viewer-ui="true"
       className="fixed bottom-16 sm:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-96 z-50 rounded-2xl bg-[#0F172A] text-white border border-[#0891B2] shadow-2xl p-3 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-3"
     >
       <div

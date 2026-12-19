@@ -12,6 +12,7 @@ import {
   Maximize2,
   MoveHorizontal,
   FileText,
+  ChevronLeft,
 } from "lucide-react";
 import { useT } from "@/lib/i18n";
 
@@ -144,44 +145,67 @@ function OutlineNode({
   pageLabel = "p.",
   palette,
 }) {
+  const hasChildren = Array.isArray(item.items) && item.items.length > 0;
+  const [expanded, setExpanded] = useState(depth < 1);
   const isCurrent = Boolean(item.pageNumber && item.pageNumber === currentPage);
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => item.pageNumber && onSelect(item.pageNumber)}
-        style={{ paddingInlineStart: `${12 + depth * 14}px` }}
-        className={`w-full text-start py-2.5 pe-3 rounded-xl text-xs transition-all flex items-center justify-between gap-2 ${
-          isCurrent
-            ? palette.itemActive
-            : item.pageNumber
-            ? palette.itemHover
-            : palette.itemDisabled
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <FileText
-            className={`w-3.5 h-3.5 shrink-0 ${
-              isCurrent ? palette.itemIconActive : palette.itemIconIdle
-            }`}
-          />
-          <span className="truncate leading-relaxed">{item.title}</span>
-        </div>
-        {item.pageNumber && (
-          <span
-            className={`text-[10px] font-mono tabular-nums shrink-0 px-2 py-0.5 rounded-md ${
-              isCurrent ? palette.badgeActive : palette.badgeIdle
-            }`}
+      <div className="flex items-center gap-0.5">
+        {hasChildren ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded((v) => !v);
+            }}
+            aria-expanded={expanded}
+            className={`shrink-0 w-6 h-6 rounded-lg flex items-center justify-center transition-colors ${palette.itemHover}`}
+            style={{ marginInlineStart: `${Math.max(0, depth * 10)}px` }}
+            title={expanded ? "−" : "+"}
           >
-            {pageLabel} {item.pageNumber}
-          </span>
-        )}
-      </button>
-      {item.items?.length > 0 && (
+            <ChevronLeft
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                expanded ? "-rotate-90" : "rotate-0 rtl:rotate-0 ltr:rotate-180"
+              }`}
+            />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => item.pageNumber && onSelect(item.pageNumber)}
+          style={{ paddingInlineStart: hasChildren ? "6px" : `${12 + depth * 14}px` }}
+          className={`flex-1 min-w-0 text-start py-2.5 pe-3 rounded-xl text-xs transition-all flex items-center justify-between gap-2 ${
+            isCurrent
+              ? palette.itemActive
+              : item.pageNumber
+              ? palette.itemHover
+              : palette.itemDisabled
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <FileText
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isCurrent ? palette.itemIconActive : palette.itemIconIdle
+              }`}
+            />
+            <span className="truncate leading-relaxed">{item.title}</span>
+          </div>
+          {item.pageNumber && (
+            <span
+              className={`text-[10px] font-mono tabular-nums shrink-0 px-2 py-0.5 rounded-md ${
+                isCurrent ? palette.badgeActive : palette.badgeIdle
+              }`}
+            >
+              {pageLabel} {item.pageNumber}
+            </span>
+          )}
+        </button>
+      </div>
+      {hasChildren && expanded && (
         <div className="mt-0.5 space-y-0.5">
           {item.items.map((child, idx) => (
             <OutlineNode
-              key={idx}
+              key={`${idx}-${child.title || ""}`}
               item={child}
               currentPage={currentPage}
               onSelect={onSelect}

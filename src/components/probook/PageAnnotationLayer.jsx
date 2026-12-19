@@ -353,6 +353,19 @@ function PageAnnotationLayer({
     return () => {
       if (laserFadeTimerRef.current) clearInterval(laserFadeTimerRef.current);
       if (drawRafRef.current) cancelAnimationFrame(drawRafRef.current);
+      if (canvasRef.current) {
+        try {
+          canvasRef.current.width = 0;
+          canvasRef.current.height = 0;
+        } catch {}
+      }
+      if (baseCanvasRef.current) {
+        try {
+          baseCanvasRef.current.width = 0;
+          baseCanvasRef.current.height = 0;
+          baseCanvasRef.current = null;
+        } catch {}
+      }
     };
   }, []);
 
@@ -802,6 +815,7 @@ function PageAnnotationLayer({
 
     if (wasMoved) {
       savePageAnnotations(bookId, pageNumber, annotationsRef.current);
+      onAnnotationChange?.(annotationsRef.current);
     } else if (note && isDrawingActive && tool !== "eraser") {
       setDraftNote({
         ...note,

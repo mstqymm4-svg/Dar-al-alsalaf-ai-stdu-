@@ -48,6 +48,10 @@ function VerticalPageStream({
   const aspectRatiosRef = useRef(new Map());
   const isProgrammaticScroll = useRef(false);
 
+  useEffect(() => {
+    aspectRatiosRef.current.clear();
+  }, [pdfDoc]);
+
   const handlePageAspectRatio = React.useCallback((pageNum, ratio) => {
     if (pageNum && Number.isFinite(ratio) && ratio > 0.2 && ratio < 4) {
       aspectRatiosRef.current.set(pageNum, ratio);

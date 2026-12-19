@@ -387,6 +387,7 @@ const BottomControlBarInner = function BottomControlBar({
   onZoomIn,
   onZoomOut,
   onResetZoom,
+  onFitPage,
   onToggleFullscreen,
   onToggleAnnotation,
   isAnnotationActive = false,
@@ -421,6 +422,7 @@ const BottomControlBarInner = function BottomControlBar({
   return (
     <footer
       dir="rtl"
+      data-viewer-ui="true"
       className="shrink-0 z-30 border-t px-2 sm:px-4 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] select-none"
       style={{
         backgroundColor: themeCfg?.toolbar || "#FFFFFF",
@@ -511,12 +513,23 @@ const BottomControlBarInner = function BottomControlBar({
             <button
               type="button"
               onClick={onZoomIn}
-              disabled={zoom >= 2.5}
+              disabled={zoom >= 4}
               className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-current/10 flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer"
               title={t.tbZoomIn || "تكبير"}
             >
               <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
+
+            {onFitPage && (
+              <button
+                type="button"
+                onClick={onFitPage}
+                className="px-1.5 h-7 rounded-lg hover:bg-current/10 text-[10px] font-bold whitespace-nowrap transition-colors cursor-pointer hidden md:inline-flex items-center"
+                title={t.fitPage || "ملاءمة الصفحة"}
+              >
+                {t.fitPage || "ملاءمة"}
+              </button>
+            )}
           </div>
         </div>
 
