@@ -226,7 +226,13 @@ export default function DevBooks() {
         setPdfProgress(0);
         setPdfProgressInfo("");
         setPdfSpeed("");
-        toast.success("تم رفع وحفظ ملف PDF بنجاح ✓");
+        if (uploadRes?.warning) {
+          toast.warning(uploadRes.warning);
+        } else if (uploadRes?.storage === "firebase_storage") {
+          toast.success("تم رفع ملف PDF إلى Firebase Storage بنجاح ✓");
+        } else {
+          toast.success("تم رفع وحفظ ملف PDF بنجاح ✓");
+        }
 
         // 2. Extract authentic original embedded TOC (or [] if none) asynchronously without blocking
         Promise.race([
@@ -491,16 +497,21 @@ export default function DevBooks() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!form.pdf_url || pdfUploading || form.pdf_url.startsWith("blob:") || form.pdf_url.includes("base44") || form.pdf_url.startsWith("firestore://") || form.pdf_url.startsWith("https://local.daraluloom.app/")}
+                  disabled={!form.pdf_url || pdfUploading || form.pdf_url.startsWith("blob:") || form.pdf_url.includes("base44") || form.pdf_url.startsWith("firestore://") || form.pdf_url.startsWith("https://firebasestorage.googleapis.com/") || form.pdf_url.startsWith("https://local.daraluloom.app/")}
                   onClick={() => handleAutoUploadFromUrl(form.pdf_url)}
                   className="text-xs h-8 shrink-0 gap-1 rounded-lg"
                 >
                   <Upload className="w-3.5 h-3.5" /> حفظ نسخة أوفلاين
                 </Button>
               </div>
-              {String(form.pdf_url || "").startsWith("firestore://book_files/") && (
+              {String(form.pdf_url || "").startsWith("https://firebasestorage.googleapis.com/") && (
                 <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  ✓ الملف مرفوع في السحابة — عند حفظ الكتاب سيكون متاحاً للقراءة فوراً لجميع المستخدمين على جميع الأجهزة.
+                  ✓ الملف محفوظ في Firebase Storage — Firestore يحفظ بيانات الكتاب ورابط الملف فقط.
+                </p>
+              )}
+              {String(form.pdf_url || "").startsWith("firestore://book_files/") && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                  تنبيه: هذا الرابط بنمط التخزين القديم — يُفضّل إعادة رفع ملف PDF بعد تفعيل Firebase Storage.
                 </p>
               )}
               {String(form.pdf_url || "").startsWith("https://local.daraluloom.app/") && (

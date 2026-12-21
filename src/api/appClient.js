@@ -5,6 +5,9 @@ import {
   signInWithRedirect,
   getRedirectResult,
   sendPasswordResetEmail,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
 } from "firebase/auth";
 import {
   firebaseApp as app,
@@ -36,6 +39,13 @@ import firebaseConfig from "../../firebase-applet-config.json";
 import * as offlineDB from "@/lib/offlineDB";
 import { sendGmailMessage } from "@/lib/gmailService";
 import { apiUrl, getApiCandidateUrls, getAuthHeaders, IS_NATIVE_APP } from "@/lib/apiBase";
+import {
+  isFirebaseStorageUrl,
+  uploadPdfToFirebaseStorage,
+  deletePdfFromFirebaseStorage,
+  isStorageBucketMissingError,
+  isStorageAuthError,
+} from "@/lib/firebaseStorage";
 
 import seedBooks from "../../data-export/Books.json";
 import seedVideos from "../../data-export/Videos.json";
@@ -3659,7 +3669,12 @@ export async function repairTruncatedPdfBuffer(input, options = {}) {
 }
 
 export async function deleteFirestorePdfChunks(pdfUrl) {
-  if (!pdfUrl || !String(pdfUrl).startsWith(FIRESTORE_PDF_PREFIX)) return;
+  if (!pdfUrl) return;
+  if (isFirebaseStorageUrl(pdfUrl)) {
+    await deletePdfFromFirebaseStorage(pdfUrl).catch(() => {});
+    return;
+  }
+  if (!String(pdfUrl).startsWith(FIRESTORE_PDF_PREFIX)) return;
   const fileId = sanitizeId(String(pdfUrl).slice(FIRESTORE_PDF_PREFIX.length), "pdf");
   // Delete from server disk storage (/api/book-pdf/:fileId)
   for (const url of getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}`)) {
@@ -3679,8 +3694,8 @@ export async function deleteFirestorePdfChunks(pdfUrl) {
 async function handleLocalOrCloudUpload({ file, onProgress }) {
   if (!file) throw new Error("لم يتم اختيار ملف");
 
-  // PDF files: store directly on the persistent Express server disk (/api/upload-pdf)
-  // AND in local IndexedDB so all books are 100% free to read on all days with ZERO Firestore quota limit!
+  // PDF files: upload directly to Firebase Storage so Firestore only stores book metadata + download URL
+  // (zero PDF chunks written to or read from Firestore, preventing free-tier quota exhaustion).
   if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
@@ -3691,26 +3706,51 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
     if (header !== "%PDF-") {
       throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
     }
-    const totalChunks = Math.ceil(bytes.length / PDF_CHUNK_RAW_BYTES);
-    if (totalChunks > 1000) {
-      throw new Error("حجم ملف PDF كبير جداً (الحد الأقصى 400 ميجابايت)");
+    if (bytes.length > 150 * 1024 * 1024) {
+      throw new Error("حجم ملف PDF يتجاوز الحد المسموح (150 ميجابايت)");
     }
 
     const fileId = sanitizeId(`pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "pdf");
     const safeFileName = truncStr(file.name || "book.pdf", 300);
+
+    onProgress?.({ percent: 5, loaded: 0, total: bytes.length, speedText: "جاري التحضير..." });
+
+    // 1. Primary path: Firebase Storage
+    try {
+      const storageRes = await uploadPdfToFirebaseStorage(file, {
+        fileId,
+        bytes,
+        onProgress,
+      });
+      await offlineDB.cachePdf(storageRes.downloadUrl, buffer, storageRes.downloadUrl, safeFileName).catch(() => {});
+      onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
+      return {
+        file_url: storageRes.downloadUrl,
+        url: storageRes.downloadUrl,
+        storage_path: storageRes.storagePath,
+        status: "uploaded",
+        verified: true,
+        storage: "firebase_storage",
+        size: bytes.length,
+      };
+    } catch (storageErr) {
+      if (isStorageAuthError(storageErr)) {
+        throw new Error("ليس لديك صلاحية رفع الملفات إلى Firebase Storage. تأكد من تسجيل الدخول بحساب مشرف موثّق ونشر ملف storage.rules.");
+      }
+      if (!isStorageBucketMissingError(storageErr)) {
+        throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
+      }
+    }
+
+    // 2. Temporary fallback while Firebase Storage bucket is not yet activated in Firebase Console:
+    // Save to Express server disk + local IndexedDB (do NOT write PDF chunks into Firestore).
     const pdfUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
-
-    onProgress?.({ percent: 35, loaded: Math.round(bytes.length * 0.35), total: bytes.length, speedText: "جاري الحفظ..." });
-
-    // 1. Store immediately in local IndexedDB so the book is 100% ready to read right away
     await offlineDB.cachePdf(pdfUrl, buffer, pdfUrl, safeFileName).catch(() => {});
 
-    // Ensure server session token is populated for Firebase-authenticated admins before server disk upload
     if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
       await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => {});
     }
 
-    // 2. Persist complete PDF on the server disk (/api/upload-pdf) synchronously so all devices can read it for free forever
     let uploadedToServer = false;
     for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
       try {
@@ -3726,62 +3766,18 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       } catch {}
     }
 
-    // 3. Persist PDF chunks in Firestore book_files so the Google Play Android app and all devices can download and read the book
-    let uploadedChunks = 0;
-    if (totalChunks <= 120 && canAttemptFirestoreWrite()) {
-      const now = new Date().toISOString();
-      const BATCH_CONCURRENCY = 3;
-      for (let baseIdx = 0; baseIdx < totalChunks; baseIdx += BATCH_CONCURRENCY) {
-        if (!canAttemptFirestoreWrite()) break;
-        const batchIndices = [];
-        for (let j = 0; j < BATCH_CONCURRENCY && baseIdx + j < totalChunks; j++) {
-          batchIndices.push(baseIdx + j);
-        }
-        try {
-          await Promise.all(
-            batchIndices.map(async (idx) => {
-              const start = idx * PDF_CHUNK_RAW_BYTES;
-              const end = Math.min(bytes.length, start + PDF_CHUNK_RAW_BYTES);
-              const chunkBytes = bytes.subarray(start, end);
-              const chunkData = uint8ToBase64(chunkBytes);
-              const chunkId = sanitizeId(`${fileId}_p${idx}`, "chk");
-              await setDoc(doc(db, "book_files", chunkId), {
-                id: chunkId,
-                file_id: fileId,
-                chunk_index: idx,
-                total_chunks: totalChunks,
-                file_name: safeFileName,
-                mime_type: "application/pdf",
-                size_bytes: bytes.length,
-                chunk_data: chunkData,
-                created_date: now,
-              });
-              uploadedChunks++;
-            })
-          );
-          const loadedBytes = Math.min(bytes.length, (baseIdx + batchIndices.length) * PDF_CHUNK_RAW_BYTES);
-          const pct = Math.min(99, 40 + Math.round(((baseIdx + batchIndices.length) / totalChunks) * 59));
-          onProgress?.({ percent: pct, loaded: loadedBytes, total: bytes.length, speedText: "جاري المزامنة السحابية..." });
-        } catch (err) {
-          if (isQuotaExceededError(err)) {
-            markWriteQuotaExhausted();
-          }
-          break;
-        }
-      }
+    if (!uploadedToServer) {
+      throw new Error("Firebase Storage غير مفعّل بعد (404)، وتعذر الحفظ على قرص الخادم المؤقت. يرجى تفعيل Firebase Storage أولاً.");
     }
 
-    if (!uploadedToServer && uploadedChunks === 0) {
-      throw new Error("تعذر حفظ ملف PDF على الخادم أو السحابة. يرجى التحقق من الاتصال بالإنترنت وإعادة المحاولة.");
-    }
-
-    onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
+    onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "حفظ مؤقت على الخادم ✓" });
     return {
       file_url: pdfUrl,
       url: pdfUrl,
       status: "uploaded",
-      verified: uploadedToServer || uploadedChunks > 0,
-      storage: uploadedToServer ? (uploadedChunks > 0 ? "server_and_firestore" : "server_disk") : "firestore_chunks",
+      verified: true,
+      storage: "server_disk",
+      warning: "تم حفظ الملف مؤقتاً على قرص الخادم لأن Firebase Storage غير مفعّل بعد. فعّل Storage ونشر storage.rules للتخزين السحابي الدائم.",
       size: bytes.length,
     };
   }
@@ -4068,6 +4064,36 @@ export const appClient = {
       }
       await sendPasswordResetEmail(auth, target);
       return { ok: true, email: target };
+    },
+
+    hasFirebasePasswordProvider() {
+      const u = auth.currentUser;
+      if (!u || !Array.isArray(u.providerData)) return false;
+      return u.providerData.some((p) => p?.providerId === "password");
+    },
+
+    async changePasswordWithFirebase(currentPassword, newPassword) {
+      const u = auth.currentUser;
+      if (!u || !u.email) {
+        const err = new Error("يرجى تسجيل الدخول بحساب Firebase أولاً.");
+        err.code = "auth/no-current-user";
+        throw err;
+      }
+      const hasPw = Array.isArray(u.providerData) && u.providerData.some((p) => p?.providerId === "password");
+      if (!hasPw) {
+        const err = new Error("لا يملك هذا الحساب مزوّد كلمة مرور مفعّل في Firebase.");
+        err.code = "auth/no-password-provider";
+        throw err;
+      }
+      if (!currentPassword) {
+        const err = new Error("يرجى إدخال كلمة المرور الحالية.");
+        err.code = "auth/missing-current-password";
+        throw err;
+      }
+      const credential = EmailAuthProvider.credential(u.email, currentPassword);
+      await reauthenticateWithCredential(u, credential);
+      await updatePassword(u, newPassword);
+      return { ok: true, passwordUpdatedAt: new Date().toISOString() };
     },
 
     async signInWithVerifiedEmail(email, fullName, options = {}) {

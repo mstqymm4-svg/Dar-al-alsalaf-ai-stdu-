@@ -4,7 +4,6 @@ import { apiUrl, getApiCandidateUrls, getAuthHeaders } from "@/lib/apiBase";
 import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/appClient";
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
-import { generateWaswasaPdfArrayBuffer } from "./intelligentReader/sampleUrduBook";
 import { getCurrentT } from "./i18n";
 
 // Use Vite-bundled workerSrc (never lock a single GlobalWorkerOptions.workerPort,
@@ -156,11 +155,12 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
   const loadPromise = _loadPdfDocumentInternal(url, _metadata);
   if (url) {
     inFlightDocumentLoads.set(url, loadPromise);
-    loadPromise.finally(() => {
+    const cleanup = () => {
       if (inFlightDocumentLoads.get(url) === loadPromise) {
         inFlightDocumentLoads.delete(url);
       }
-    });
+    };
+    loadPromise.then(cleanup, cleanup);
   }
   return loadPromise;
 }
@@ -178,17 +178,6 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
           "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/standard_fonts/",
       }
     : {};
-
-  // 1.2 Support built-in daraltawhid:// protocol books directly
-  if (url.startsWith("daraltawhid://")) {
-    const genBuf = await generateWaswasaPdfArrayBuffer();
-    loadedRawBuffer = genBuf.slice(0);
-    loadingTask = pdfjsLib.getDocument({
-      data: genBuf,
-      ...fontOpts,
-    });
-    source = "cache";
-  }
 
   // 1.5 Support base64 data:application/pdf URLs directly
   if (!loadingTask && url.startsWith("data:application/pdf")) {

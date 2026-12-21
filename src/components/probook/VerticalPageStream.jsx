@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState, useMemo } from "react";
 import PdfPageRenderer from "./PdfPageRenderer";
 import PageAnnotationLayer from "./PageAnnotationLayer";
-import SmartWordHighlightLayer from "./SmartWordHighlightLayer";
 import { useT } from "@/lib/i18n";
 
 /**
  * Virtualized Vertical PDF Stream
  * Renders all pages in a vertical column using IntersectionObserver so only visible
  * pages (+1 buffer above/below) render heavy canvases, and tracks currentPage on scroll.
- * Memoized and decoupled from high-frequency audio word ticks so scrolling & drawing stay 60fps.
+ * Memoized so scrolling and manual annotations stay 60fps.
  */
 function VerticalPageStream({
   pdfDoc,
@@ -27,14 +26,6 @@ function VerticalPageStream({
   onAnnotationChange,
   bookId,
   scrollTriggerPage,
-  // Intelligent Reader Word/Sentence Highlight props (no high-frequency wordIndex/sentenceIndex!)
-  activePageData = null,
-  pageDataMap = {},
-  isAudioOpen = false,
-  wordHighlightEnabled = true,
-  sentenceHighlightEnabled = true,
-  highlightColorId = "cyan",
-  onSelectSentenceOrWord,
 }) {
   const t = useT();
   const containerRef = useRef(null);
@@ -216,12 +207,6 @@ function VerticalPageStream({
     >
       {pages.map((p) => {
         const shouldRender = visibleSet.has(p) || Math.abs(p - currentPage) <= 1;
-        const pageDataForThisPage =
-          (activePageData && Number(activePageData.pageNumber) === p
-            ? activePageData
-            : null) ||
-          pageDataMap?.[p] ||
-          null;
         const knownRatio = aspectRatiosRef.current.get(p) || aspectRatiosRef.current.get(1) || 0.72;
         const placeholderW = Math.round(fallbackW * zoom);
         const placeholderH = Math.round((fallbackW / knownRatio) * zoom);
@@ -247,18 +232,6 @@ function VerticalPageStream({
                   themeBg={themeCfg?.pageBg}
                   onAspectRatio={handlePageAspectRatio}
                 >
-                  {pageDataForThisPage && (
-                    <SmartWordHighlightLayer
-                      pageData={pageDataForThisPage}
-                      pageNumber={p}
-                      isAudioOpen={isAudioOpen}
-                      wordHighlightEnabled={wordHighlightEnabled}
-                      sentenceHighlightEnabled={sentenceHighlightEnabled}
-                      highlightColorId={highlightColorId}
-                      isAnnotationActive={isAnnotationActive}
-                      onSelectSentenceOrWord={onSelectSentenceOrWord}
-                    />
-                  )}
                   <PageAnnotationLayer
                     bookId={bookId}
                     pageNumber={p}

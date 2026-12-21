@@ -34,27 +34,65 @@ try {
 // Eagerly import Home for instant initial paint; lazy-load all other routes & heavy overlays
 import Home from './pages/Home';
 
-const Books = lazy(() => import('./pages/Books'));
-const Videos = lazy(() => import('./pages/Videos'));
-const Favorites = lazy(() => import('./pages/Favorites'));
-const Settings = lazy(() => import('./pages/Settings'));
-const DarAlUloomSplash = lazy(() => import('./components/splash/DarAlUloomSplash'));
-const FloatingBackgroundAudioBar = lazy(() => import('./components/probook/FloatingBackgroundAudioBar'));
+// Retry transient dynamic import failures (e.g. dev-server restarts or brief network drops)
+const isDynamicImportError = (err) => {
+  const msg = String(err?.message || err || "");
+  return (
+    msg.includes("Failed to fetch dynamically imported module") ||
+    msg.includes("error loading dynamically imported module") ||
+    msg.includes("Importing a module script failed") ||
+    msg.includes("ChunkLoadError")
+  );
+};
+
+const lazyWithRetry = (importer) =>
+  lazy(async () => {
+    try {
+      const mod = await importer();
+      try { sessionStorage.removeItem("dau_chunk_reload_attempted"); } catch {}
+      return mod;
+    } catch (err) {
+      if (!isDynamicImportError(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      try {
+        const mod = await importer();
+        try { sessionStorage.removeItem("dau_chunk_reload_attempted"); } catch {}
+        return mod;
+      } catch (retryErr) {
+        if (typeof window !== "undefined") {
+          try {
+            if (!sessionStorage.getItem("dau_chunk_reload_attempted")) {
+              sessionStorage.setItem("dau_chunk_reload_attempted", "1");
+              window.location.reload();
+              return new Promise(() => {});
+            }
+          } catch {}
+        }
+        throw retryErr;
+      }
+    }
+  });
+
+const Books = lazyWithRetry(() => import('./pages/Books'));
+const Videos = lazyWithRetry(() => import('./pages/Videos'));
+const Favorites = lazyWithRetry(() => import('./pages/Favorites'));
+const Settings = lazyWithRetry(() => import('./pages/Settings'));
+const DarAlUloomSplash = lazyWithRetry(() => import('./components/splash/DarAlUloomSplash'));
 
 // Lazy-load heavy reader, detail views, auth, settings sub-pages, and admin tools
-const BookDetails = lazy(() => import('./pages/BookDetails'));
-const ReadBook = lazy(() => import('./pages/ReadBook'));
-const About = lazy(() => import('./pages/About'));
-const Contact = lazy(() => import('./pages/Contact'));
-const VerifyEmail = lazy(() => import('./pages/VerifyEmail'));
-const ProfilePage = lazy(() => import('./pages/settings/ProfilePage'));
-const LanguagePage = lazy(() => import('./pages/settings/LanguagePage'));
-const AppearancePage = lazy(() => import('./pages/settings/AppearancePage'));
-const PreferencesPage = lazy(() => import('./pages/settings/PreferencesPage'));
-const SecurityPrivacyPage = lazy(() => import('./pages/settings/SecurityPrivacyPage'));
-const Admin = lazy(() => import('./pages/Admin'));
-const DevPanel = lazy(() => import('./pages/DevPanel'));
-const SplashPreview = lazy(() => import('./pages/SplashPreview'));
+const BookDetails = lazyWithRetry(() => import('./pages/BookDetails'));
+const ReadBook = lazyWithRetry(() => import('./pages/ReadBook'));
+const About = lazyWithRetry(() => import('./pages/About'));
+const Contact = lazyWithRetry(() => import('./pages/Contact'));
+const VerifyEmail = lazyWithRetry(() => import('./pages/VerifyEmail'));
+const ProfilePage = lazyWithRetry(() => import('./pages/settings/ProfilePage'));
+const LanguagePage = lazyWithRetry(() => import('./pages/settings/LanguagePage'));
+const AppearancePage = lazyWithRetry(() => import('./pages/settings/AppearancePage'));
+const PreferencesPage = lazyWithRetry(() => import('./pages/settings/PreferencesPage'));
+const SecurityPrivacyPage = lazyWithRetry(() => import('./pages/settings/SecurityPrivacyPage'));
+const Admin = lazyWithRetry(() => import('./pages/Admin'));
+const DevPanel = lazyWithRetry(() => import('./pages/DevPanel'));
+const SplashPreview = lazyWithRetry(() => import('./pages/SplashPreview'));
 
 const PageLoader = () => (
   <div className="min-h-[60vh] w-full max-w-6xl mx-auto px-4 pt-6">
@@ -139,17 +177,6 @@ const AuthenticatedApp = () => {
       return false;
     }
   });
-  const [audioBarMounted, setAudioBarMounted] = useState(() =>
-    Boolean(typeof window !== "undefined" && window.__dauReaderAudioActivated)
-  );
-
-  // Mount FloatingBackgroundAudioBar lazily ONLY once the user actually activates reader audio
-  useEffect(() => {
-    if (audioBarMounted) return;
-    const onActivate = () => setAudioBarMounted(true);
-    window.addEventListener("dau:reader-audio-active", onActivate, { once: true });
-    return () => window.removeEventListener("dau:reader-audio-active", onActivate);
-  }, [audioBarMounted]);
 
   // Warm the Books route chunk during idle time for instant navigation
   useEffect(() => {
@@ -240,11 +267,6 @@ const AuthenticatedApp = () => {
         </Route>
       </Routes>
     </Suspense>
-    {audioBarMounted && (
-      <Suspense fallback={null}>
-        <FloatingBackgroundAudioBar />
-      </Suspense>
-    )}
     </>);
 
 };

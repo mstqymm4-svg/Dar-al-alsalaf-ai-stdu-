@@ -8,7 +8,6 @@ import net from 'net';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager.ts';
 import { logAuditEvent, getRecentAuditLogs, isAuditLogReady } from './server/auditLogger.ts';
-import { intelligentReaderRouter } from './server/intelligentReaderRouter.ts';
 import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,7 +35,6 @@ async function startServer() {
     })
   );
   app.use(express.json({ limit: '18mb' }));
-  app.use('/api/reader', intelligentReaderRouter);
 
   // CORS: allow configured origins, app own origins, and Capacitor localhost origins (never wildcard *.run.app)
   const exactAllowedOrigins = new Set([

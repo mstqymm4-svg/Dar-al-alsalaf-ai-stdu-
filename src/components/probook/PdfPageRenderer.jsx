@@ -313,7 +313,7 @@ function PdfPageRenderer({
         />
       )}
 
-      {/* Overlay layers (SmartWordHighlightLayer, PageAnnotationLayer, etc.) */}
+      {/* Overlay layers (PageAnnotationLayer, etc.) */}
       {enhancedChildren}
 
       {rendering && !error && (

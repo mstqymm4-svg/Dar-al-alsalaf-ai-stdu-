@@ -23,7 +23,6 @@ import {
   Trash2,
   MousePointer,
   X,
-  Volume2,
   Sparkles,
   ScrollText,
   FileText,
@@ -379,8 +378,6 @@ const BottomControlBarInner = function BottomControlBar({
   isFullscreen = false,
   viewMode = "vertical",
   onToggleViewMode,
-  isAudioOpen = false,
-  onToggleAudioOpen,
   onPrevPage,
   onNextPage,
   onOpenGoTo,
@@ -391,12 +388,9 @@ const BottomControlBarInner = function BottomControlBar({
   onToggleFullscreen,
   onToggleAnnotation,
   isAnnotationActive = false,
-  audioPlayerState = "idle",
 }) {
   const t = useT() || {};
   const [isHidden, setIsHidden] = useState(false);
-
-  const isAudioPlaying = audioPlayerState === "playing";
 
   if (isHidden) {
     return (
@@ -533,28 +527,8 @@ const BottomControlBarInner = function BottomControlBar({
           </div>
         </div>
 
-        {/* 3. Smart Reader & Pen Toggles + Display Controls */}
+        {/* 3. Pen Toggle & Display Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleAudioOpen}
-            className={`h-8 px-2.5 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
-              isAudioOpen || isAudioPlaying
-                ? "bg-emerald-600 text-white shadow-xs"
-                : "bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-700 dark:text-emerald-300 border border-emerald-600/25"
-            }`}
-            title={t.smartReaderTitle || "القارئ الصوتي الذكي"}
-          >
-            <Volume2
-              className={`w-4 h-4 shrink-0 ${
-                isAudioPlaying ? "animate-pulse" : ""
-              }`}
-            />
-            <span className="text-[11px] whitespace-nowrap">
-              {t.smartReaderBtn || "القارئ"}
-            </span>
-          </button>
-
           <button
             type="button"
             onClick={onToggleAnnotation}

@@ -24,14 +24,6 @@ import {
   ThemeComfortPanel,
   GoToPanel,
 } from "./ViewerPanels";
-import SmartWordHighlightLayer from "./SmartWordHighlightLayer";
-import IntelligentAudioPlayer from "./IntelligentAudioPlayer";
-import { extractAndProcessPdfPage } from "@/lib/intelligentReader/textProcessor";
-import { intelligentAudioEngine } from "@/lib/intelligentReader/audioEngine";
-import {
-  loadReaderSettings,
-  saveReaderSettings,
-} from "@/lib/intelligentReader/readerSettings";
 import {
   loadReadingPosition,
   saveReadingPosition,
@@ -113,7 +105,7 @@ function isInteractiveViewerTarget(target) {
   if (!target || typeof target.closest !== "function") return false;
   return Boolean(
     target.closest(
-      "[data-viewer-ui], button, input, textarea, select, a, [role='button'], [data-word-id]"
+      "[data-viewer-ui], button, input, textarea, select, a, [role='button']"
     )
   );
 }
@@ -171,9 +163,6 @@ export default function ProBookViewer({
   );
 
   // Display & Layout Preferences
-  const [readerSettings, setReaderSettings] = useState(() =>
-    loadReaderSettings()
-  );
   const [zoom, setZoom] = useState(1.0);
   const [theme, setTheme] = useState(() => {
     try {
@@ -202,8 +191,6 @@ export default function ProBookViewer({
   // Panels & Drawers
   const [activePanel, setActivePanel] = useState(null); // null | "toc" | "search" | "settings" | "goto"
   const [goToInput, setGoToInput] = useState("");
-  // Smart Reader bar is CLOSED by default — opens ONLY when user clicks the single Smart Reader button!
-  const [isAudioOpen, setIsAudioOpen] = useState(false);
 
   // Bookmarks
   const [bookmarks, setBookmarks] = useState([]);
@@ -217,14 +204,6 @@ export default function ProBookViewer({
   const [canRedoAnnot, setCanRedoAnnot] = useState(false);
   const [annotationRevision, setAnnotationRevision] = useState(0);
 
-  // Intelligent Reader Page Extraction & Coarse Audio State (word ticks stay local in child overlays!)
-  const [activePageData, setActivePageData] = useState(null);
-  const [pageDataMap, setPageDataMap] = useState({});
-  const [isRunningOcr, setIsRunningOcr] = useState(false);
-  const [audioPlayerState, setAudioPlayerState] = useState(
-    () => intelligentAudioEngine.getSnapshot().playerState || "idle"
-  );
-
   // Search System
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState([]);
@@ -232,24 +211,6 @@ export default function ProBookViewer({
   const [isSearching, setIsSearching] = useState(false);
   const searchAbortRef = useRef(0);
   const searchDebounceRef = useRef(null);
-
-  const putBoundedPageData = useCallback((pageNum, data) => {
-    if (!data) return;
-    setPageDataMap((prev) => {
-      const next = { ...prev };
-      delete next[pageNum];
-      next[pageNum] = data;
-      const keys = Object.keys(next);
-      const MAX_CACHED_PAGE_DATA = 15;
-      if (keys.length > MAX_CACHED_PAGE_DATA) {
-        for (const k of keys.slice(0, keys.length - MAX_CACHED_PAGE_DATA)) {
-          delete next[k];
-        }
-      }
-      pageDataMapRef.current = next;
-      return next;
-    });
-  }, []);
 
   const [scrollTriggerPage, setScrollTriggerPage] = useState(null);
   const [pageTransitionDir, setPageTransitionDir] = useState(0); // -1 | 0 | 1
@@ -278,15 +239,6 @@ export default function ProBookViewer({
   });
   const flipLockRef = useRef(false);
   const flipTimerRef = useRef(null);
-  const autoContinueNextPageRef = useRef(null);
-  const pageDataMapRef = useRef(pageDataMap);
-  const isPassiveScrollRef = useRef(false);
-  const isAudioOpenRef = useRef(isAudioOpen);
-  isAudioOpenRef.current = isAudioOpen;
-
-  useEffect(() => {
-    pageDataMapRef.current = pageDataMap;
-  }, [pageDataMap]);
 
   useEffect(() => {
     return () => {
@@ -303,26 +255,6 @@ export default function ProBookViewer({
     onProgressChange?.({ currentPage, totalPages });
   }, [currentPage, totalPages, onProgressChange]);
 
-  // Subscribe ONLY to coarse playerState transitions (never re-render ProBookViewer on word ticks!)
-  useEffect(() => {
-    const unsub = intelligentAudioEngine.subscribe((snap) => {
-      const nextState = snap?.playerState || "idle";
-      setAudioPlayerState((prev) => (prev === nextState ? prev : nextState));
-    });
-    return () => {
-      unsub?.();
-      try {
-        const readerSettings = loadReaderSettings();
-        const allowBgAudio =
-          Boolean(readerSettings?.backgroundReadingEnabled) ||
-          localStorage.getItem("dau_reader_bg_audio") === "1";
-        if (!allowBgAudio) {
-          intelligentAudioEngine.pause("immediate");
-        }
-      } catch {}
-    };
-  }, []);
-
   // Reset book-scoped UI state cleanly when bookId changes
   useEffect(() => {
     setRealPdfOutline(
@@ -330,9 +262,6 @@ export default function ProBookViewer({
         ? initialOutline
         : []
     );
-    setActivePageData(null);
-    setPageDataMap({});
-    pageDataMapRef.current = {};
     ++searchAbortRef.current;
     setSearchQuery("");
     setSearchResults([]);
@@ -395,10 +324,6 @@ export default function ProBookViewer({
       setCurrentPage(validInit);
       setScrollTriggerPage({ page: validInit, seq: Date.now() });
 
-      if (savedPos && Number(savedPos.pageNumber) === validInit) {
-        intelligentAudioEngine.restoreSavedPosition(savedPos);
-      }
-
       extractRealPdfOutline(doc)
         .then((outline) => {
           if (Array.isArray(outline) && outline.length > 0) {
@@ -426,72 +351,12 @@ export default function ProBookViewer({
     initPdf();
   }, [initPdf]);
 
-  // Helper to run/ensure page extraction (with automatic OCR when needed, or silent background pre-extraction for next page)
-  const ensurePageExtracted = useCallback(
-    async (targetPageNumber = currentPage, forceOcrOrOptions = false, options = {}) => {
-      if (!pdfDoc && !effectiveBook?.structured_pages) return null;
-      const forceOcr =
-        typeof forceOcrOrOptions === "boolean"
-          ? forceOcrOrOptions
-          : Boolean(forceOcrOrOptions?.forceOcr);
-      const resolvedOptions =
-        typeof forceOcrOrOptions === "object" && forceOcrOrOptions !== null
-          ? forceOcrOrOptions
-          : options;
-      const isBackground = Boolean(resolvedOptions?.background);
-      if (!forceOcr && pageDataMapRef.current?.[targetPageNumber]) {
-        return pageDataMapRef.current[targetPageNumber];
-      }
-      if (!isBackground) {
-        setIsRunningOcr(true);
-        intelligentAudioEngine.setExtractingPage(true);
-      }
-      try {
-        const data = await extractAndProcessPdfPage({
-          pdfDoc,
-          pageNumber: targetPageNumber,
-          bookId,
-          autoOcrEnabled: isBackground
-            ? false
-            : readerSettings.autoOcrNastaliq !== false,
-          forceOcr,
-          reciterId: readerSettings.quranReciterId || "ar.saoodshuraym",
-          bookMetadata: effectiveBook,
-        });
-        if (!isBackground && targetPageNumber === currentPage) {
-          setActivePageData(data);
-        }
-        if (data) {
-          putBoundedPageData(targetPageNumber, data);
-        }
-        return data;
-      } catch (e) {
-        console.warn("[DAR AL TAWHID Page Processor]:", e);
-        return null;
-      } finally {
-        if (!isBackground) {
-          setIsRunningOcr(false);
-          intelligentAudioEngine.setExtractingPage(false);
-        }
-      }
-    },
-    [
-      pdfDoc,
-      currentPage,
-      bookId,
-      effectiveBook,
-      readerSettings.autoOcrNastaliq,
-      readerSettings.quranReciterId,
-    ]
-  );
-
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
 
   // Persist page progress (all side effects run outside React state updaters)
   const updateCurrentPage = useCallback(
-    (nextPage, shouldScrollStream = true, isPassiveScroll = false) => {
-      isPassiveScrollRef.current = Boolean(isPassiveScroll);
+    (nextPage, shouldScrollStream = true) => {
       const maxPage = totalPages > 0 ? totalPages : 999999;
       const clamped = Math.min(Math.max(1, Number(nextPage) || 1), maxPage);
       const prevPage = currentPageRef.current;
@@ -503,21 +368,6 @@ export default function ProBookViewer({
       if (clamped !== prevPage) {
         currentPageRef.current = clamped;
         setCurrentPage(clamped);
-
-        // If this is an explicit user page turn (Next/Prev/GoTo/TOC) while audio is playing or loading,
-        // cancel stale audio from the old page immediately and continue from sentence 0 of the new page.
-        if (!isPassiveScroll) {
-          const snap = intelligentAudioEngine.getSnapshot();
-          if (snap.playerState === "playing" || snap.playerState === "loading") {
-            if (!autoContinueNextPageRef.current) {
-              autoContinueNextPageRef.current = {
-                targetSentencePosition: "first",
-                targetSegmentCategory: null,
-              };
-            }
-            intelligentAudioEngine.cancelCurrentAudioForPageTransition();
-          }
-        }
         onPageChange?.(clamped);
         saveReadingPosition(bookId, {
           bookId,
@@ -531,202 +381,9 @@ export default function ProBookViewer({
   );
 
   const goToPage = useCallback(
-    (p) => updateCurrentPage(p, true, false),
+    (p) => updateCurrentPage(p, true),
     [updateCurrentPage]
   );
-
-  const shouldExtractCurrentPage = Boolean(
-    effectiveBook?.structured_pages ||
-      isAudioOpen ||
-      audioPlayerState === "playing" ||
-      audioPlayerState === "loading" ||
-      audioPlayerState === "paused"
-  );
-
-  // Extract & process current page text when Smart Reader is opened or active
-  useEffect(() => {
-    if (!pdfDoc && !effectiveBook?.structured_pages) return;
-    if (!shouldExtractCurrentPage) return;
-
-    let cancelled = false;
-    let idleTimerId = null;
-    let startRafId = null;
-    const isPassive = isPassiveScrollRef.current;
-
-    const processCurrentPage = async () => {
-      const cachedInMemory = pageDataMapRef.current?.[currentPage];
-      const onRequestPageTurnHandler = (targetPage, opts) => {
-        if (opts?.autoContinueAudio) {
-          autoContinueNextPageRef.current = {
-            targetSentencePosition: opts.targetSentencePosition || "first",
-            targetSegmentCategory: opts.targetSegmentCategory || null,
-          };
-        }
-        goToPage(targetPage);
-      };
-      const onEnsurePageExtractedHandler = async (pageNum, opts = {}) => {
-        return await ensurePageExtracted(pageNum || currentPage, false, opts);
-      };
-
-      if (!cachedInMemory) {
-        setIsRunningOcr(true);
-        intelligentAudioEngine.setContext({
-          book: effectiveBook,
-          pageNumber: currentPage,
-          totalPages:
-            totalPages ||
-            effectiveBook?.pages_count ||
-            effectiveBook?.page_count ||
-            1,
-          isExtractingPage: true,
-          isPassiveScroll: isPassive,
-          onRequestPageTurn: onRequestPageTurnHandler,
-          onEnsurePageExtracted: onEnsurePageExtractedHandler,
-        });
-      }
-
-      try {
-        const data =
-          cachedInMemory ||
-          (await extractAndProcessPdfPage({
-            pdfDoc,
-            pageNumber: currentPage,
-            bookId,
-            autoOcrEnabled: readerSettings.autoOcrNastaliq !== false,
-            forceOcr: false,
-            reciterId: readerSettings.quranReciterId || "ar.saoodshuraym",
-            bookMetadata: effectiveBook,
-          }));
-        if (cancelled) return;
-        setActivePageData(data);
-        if (data && !cachedInMemory) {
-          putBoundedPageData(currentPage, data);
-        }
-
-        // Defer background-extraction of next page (currentPage + 1) so the main thread stays 60fps responsive
-        const nextP = currentPage + 1;
-        if (
-          pdfDoc &&
-          nextP >= 1 &&
-          nextP <= (totalPages || 9999) &&
-          !pageDataMapRef.current?.[nextP]
-        ) {
-          idleTimerId = setTimeout(() => {
-            if (cancelled) return;
-            extractAndProcessPdfPage({
-              pdfDoc,
-              pageNumber: nextP,
-              bookId,
-              autoOcrEnabled: false,
-              forceOcr: false,
-              reciterId: readerSettings.quranReciterId || "ar.saoodshuraym",
-              bookMetadata: effectiveBook,
-            })
-              .then((adjData) => {
-                if (!cancelled && adjData) {
-                  putBoundedPageData(nextP, adjData);
-                }
-              })
-              .catch(() => {});
-          }, 550);
-        }
-
-        intelligentAudioEngine.setContext({
-          book: effectiveBook,
-          pageNumber: currentPage,
-          totalPages:
-            totalPages ||
-            effectiveBook?.pages_count ||
-            effectiveBook?.page_count ||
-            1,
-          pageData: data,
-          isExtractingPage: false,
-          isPassiveScroll: isPassive,
-          onRequestPageTurn: onRequestPageTurnHandler,
-          onEnsurePageExtracted: onEnsurePageExtractedHandler,
-        });
-
-        if (autoContinueNextPageRef.current) {
-          const navOpts = autoContinueNextPageRef.current;
-          autoContinueNextPageRef.current = null;
-          const sents = data?.sentences || [];
-          let targetIdx =
-            navOpts?.targetSentencePosition === "last" && sents.length > 0
-              ? sents.length - 1
-              : 0;
-          if (navOpts?.targetSegmentCategory && sents.length > 0) {
-            const cat = navOpts.targetSegmentCategory;
-            const matchFn = (s) => {
-              if (!s) return false;
-              if (cat === "quran") return s.segmentType === "quran";
-              if (cat === "hadith") {
-                return (
-                  s.segmentType === "hadith" ||
-                  s.segmentType === "dua" ||
-                  s.segmentType === "arabic_quote"
-                );
-              }
-              return s.segmentType === "urdu_body" || s.segmentType === "heading";
-            };
-            const foundIdx =
-              navOpts.targetSentencePosition === "last"
-                ? [...sents].reverse().findIndex(matchFn)
-                : sents.findIndex(matchFn);
-            if (foundIdx >= 0) {
-              targetIdx =
-                navOpts.targetSentencePosition === "last"
-                  ? sents.length - 1 - foundIdx
-                  : foundIdx;
-            }
-          }
-          intelligentAudioEngine.playFrom({ sentenceIndex: targetIdx, wordIndex: 0 });
-        }
-      } catch (e) {
-        console.warn("[DAR AL TAWHID Page Processor]:", e);
-      } finally {
-        if (!cancelled) {
-          setIsRunningOcr(false);
-          intelligentAudioEngine.setExtractingPage(false);
-        }
-      }
-    };
-
-    // Yield one animation frame so opening the reader bar paints instantaneously without click freeze
-    startRafId = requestAnimationFrame(() => {
-      if (!cancelled) processCurrentPage();
-    });
-    return () => {
-      cancelled = true;
-      if (startRafId) cancelAnimationFrame(startRafId);
-      if (idleTimerId) clearTimeout(idleTimerId);
-    };
-  }, [
-    pdfDoc,
-    currentPage,
-    bookId,
-    effectiveBook,
-    totalPages,
-    shouldExtractCurrentPage,
-    readerSettings.autoOcrNastaliq,
-    readerSettings.quranReciterId,
-    ensurePageExtracted,
-    goToPage,
-  ]);
-
-  // Manual trigger to re-run OCR on current page
-  const handleRunOcrRefresh = useCallback(async () => {
-    if (!pdfDoc) return;
-    const freshData = await ensurePageExtracted(currentPage, true);
-    if (freshData) {
-      intelligentAudioEngine.setContext({
-        book: effectiveBook,
-        pageNumber: currentPage,
-        totalPages,
-        pageData: freshData,
-        isExtractingPage: false,
-      });
-    }
-  }, [pdfDoc, currentPage, effectiveBook, totalPages, ensurePageExtracted]);
 
   // Refresh annotation count & redo status for current page
   const syncAnnotationMeta = useCallback(() => {
@@ -756,7 +413,7 @@ export default function ProBookViewer({
     const clamped = Math.min(maxPage, currentPage + step);
     if (clamped !== currentPage) {
       triggerSinglePageTransition(isBookRtl ? 1 : -1);
-      updateCurrentPage(clamped, true, false);
+      updateCurrentPage(clamped, true);
     }
   }, [viewMode, totalPages, currentPage, updateCurrentPage, triggerSinglePageTransition, isBookRtl]);
 
@@ -765,20 +422,9 @@ export default function ProBookViewer({
     const clamped = Math.max(1, currentPage - step);
     if (clamped !== currentPage) {
       triggerSinglePageTransition(isBookRtl ? -1 : 1);
-      updateCurrentPage(clamped, true, false);
+      updateCurrentPage(clamped, true);
     }
   }, [viewMode, currentPage, updateCurrentPage, triggerSinglePageTransition, isBookRtl]);
-
-  const handleUpdateReaderSettings = useCallback((partial) => {
-    const updated = saveReaderSettings(partial);
-    setReaderSettings(updated);
-    if (partial.defaultSpeed) {
-      intelligentAudioEngine.setPlaybackRate(partial.defaultSpeed);
-    }
-    if (partial.volume !== undefined) {
-      intelligentAudioEngine.setVolume(partial.volume);
-    }
-  }, []);
 
   // Theme & FitMode persistence
   const handleChangeTheme = (newTheme) => {
@@ -1209,7 +855,7 @@ export default function ProBookViewer({
   }, []);
 
   const handleVisiblePageChange = useCallback(
-    (p) => updateCurrentPage(p, false, true),
+    (p) => updateCurrentPage(p, false),
     [updateCurrentPage]
   );
 
@@ -1224,71 +870,6 @@ export default function ProBookViewer({
   const handleCloseAnnotation = useCallback(() => {
     setIsAnnotationActive(false);
   }, []);
-
-  const handleToggleAudioOpen = useCallback(() => {
-    const next = !isAudioOpenRef.current;
-    setIsAudioOpen(next);
-    const snap = intelligentAudioEngine.getSnapshot();
-    if (!next) {
-      if (snap.playerState === "playing" || snap.playerState === "loading") {
-        intelligentAudioEngine.pause("immediate");
-      }
-      return;
-    }
-    // Defer playback start by one animation frame so the bar opens instantly with zero UI freeze
-    const hasCachedPage = Boolean(pageDataMapRef.current?.[currentPageRef.current]);
-    if (snap.playerState !== "playing") {
-      if (hasCachedPage) {
-        requestAnimationFrame(() => {
-          const latestSnap = intelligentAudioEngine.getSnapshot();
-          if (isAudioOpenRef.current && latestSnap.playerState !== "playing") {
-            intelligentAudioEngine.playFrom({
-              sentenceIndex: latestSnap.sentenceIndex || 0,
-              wordIndex: latestSnap.wordIndex || 0,
-            });
-          }
-        });
-      } else {
-        autoContinueNextPageRef.current = {
-          targetSentencePosition: "first",
-          targetSegmentCategory: null,
-        };
-      }
-    }
-  }, []);
-
-  const handleCloseAudio = useCallback(() => {
-    intelligentAudioEngine.pause("immediate");
-    setIsAudioOpen(false);
-  }, []);
-
-  const handleAudioPlay = useCallback((opts) => {
-    intelligentAudioEngine.playFrom(opts);
-  }, []);
-
-  const handleAudioPause = useCallback(() => {
-    intelligentAudioEngine.pause("immediate");
-  }, []);
-
-  const handleAudioStop = useCallback(() => {
-    intelligentAudioEngine.stop();
-  }, []);
-
-  const handleAudioPrev = useCallback(() => {
-    intelligentAudioEngine.prevSentence();
-  }, []);
-
-  const handleAudioNext = useCallback(() => {
-    intelligentAudioEngine.nextSentence();
-  }, []);
-
-  const handleAudioChangeSpeed = useCallback(
-    (spd) => {
-      intelligentAudioEngine.setPlaybackRate(spd);
-      handleUpdateReaderSettings({ defaultSpeed: spd });
-    },
-    [handleUpdateReaderSettings]
-  );
 
   const handleZoomIn = useCallback(() => {
     setZoom((z) => Math.min(MAX_ZOOM, +(z + 0.2).toFixed(2)));
@@ -1325,57 +906,6 @@ export default function ProBookViewer({
     setGoToInput(String(currentPageRef.current));
     togglePanel("goto");
   }, [togglePanel]);
-
-  const handleSelectWordOnPage = useCallback(
-    (sIdx, wIdx, clickedPageNum, clickedPageData) => {
-      setIsAudioOpen(true);
-      if (clickedPageNum && Number(clickedPageNum) !== Number(currentPageRef.current)) {
-        updateCurrentPage(Number(clickedPageNum), false);
-      }
-      const targetData =
-        clickedPageData ||
-        (clickedPageNum ? pageDataMapRef.current?.[clickedPageNum] : null) ||
-        activePageData;
-      if (targetData) {
-        setActivePageData(targetData);
-        intelligentAudioEngine.setContext({
-          book: effectiveBook,
-          pageNumber: Number(clickedPageNum || currentPageRef.current),
-          totalPages:
-            totalPages ||
-            effectiveBook?.pages_count ||
-            effectiveBook?.page_count ||
-            1,
-          pageData: targetData,
-          isExtractingPage: false,
-          onRequestPageTurn: (targetPage, opts) => {
-            if (opts?.autoContinueAudio) {
-              autoContinueNextPageRef.current = {
-                targetSentencePosition: opts.targetSentencePosition || "first",
-                targetSegmentCategory: opts.targetSegmentCategory || null,
-              };
-            }
-            goToPage(targetPage);
-          },
-          onEnsurePageExtracted: async (pageNum) => {
-            return await ensurePageExtracted(pageNum || currentPageRef.current, false);
-          },
-        });
-      }
-      intelligentAudioEngine.playFrom({
-        sentenceIndex: sIdx,
-        wordIndex: wIdx,
-      });
-    },
-    [
-      updateCurrentPage,
-      activePageData,
-      effectiveBook,
-      totalPages,
-      goToPage,
-      ensurePageExtracted,
-    ]
-  );
 
   return (
     <div
@@ -1451,15 +981,6 @@ export default function ProBookViewer({
             onAnnotationChange={syncAnnotationMeta}
             bookId={bookId}
             scrollTriggerPage={scrollTriggerPage}
-            activePageData={activePageData}
-            pageDataMap={pageDataMap}
-            isAudioOpen={isAudioOpen}
-            wordHighlightEnabled={readerSettings.wordHighlightEnabled !== false}
-            sentenceHighlightEnabled={
-              readerSettings.sentenceHighlightEnabled !== false
-            }
-            highlightColorId={readerSettings.highlightColorId || "cyan"}
-            onSelectSentenceOrWord={handleSelectWordOnPage}
           />
         ) : (
           /* Single Page View - Responsive across mobile, tablet, and desktop */
@@ -1487,22 +1008,6 @@ export default function ProBookViewer({
                   themeFilter={themeCfg.pageFilter}
                   themeBg={themeCfg.pageBg}
                 >
-                  <SmartWordHighlightLayer
-                    pageData={activePageData}
-                    pageNumber={currentPage}
-                    isAudioOpen={isAudioOpen}
-                    wordHighlightEnabled={
-                      readerSettings.wordHighlightEnabled !== false
-                    }
-                    sentenceHighlightEnabled={
-                      readerSettings.sentenceHighlightEnabled !== false
-                    }
-                    highlightColorId={
-                      readerSettings.highlightColorId || "cyan"
-                    }
-                    isAnnotationActive={isAnnotationActive}
-                    onSelectSentenceOrWord={handleSelectWordOnPage}
-                  />
                   <PageAnnotationLayer
                     bookId={bookId}
                     pageNumber={currentPage}
@@ -1718,24 +1223,7 @@ export default function ProBookViewer({
         />
       )}
 
-      {/* 4. Docked Smart Audio Reader Bar */}
-      <IntelligentAudioPlayer
-        pageData={activePageData}
-        readerSettings={readerSettings}
-        isOpen={isAudioOpen}
-        onClose={handleCloseAudio}
-        onPlay={handleAudioPlay}
-        onPause={handleAudioPause}
-        onStop={handleAudioStop}
-        onPrevSentence={handleAudioPrev}
-        onNextSentence={handleAudioNext}
-        onChangeSpeed={handleAudioChangeSpeed}
-        onUpdateSettings={handleUpdateReaderSettings}
-        onRetryExtract={handleRunOcrRefresh}
-        isRunningOcr={isRunningOcr}
-      />
-
-      {/* 5. Clean Bottom Viewer Bar */}
+      {/* 4. Clean Bottom Viewer Bar */}
       <BottomControlBar
         currentPage={currentPage}
         totalPages={totalPages}
@@ -1744,8 +1232,6 @@ export default function ProBookViewer({
         isFullscreen={isFullscreen}
         viewMode={viewMode}
         onToggleViewMode={handleToggleViewMode}
-        isAudioOpen={isAudioOpen}
-        onToggleAudioOpen={handleToggleAudioOpen}
         onPrevPage={prevPage}
         onNextPage={nextPage}
         onOpenGoTo={handleOpenGoTo}
@@ -1756,7 +1242,6 @@ export default function ProBookViewer({
         onToggleFullscreen={toggleFullscreen}
         onToggleAnnotation={handleToggleAnnotation}
         isAnnotationActive={isAnnotationActive}
-        audioPlayerState={audioPlayerState}
       />
     </div>
   );

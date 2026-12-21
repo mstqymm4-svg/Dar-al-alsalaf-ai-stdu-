@@ -175,6 +175,51 @@ export default function SecurityPrivacyPage() {
 
     setSavingPw(true);
     try {
+      const usesFirebasePassword =
+        typeof appClient.auth.hasFirebasePasswordProvider === "function" &&
+        appClient.auth.hasFirebasePasswordProvider();
+
+      if (usesFirebasePassword) {
+        try {
+          const fbRes = await appClient.auth.changePasswordWithFirebase(
+            currentPassword,
+            newPassword
+          );
+          setHasPassword(true);
+          setPasswordUpdatedAt(
+            fbRes?.passwordUpdatedAt || new Date().toISOString()
+          );
+          setCurrentPassword("");
+          setNewPassword("");
+          setConfirmPassword("");
+          toast.success(t.securityPasswordUpdated);
+          return;
+        } catch (fbErr) {
+          const code = String(fbErr?.code || "");
+          let errMsg = fbErr?.message || t.securityPwUpdateFailed;
+          if (
+            code === "auth/wrong-password" ||
+            code === "auth/invalid-credential"
+          ) {
+            errMsg = "كلمة المرور الحالية غير صحيحة.";
+          } else if (code === "auth/weak-password") {
+            errMsg = t.securityPasswordMinHint;
+          } else if (code === "auth/requires-recent-login") {
+            errMsg = "يرجى إعادة تسجيل الدخول ثم المحاولة مرة أخرى.";
+          } else if (code === "auth/operation-not-allowed") {
+            errMsg =
+              "مزوّد Email/Password غير مفعّل حاليًا في Firebase Console.";
+          } else if (code === "auth/too-many-requests") {
+            errMsg = "تم تجاوز عدد المحاولات المسموح به. حاول لاحقًا.";
+          } else if (code === "auth/missing-current-password") {
+            errMsg = t.securityEnterCurrentPw;
+          }
+          setPwError(errMsg);
+          toast.error(errMsg);
+          return;
+        }
+      }
+
       const res = await fetch(apiUrl("/api/auth/change-password"), {
         method: "POST",
         headers: {
