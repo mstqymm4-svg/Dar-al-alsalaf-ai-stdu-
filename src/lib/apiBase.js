@@ -1,5 +1,5 @@
 // Base URL of the backend that serves /api/send-otp, /api/verify-otp,
-// /api/tts/*, /api/catalog-store/*, /api/reader/*, etc.
+// /api/catalog-store/*, /api/book-pdf/*, /api/upload-pdf, etc.
 //
 // - In standard web browsers and Android TWA (Trusted Web Activity), requests
 //   strictly stay same-origin ("") or use explicit VITE_API_BASE_URL.

@@ -482,7 +482,7 @@ async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
 
 async function fetchFirestoreCatalogBundle({ force = false } = {}) {
   const now = Date.now();
-  const ttl = force ? 3500 : 10000;
+  const ttl = force ? 10000 : 60000;
   if (_bundleMemCache && _bundleLastRemoteOk && now - _bundleFetchedAt < ttl) {
     return { ok: true, fromRemote: true, bundle: _bundleMemCache };
   }
@@ -3086,15 +3086,6 @@ async function compressImageToDataUrl(file, maxDim = 1200, quality = 0.82) {
   });
 }
 
-function uint8ToBase64(bytes) {
-  let binary = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(binary);
-}
-
 function base64ToUint8(b64) {
   const binary = atob(b64);
   const len = binary.length;
@@ -3106,7 +3097,6 @@ function base64ToUint8(b64) {
 }
 
 const FIRESTORE_PDF_PREFIX = "firestore://book_files/";
-const PDF_CHUNK_RAW_BYTES = 420 * 1024; // ~560KB base64 per Firestore document (<1MB limit)
 
 export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {}) {
   if (!pdfUrl || !String(pdfUrl).startsWith(FIRESTORE_PDF_PREFIX)) {
@@ -3805,7 +3795,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
   return { file_url: dataUrl, url: dataUrl };
 }
 
-// ─── YouTube Metadata Resolver (Replaces Base44 fetchVideoMeta function) ──────
+// ─── YouTube Metadata Resolver ───────────────────────────────────────────────
 async function fetchVideoMetaFromUrl(url) {
   if (!url) return {};
   const ytMatch = String(url).match(
@@ -4324,38 +4314,6 @@ export const appClient = {
 
       async SendEmail({ to, subject, body, html, cc = undefined, bcc = undefined, token = null }) {
         return sendGmailMessage({ to, subject, body, html, cc, bcc, token });
-      },
-
-      async InvokeLLM({ prompt, response_json_schema = undefined }) {
-        const books = await BookEntity.list("-created_date", 200).catch(() => []);
-        const rawPrompt = String(prompt || "");
-        const quotedMatch = rawPrompt.match(/["«]([^"»]+)["»]/);
-        const q = (quotedMatch ? quotedMatch[1] : rawPrompt).trim().toLowerCase();
-        const matched = books.filter(
-          (b) =>
-            String(b.title || "").toLowerCase().includes(q) ||
-            String(b.author || "").toLowerCase().includes(q) ||
-            String(b.category || "").toLowerCase().includes(q) ||
-            String(b.description || "").toLowerCase().includes(q)
-        );
-        if (response_json_schema) {
-          return {
-            matching_ids: matched.map((b) => b.id),
-            explanation: matched.length > 0 ? `تم العثور على ${matched.length} كتاب مطابق` : "لم يتم العثور على كتب مطابقة",
-          };
-        }
-        const listToFormat = matched.length > 0 ? matched.slice(0, 5) : books.slice(0, 5);
-        if (listToFormat.length === 0) {
-          return "لم يتم العثور على كتب مطابقة في المكتبة حالياً.";
-        }
-        return listToFormat
-          .map(
-            (b, i) =>
-              `${i + 1}. **${b.title}** — المؤلف: ${b.author || "غير محدد"} (${b.category || "عام"})${
-                b.description ? `\n   ${b.description}` : ""
-              }`
-          )
-          .join("\n\n");
       },
     },
   },

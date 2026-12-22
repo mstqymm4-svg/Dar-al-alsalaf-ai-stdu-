@@ -1,19 +1,20 @@
-# بناء تطبيق دار العلوم كملف AAB
+# بناء تطبيق DAR AL TAWHID كملف AAB
 
 ## 1) انشر السيرفر أولًا
-التطبيق يحتاج سيرفر لإرسال رمز OTP. انشر `server.ts` على استضافة Node (Render أو Railway...) بالأمر:
+التطبيق يحتاج سيرفر لإرسال رمز OTP وخدمات البريد والفيديو. انشر `server.ts` على استضافة Node (مثل Google Cloud Run) بالأمر:
 
-```
-NODE_ENV=production npx tsx server.ts
+```bash
+NODE_ENV=production node server.ts
 ```
 
-وأضف متغيرات البيئة في الاستضافة (لا تضعها في التطبيق أبدًا):
-`SMTP_HOST` و`SMTP_PORT` و`SMTP_USER` و`SMTP_PASS`
-(إن استخدمت موقع ويب بجانب التطبيق: `ALLOWED_ORIGINS=https://موقعك`).
+وأضف متغيرات البيئة المطلوبة في الاستضافة (راجع `.env.example` ولا تضع أي أسرار داخل التطبيق أبدًا):
+- `SMTP_USER` و`SMTP_PASS` و`CONTACT_EMAIL`
+- `OTP_SECRET` و`SESSION_SECRET` و`DEV_PANEL_PASSWORD`
+- `ALLOWED_ORIGINS=https://موقعك`
 
 ## 2) أنشئ مفتاح التوقيع (مرة واحدة فقط)
-```
-keytool -genkey -v -keystore release.keystore -alias daralulom -keyalg RSA -keysize 2048 -validity 10000
+```bash
+keytool -genkey -v -keystore release.keystore -alias daraltawhid -keyalg RSA -keysize 2048 -validity 10000
 ```
 احفظ الملف وكلمة المرور في مكان آمن. إن ضاع لن تستطيع تحديث التطبيق على Google Play.
 لا ترفع الملف إلى GitHub.
@@ -24,17 +25,16 @@ keytool -genkey -v -keystore release.keystore -alias daralulom -keyalg RSA -keys
 **Secrets:**
 - `KEYSTORE_BASE64`: ناتج الأمر `base64 -w0 release.keystore`
 - `KEYSTORE_PASSWORD`
-- `KEY_ALIAS` (مثل daralulom)
+- `KEY_ALIAS`
 - `KEY_PASSWORD`
 
 **Variables:**
 - `VITE_API_BASE_URL`: رابط السيرفر، بدون `/` في آخره
-- `VITE_BASE44_APP_ID` و`VITE_BASE44_APP_BASE_URL`: القيم نفسها التي تستخدمها حاليًا
 
 ثم Actions > Build signed AAB > Run workflow، وحمّل الملف من Artifacts.
 
 ## 3) الطريقة ب: على جهازك (Android Studio)
-```
+```bash
 npm install
 # ضع القيم في ملف .env.production ثم:
 npm run build

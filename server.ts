@@ -2993,15 +2993,15 @@ async function startServer() {
   });
 
   // Resolve latest signed AAB bundle on disk
+  const AAB_CANDIDATE_PATHS = [
+    path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
+    path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
+    path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
+    path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
+    path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
+  ];
   const resolveAabFile = (): { filePath: string; stat: fs.Stats } | null => {
-    const candidates = [
-      path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
-      path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
-      path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
-      path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
-      path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
-    ];
-    for (const candidate of candidates) {
+    for (const candidate of AAB_CANDIDATE_PATHS) {
       try {
         if (fs.existsSync(candidate)) {
           const stat = fs.statSync(candidate);
@@ -3163,13 +3163,7 @@ async function startServer() {
         });
       }
 
-      const targetPaths = [
-        path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
-        path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
-        path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
-        path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
-        path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
-      ];
+      const targetPaths = AAB_CANDIDATE_PATHS;
 
       const distPath = path.join(__dirname, 'dist');
       const updatedVer = await rebuildAndSignAabWithOpenSsl({
@@ -3346,13 +3340,7 @@ async function startServer() {
         }
 
         // 5. Overwrite internal AAB output locations (never public/) & never persist uploaded keystore or passwords on disk
-        const targetPaths = [
-          path.join(__dirname, 'artifacts', 'dar-al-tawhid.aab'),
-          path.join(__dirname, 'artifacts', 'dar-al-uloom.aab'),
-          path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-tawhid.aab'),
-          path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'dar-al-uloom.aab'),
-          path.join(__dirname, 'android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab'),
-        ];
+        const targetPaths = AAB_CANDIDATE_PATHS;
         for (const tp of targetPaths) {
           try {
             const dir = path.dirname(tp);
