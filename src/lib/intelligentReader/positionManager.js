@@ -1,11 +1,10 @@
 /**
- * DAR AL TAWHID — Exact Reading Position Manager (نظام حفظ موضع القراءة — القسم 11)
+ * DAR AL TAWHID — Reading Position Manager
  *
- * Persists exact reading & audio position per user and per book:
+ * Persists reading position per user and per book:
  * - bookId, fileVersion
  * - pageNumber, paragraphIndex, sentenceIndex, wordIndex, charOffset
- * - audioTimeSec, language, playbackRate, selectedUrduVoice, selectedArabicVoice
- * - playerState, displayMode
+ * - displayMode
  */
 
 import { getAccountEmail } from "@/lib/activeUser";
@@ -29,14 +28,19 @@ export function saveReadingPosition(bookId, state, userEmail) {
   try {
     const key = getPositionKey(bookId, userEmail);
     const existing = loadReadingPosition(bookId, userEmail) || {};
-    const record = {
+    const merged = {
       ...existing,
       ...state,
       bookId: String(bookId),
       updatedAt: Date.now(),
     };
-    localStorage.setItem(key, JSON.stringify(record));
-    return record;
+    delete merged.audioTimeSec;
+    delete merged.selectedUrduVoice;
+    delete merged.selectedArabicVoice;
+    delete merged.playbackRate;
+    delete merged.playerState;
+    localStorage.setItem(key, JSON.stringify(merged));
+    return merged;
   } catch {
     return null;
   }
@@ -75,8 +79,7 @@ export function hasSavedResumePoint(book, userEmail) {
   if (
     (pos.pageNumber && pos.pageNumber > 1) ||
     (pos.sentenceIndex && pos.sentenceIndex > 0) ||
-    (pos.wordIndex && pos.wordIndex > 0) ||
-    (pos.audioTimeSec && pos.audioTimeSec > 1)
+    (pos.wordIndex && pos.wordIndex > 0)
   ) {
     return {
       ...pos,

@@ -2009,7 +2009,9 @@ async function startServer() {
     return resolvedTarget;
   };
 
-  app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '80mb' }), async (req, res) => {
+  const MAX_PDF_UPLOAD_BYTES = 150 * 1024 * 1024; // Matches firebaseStorage.js and storage.rules (150 MB)
+
+  app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '150mb' }), async (req, res) => {
     const ip = getClientIp(req);
     if (!isAdminRequest(req)) {
       logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'anonymous', outcome: 'denied', resource: 'book_pdf', ip });
@@ -2020,6 +2022,10 @@ async function startServer() {
       const targetPath = resolveSafePdfPath(BOOKS_STORAGE_DIR, rawId);
       if (!rawId || !targetPath) return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid fileId' });
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
+      if (buf.length > MAX_PDF_UPLOAD_BYTES) {
+        logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: `book_pdf/${rawId}`, ip, details: { reason: 'file_too_large', size: buf.length } });
+        return res.status(413).json({ ok: false, status: 'failed', error: 'PDF exceeds maximum allowed size (150 MB).' });
+      }
       if (buf.length < 64 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
         logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: `book_pdf/${rawId}`, ip, details: { reason: 'invalid_signature' } });
         return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid PDF file signature (%PDF- required)' });

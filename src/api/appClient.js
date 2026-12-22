@@ -3727,49 +3727,11 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       if (isStorageAuthError(storageErr)) {
         throw new Error("ليس لديك صلاحية رفع الملفات إلى Firebase Storage. تأكد من تسجيل الدخول بحساب مشرف موثّق ونشر ملف storage.rules.");
       }
-      if (!isStorageBucketMissingError(storageErr)) {
-        throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
+      if (isStorageBucketMissingError(storageErr)) {
+        throw new Error("Firebase Storage غير مفعّل بعد على هذا المشروع. تم إيقاف الرفع بأمان لتجنب الحفظ على قرص الخادم المؤقت. يرجى تفعيل Storage ونشر storage.rules من لوحة Firebase أولاً.");
       }
+      throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
     }
-
-    // 2. Temporary fallback while Firebase Storage bucket is not yet activated in Firebase Console:
-    // Save to Express server disk + local IndexedDB (do NOT write PDF chunks into Firestore).
-    const pdfUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
-    await offlineDB.cachePdf(pdfUrl, buffer, pdfUrl, safeFileName).catch(() => {});
-
-    if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
-      await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => {});
-    }
-
-    let uploadedToServer = false;
-    for (const uploadUrl of getApiCandidateUrls(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`)) {
-      try {
-        const res = await fetch(uploadUrl, {
-          method: "POST",
-          headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
-          body: buffer,
-        });
-        if (res.ok) {
-          uploadedToServer = true;
-          break;
-        }
-      } catch {}
-    }
-
-    if (!uploadedToServer) {
-      throw new Error("Firebase Storage غير مفعّل بعد (404)، وتعذر الحفظ على قرص الخادم المؤقت. يرجى تفعيل Firebase Storage أولاً.");
-    }
-
-    onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "حفظ مؤقت على الخادم ✓" });
-    return {
-      file_url: pdfUrl,
-      url: pdfUrl,
-      status: "uploaded",
-      verified: true,
-      storage: "server_disk",
-      warning: "تم حفظ الملف مؤقتاً على قرص الخادم لأن Firebase Storage غير مفعّل بعد. فعّل Storage ونشر storage.rules للتخزين السحابي الدائم.",
-      size: bytes.length,
-    };
   }
 
   // Image files: compress to compact Data URL so multiple book covers fit inside the 460KB live catalog bundle document
