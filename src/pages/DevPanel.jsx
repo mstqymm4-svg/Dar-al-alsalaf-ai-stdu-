@@ -4,7 +4,7 @@ import {
   LayoutDashboard, BookOpen, Type, Palette, Layers, Sliders,
   Navigation, Image, Users, HardDrive, Archive, Activity, Zap, Settings, ChevronRight, Moon, Sun, Menu, X,
   ImagePlay, GalleryHorizontal, Paintbrush, Share2, Video, WifiOff, Wrench, FlaskConical, MessageCircle, Search,
-  Cloud, RefreshCw, Download, Copy, Smartphone, Check
+  Cloud, RefreshCw, Download, Copy, Smartphone, Check, AlertTriangle
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -97,6 +97,7 @@ export default function DevPanel() {
   const [fbUser, setFbUser]               = useState(() => auth.currentUser);
   const [syncingCloud, setSyncingCloud]   = useState(false);
   const [saveStatus, setSaveStatus]       = useState(() => getSaveStatus());
+  const [cloudSaveWarning, setCloudSaveWarning] = useState("");
   const [aabDialogOpen, setAabDialogOpen] = useState(false);
   const [aabInfo, setAabInfo]             = useState(null);
   const [aabDownloading, setAabDownloading] = useState(false);
@@ -197,6 +198,26 @@ export default function DevPanel() {
 
   useEffect(() => {
     return onAuthStateChanged(auth, (u) => setFbUser(u));
+  }, []);
+
+  useEffect(() => {
+    let lastWarnToastAt = 0;
+    const onWarn = (e) => {
+      const reason = e?.detail?.reason || "تعذر حفظ التعديلات في Firestore حالياً.";
+      setCloudSaveWarning(reason);
+      const now = Date.now();
+      if (now - lastWarnToastAt > 6000) {
+        lastWarnToastAt = now;
+        toast.warning(reason);
+      }
+    };
+    const onOk = () => setCloudSaveWarning("");
+    window.addEventListener("dau_cloud_save_warning", onWarn);
+    window.addEventListener("dau_cloud_save_ok", onOk);
+    return () => {
+      window.removeEventListener("dau_cloud_save_warning", onWarn);
+      window.removeEventListener("dau_cloud_save_ok", onOk);
+    };
   }, []);
 
   const handleSyncCloud = async () => {
@@ -612,12 +633,14 @@ export default function DevPanel() {
               <div className={`w-2 h-2 rounded-full ${
                 saveStatus === "saving" ? "bg-amber-500 animate-pulse" :
                 saveStatus === "error"  ? "bg-red-500" :
+                cloudSaveWarning        ? "bg-amber-500" :
                 saveStatus === "saved"  ? "bg-emerald-500" :
                 "bg-emerald-500/80"
               }`} />
               <span className="hidden sm:inline">
                 {saveStatus === "saving" ? dt.devSaving :
                  saveStatus === "error"  ? dt.devWaitingConnection :
+                 cloudSaveWarning        ? "حفظ محلي فقط" :
                  saveStatus === "saved"  ? dt.devSavedCheck :
                  dt.devAutoSync}
               </span>
@@ -627,6 +650,30 @@ export default function DevPanel() {
 
         {/* Section Content */}
         <div className="flex-1 md:overflow-y-auto p-4 sm:p-6 pb-10">
+          {(cloudSaveWarning || !fbUser || !fbUser.emailVerified) && (
+            <div
+              dir="rtl"
+              className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-1">
+                {cloudSaveWarning ? (
+                  <p className="font-semibold">{cloudSaveWarning}</p>
+                ) : (
+                  <p className="font-semibold">
+                    {!fbUser
+                      ? "تنبيه: أنت داخل بكلمة مرور لوحة المطور فقط دون تسجيل دخول Firebase."
+                      : "تنبيه: بريد حساب Firebase الحالي غير موثّق."}
+                  </p>
+                )}
+                {(!fbUser || !fbUser.emailVerified) && (
+                  <p className="opacity-90">
+                    للحفظ الدائم في Firestore، سجّل الدخول من صفحة الحساب بحساب مشرف موثّق (مثل mstqymm4@gmail.com).
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
           <DevAutoTranslate lang={dt.langCode}>
             <ActiveSection />
           </DevAutoTranslate>

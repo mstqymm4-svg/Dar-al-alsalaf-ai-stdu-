@@ -81,43 +81,53 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
-      - name: Build release bundle (AAB)
-        working-directory: android
-        run: ./gradlew bundleRelease --no-daemon
-
-      - name: Sign AAB with permanent Google Play upload key
+      - name: Prepare Google Play upload keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          AAB_DIR="android/app/build/outputs/bundle/release"
-          AAB_FILE="${AAB_DIR}/app-release.aab"
-
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
             echo "ERROR: Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS)." >&2
             echo "Configure them in GitHub Repository Settings -> Secrets and variables -> Actions." >&2
             exit 1
           fi
-
-          trap 'rm -f "$RUNNER_TEMP/release.keystore"' EXIT
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
           chmod 600 "$RUNNER_TEMP/release.keystore"
-          export KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
-          # Strip any existing signature entries before signing cleanly with jarsigner
-          zip -d "$AAB_FILE" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" || true
+      - name: Build signed release bundle (AAB)
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew bundleRelease --no-daemon --stacktrace
 
-          jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
-            -keystore "$RUNNER_TEMP/release.keystore" \
-            -storepass:env KEYSTORE_PASSWORD -keypass:env KEY_PASS \
-            "$AAB_FILE" "$KEY_ALIAS"
+      - name: Verify signed AAB
+        run: |
+          set -euo pipefail
+          AAB_DIR="android/app/build/outputs/bundle/release"
+          AAB_FILE="${AAB_DIR}/app-release.aab"
 
-          jarsigner -verify "$AAB_FILE"
+          if [ ! -f "$AAB_FILE" ]; then
+            echo "ERROR: Expected signed AAB not found at $AAB_FILE" >&2
+            exit 1
+          fi
+
+          VERIFY_OUT="$(jarsigner -verify "$AAB_FILE")"
+          echo "$VERIFY_OUT"
+          if ! echo "$VERIFY_OUT" | grep -q "jar verified."; then
+            echo "ERROR: AAB signature verification failed (bundle is unsigned or invalid)." >&2
+            exit 1
+          fi
 
           cp "$AAB_FILE" "${AAB_DIR}/dar-al-tawhid.aab"
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Upload signed AAB artifact
         uses: actions/upload-artifact@v4

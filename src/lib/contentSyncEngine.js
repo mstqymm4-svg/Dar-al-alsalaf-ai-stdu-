@@ -270,19 +270,15 @@ export function startContentSyncEngine() {
     initialTimer = setTimeout(triggerInitialSync, 1800);
   }
 
-  // Periodic polling (only while app tab is visible — 1 single Firestore REST bundle read)
-  pollTimer = setInterval(() => {
-    if (navigator.onLine && !document.hidden) {
-      syncAllContent().catch(() => {});
-    }
-  }, POLL_INTERVAL_MS);
+  // Periodic polling removed to preserve daily Firestore read quota;
+  // initial idle sync, realtime snapshot push, online reconnect, and manual sync handle updates.
 
   // Sync immediately when back online
   const handleOnline = () => syncAllContent().catch(() => {});
   window.addEventListener("online", handleOnline);
 
-  // Sync when app/tab regains focus (throttled to at most once every 45 seconds)
-  const RESUME_SYNC_THROTTLE_MS = 45 * 1000;
+  // Sync when app/tab regains focus (throttled to at most once every 15 minutes)
+  const RESUME_SYNC_THROTTLE_MS = 15 * 60 * 1000;
   const handleResumeSync = () => {
     const elapsed = Date.now() - (syncStatus.lastSync || 0);
     if (!document.hidden && navigator.onLine && elapsed > RESUME_SYNC_THROTTLE_MS) {

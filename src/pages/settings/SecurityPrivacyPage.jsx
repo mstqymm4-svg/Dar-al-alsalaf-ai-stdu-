@@ -201,16 +201,15 @@ export default function SecurityPrivacyPage() {
             code === "auth/wrong-password" ||
             code === "auth/invalid-credential"
           ) {
-            errMsg = "كلمة المرور الحالية غير صحيحة.";
+            errMsg = t.securityWrongCurrentPw;
           } else if (code === "auth/weak-password") {
             errMsg = t.securityPasswordMinHint;
           } else if (code === "auth/requires-recent-login") {
-            errMsg = "يرجى إعادة تسجيل الدخول ثم المحاولة مرة أخرى.";
+            errMsg = t.securityRequiresRecentLogin;
           } else if (code === "auth/operation-not-allowed") {
-            errMsg =
-              "مزوّد Email/Password غير مفعّل حاليًا في Firebase Console.";
+            errMsg = t.securityEmailPwDisabled;
           } else if (code === "auth/too-many-requests") {
-            errMsg = "تم تجاوز عدد المحاولات المسموح به. حاول لاحقًا.";
+            errMsg = t.securityTooManyRequests;
           } else if (code === "auth/missing-current-password") {
             errMsg = t.securityEnterCurrentPw;
           }
@@ -369,7 +368,19 @@ export default function SecurityPrivacyPage() {
         return;
       }
 
-      toast.success(t.securityAccountDeletedToast);
+      let requiresRecentLogin = false;
+      try {
+        const fbDeleteRes = await appClient.functions.invoke("deleteAccountRequest", {
+          email: accountEmail,
+        });
+        requiresRecentLogin = Boolean(fbDeleteRes?.data?.requiresRecentLogin);
+      } catch {}
+
+      if (requiresRecentLogin) {
+        toast.warning(t.securityDeleteRequiresRecentLogin);
+      } else {
+        toast.success(t.securityAccountDeletedToast);
+      }
       try {
         localStorage.removeItem("dau_account_email");
         localStorage.removeItem("dau_user_full_name");
@@ -536,19 +547,19 @@ export default function SecurityPrivacyPage() {
               onClick={async () => {
                 const target = String(accountEmail || "").trim();
                 if (!target) {
-                  toast.error("يرجى ربط بريد إلكتروني بحسابك أولاً");
+                  toast.error(t.securityLinkEmailFirst);
                   return;
                 }
                 try {
                   await appClient.auth.requestPasswordReset(target);
-                  toast.success("تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني");
+                  toast.success(t.securityResetEmailSent);
                 } catch {
-                  toast.error("تعذر إرسال رابط إعادة التعيين. تأكد من تفعيل Email/Password في Firebase Console.");
+                  toast.error(t.securityResetEmailFailed);
                 }
               }}
               className="text-xs font-semibold text-primary hover:underline"
             >
-              نسيت كلمة المرور؟ إرسال رابط إعادة التعيين
+              {t.securityForgotPasswordLink}
             </button>
             <button
               type="submit"

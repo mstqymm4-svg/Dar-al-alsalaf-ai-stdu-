@@ -8,6 +8,7 @@ import {
   EmailAuthProvider,
   reauthenticateWithCredential,
   updatePassword,
+  deleteUser,
 } from "firebase/auth";
 import {
   firebaseApp as app,
@@ -425,6 +426,40 @@ async function fetchFirestoreBundleViaRest(timeoutMs = 5500) {
   }
 }
 
+function emitCloudSaveWarning(reason) {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent("dau_cloud_save_warning", { detail: { reason } }));
+  } catch {}
+}
+
+function emitCloudSaveOk() {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent("dau_cloud_save_ok"));
+  } catch {}
+}
+
+function buildCloudWriteWarningMessage(fallback = "") {
+  if (isReadQuotaExceededError(fallback) || isReadQuotaExhausted()) {
+    return "تم بلوغ حد القراءة اليومي في Firestore (HTTP 429) — التعديلات لم تُحفظ سحابياً بعد.";
+  }
+  if (isWriteQuotaExceededError(fallback) || isWriteQuotaExhausted()) {
+    return "تم بلوغ حد الكتابة اليومي في Firestore (HTTP 429) — التعديلات لم تُحفظ سحابياً بعد.";
+  }
+  if (!auth.currentUser) {
+    return "لم يتم تسجيل دخول حساب المشرف في Firebase — كلمة مرور لوحة المطور تفتح الخادم المحلي فقط ولا تحفظ في Firestore.";
+  }
+  if (!auth.currentUser.emailVerified) {
+    return "حساب Firebase الحالي غير موثّق البريد — يرجى تسجيل الدخول بحساب مشرف موثّق للحفظ الدائم في Firestore.";
+  }
+  const f = String(fallback || "").toLowerCase();
+  if (f.includes("permission") || f.includes("403") || f.includes("unauth")) {
+    return "رفضت قواعد Firestore الحفظ (صلاحيات المشرف) — تأكد من تسجيل الدخول بحساب مشرف معتمد.";
+  }
+  return "تعذر حفظ التعديلات في Firestore حالياً — الحفظ محلي مؤقت فقط وقد لا يستمر بعد إعادة التحميل.";
+}
+
 async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
   const url = getFirestoreBundleRestUrl();
   const body = {
@@ -458,16 +493,25 @@ async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
       signal: controller ? controller.signal : undefined,
     });
     if (timer) clearTimeout(timer);
-    if (res.status === 429) {
-      markWriteQuotaExhausted();
-      return { ok: false, quota: true, error: "RESOURCE_EXHAUSTED" };
-    }
     const json = await res.json().catch(() => null);
+    if (res.status === 429) {
+      const errMsg = String(json?.error?.message || "RESOURCE_EXHAUSTED");
+      if (isReadQuotaExceededError(errMsg)) {
+        markReadQuotaExhausted();
+      } else {
+        markWriteQuotaExhausted();
+      }
+      return { ok: false, quota: true, error: errMsg };
+    }
     if (!res.ok) {
       const errStatus = String(json?.error?.status || "").toUpperCase();
       const errMsg = String(json?.error?.message || `HTTP ${res.status}`);
       if (errStatus === "RESOURCE_EXHAUSTED" || isQuotaExceededError(errMsg)) {
-        markWriteQuotaExhausted();
+        if (isReadQuotaExceededError(errMsg)) {
+          markReadQuotaExhausted();
+        } else {
+          markWriteQuotaExhausted();
+        }
         return { ok: false, quota: true, error: errMsg };
       }
       return { ok: false, error: errMsg };
@@ -482,7 +526,7 @@ async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
 
 async function fetchFirestoreCatalogBundle({ force = false } = {}) {
   const now = Date.now();
-  const ttl = force ? 10000 : 60000;
+  const ttl = force ? 30 * 1000 : 10 * 60 * 1000;
   if (_bundleMemCache && _bundleLastRemoteOk && now - _bundleFetchedAt < ttl) {
     return { ok: true, fromRemote: true, bundle: _bundleMemCache };
   }
@@ -2100,13 +2144,16 @@ function createPublicCatalogEntity({
 
       if (bundlePushed) {
         clearPendingCatalogOp(collectionName, item.id);
+        emitCloudSaveOk();
         dispatchChanged();
         return item;
       }
 
+      emitCloudSaveWarning(buildCloudWriteWarningMessage());
+
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
       if (isOnline && !serverRes?.ok && !isWriteQuotaExhausted()) {
-        throw new Error("تعذر حفظ البيانات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
+        throw new Error(buildCloudWriteWarningMessage());
       }
 
       if (serverRes?.ok) {
@@ -2185,13 +2232,16 @@ function createPublicCatalogEntity({
 
       if (bundlePushed) {
         clearPendingCatalogOp(collectionName, updated.id);
+        emitCloudSaveOk();
         dispatchChanged();
         return updated;
       }
 
+      emitCloudSaveWarning(buildCloudWriteWarningMessage());
+
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
       if (isOnline && !serverRes?.ok && !isWriteQuotaExhausted()) {
-        throw new Error("تعذر تحديث البيانات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
+        throw new Error(buildCloudWriteWarningMessage());
       }
 
       if (serverRes?.ok) {
@@ -2260,13 +2310,16 @@ function createPublicCatalogEntity({
         for (const item of sanitizedItems) {
           clearPendingCatalogOp(collectionName, item.id);
         }
+        emitCloudSaveOk();
         dispatchChanged();
         return sanitizedItems;
       }
 
+      emitCloudSaveWarning(buildCloudWriteWarningMessage());
+
       const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
       if (isOnline && !serverRes?.ok && !isWriteQuotaExhausted()) {
-        throw new Error("تعذر حفظ التعديلات في السحابة — تحقق من اتصال الإنترنت وحاول مرة أخرى");
+        throw new Error(buildCloudWriteWarningMessage());
       }
 
       if (serverRes?.ok) {
@@ -2362,8 +2415,8 @@ function createPublicCatalogEntity({
                 }
                 _bundleFetchedAt = Date.now();
                 _bundleLastRemoteOk = true;
+                _bundleRemoteAuthoritative = parsed;
                 writeCachedCatalogBundle(parsed);
-                fetchFromFirestore({ notifyOnDiff: true }).catch(() => {});
                 if (typeof window !== "undefined") {
                   for (const col of ["app_settings", "books", "videos", "video_channels", "social_channels"]) {
                     window.dispatchEvent(new CustomEvent("dau_bundle_remote_updated", { detail: { entity: col } }));
@@ -4312,13 +4365,84 @@ export const appClient = {
 
       if (fnName === "deleteAccountRequest") {
         const user = readCurrentUserProfile();
-        if (user?.email) {
-          const accs = await AccountDataEntity.filter({ account_email: user.email });
-          for (const a of accs) {
-            await AccountDataEntity.delete(a.id);
+        const fbUser = auth.currentUser;
+        const targetEmail = String(
+          payload?.email || user?.email || fbUser?.email || ""
+        )
+          .trim()
+          .toLowerCase();
+
+        if (targetEmail) {
+          try {
+            const accs = await AccountDataEntity.filter({ account_email: targetEmail });
+            for (const a of accs) {
+              await AccountDataEntity.delete(a.id);
+            }
+          } catch {}
+        }
+
+        let firebaseDeleted = false;
+        let requiresRecentLogin = false;
+
+        if (fbUser && isVerifiedUser() && navigator.onLine) {
+          const uid = fbUser.uid;
+          if (canAttemptFirestoreRead() && canAttemptFirestoreWrite()) {
+            const deleteOwnedCollection = async (colName) => {
+              try {
+                const q = query(collection(db, colName), where("ownerUid", "==", uid));
+                const snap = await getDocs(q);
+                for (const d of snap.docs) {
+                  try {
+                    await deleteDoc(doc(db, colName, d.id));
+                  } catch (err) {
+                    if (isQuotaExceededError(err)) {
+                      markWriteQuotaExhausted();
+                      return;
+                    }
+                  }
+                }
+              } catch (err) {
+                if (isQuotaExceededError(err)) {
+                  markReadQuotaExhausted();
+                }
+              }
+            };
+
+            await deleteOwnedCollection("account_data");
+            await deleteOwnedCollection("favorites");
+
+            try {
+              await deleteDoc(doc(db, "users", uid));
+            } catch (err) {
+              if (isQuotaExceededError(err)) {
+                markWriteQuotaExhausted();
+              }
+            }
+          }
+
+          if (canAttemptFirestoreWrite()) {
+            try {
+              await deleteDoc(doc(db, "account_data", sanitizeId(uid, "acc")));
+            } catch (err) {
+              if (isQuotaExceededError(err)) {
+                markWriteQuotaExhausted();
+              }
+            }
           }
         }
-        return { data: { ok: true } };
+
+        if (fbUser) {
+          try {
+            await deleteUser(fbUser);
+            firebaseDeleted = true;
+          } catch (err) {
+            if (err?.code === "auth/requires-recent-login") {
+              requiresRecentLogin = true;
+            }
+          }
+        }
+
+        return { data: { ok: true, firebaseDeleted, requiresRecentLogin } };
       }
 
       return { data: { ok: true } };

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, Sparkles, Youtube, ExternalLink, ChevronLeft } from "lucide-react";
+import { BookOpen, Youtube, ExternalLink, ChevronLeft } from "lucide-react";
 import BookCard from "../components/BookCard";
 import HeroBanner from "../components/HeroBanner";
 import LiveStreamBanner from "../components/LiveStreamBanner";
@@ -137,8 +137,15 @@ export default function Home() {
           <section className="mb-12">
             <div className="flex items-center justify-between mb-5">
               <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-                <span className="w-8 h-8 rounded-lg bg-accent/15 flex items-center justify-center">
-                  <Sparkles className="w-4 h-4 text-accent" />
+                <span className="w-8 h-8 rounded-lg bg-transparent flex items-center justify-center">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                    className="w-6 h-6 text-accent"
+                  >
+                    <path d="M4.25 2H19.75V22H15.75V11.8C15.75 8.5 14.15 6.45 12 4.8C9.85 6.45 8.25 8.5 8.25 11.8V22H4.25V2Z" />
+                  </svg>
                 </span>
                 {t.featuredBooks}
               </h2>

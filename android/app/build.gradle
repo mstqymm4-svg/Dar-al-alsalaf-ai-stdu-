@@ -16,14 +16,17 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def ksPath = System.getenv("KEYSTORE_FILE") ?: "../artifacts/release.keystore"
+    def ksFileCandidate = new File(ksPath)
+    def ksFile = ksFileCandidate.isAbsolute() ? ksFileCandidate : rootProject.file(ksPath)
+    def ksPass = System.getenv("KEYSTORE_PASSWORD")
+    def kAlias = System.getenv("KEY_ALIAS")
+    def kPass = System.getenv("KEY_PASSWORD") ?: ksPass
+    def hasReleaseSigning = ksFile.exists() && ksPass != null && !ksPass.isEmpty() && kAlias != null && !kAlias.isEmpty()
+
     signingConfigs {
-        release {
-            def ksPath = System.getenv("KEYSTORE_FILE") ?: "../artifacts/release.keystore"
-            def ksFile = rootProject.file(ksPath)
-            def ksPass = System.getenv("KEYSTORE_PASSWORD")
-            def kAlias = System.getenv("KEY_ALIAS")
-            def kPass = System.getenv("KEY_PASSWORD") ?: ksPass
-            if (ksFile.exists() && ksPass && kAlias) {
+        if (hasReleaseSigning) {
+            release {
                 storeFile ksFile
                 storePassword ksPass
                 keyAlias kAlias
@@ -33,7 +36,9 @@ android {
     }
     buildTypes {
         release {
-            signingConfig signingConfigs.release
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
