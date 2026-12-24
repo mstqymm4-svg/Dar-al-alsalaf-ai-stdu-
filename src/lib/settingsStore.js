@@ -222,7 +222,7 @@ try {
     localStorage.setItem("devs__dark_fix_v2", "1");
   }
   // Ensure Developer Panel button is shown in the navigation bar by default (user can hide it later from Dev Panel)
-  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__show_dev_nav_v1") !== "1") {
+  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__show_dev_nav_v2") !== "1") {
     localStorage.setItem("devs_show_dev_nav", "true");
     try {
       const rawSaved = localStorage.getItem(SAVED_KEYS_LS);
@@ -232,7 +232,7 @@ try {
         localStorage.setItem(SAVED_KEYS_LS, JSON.stringify(filtered));
       }
     } catch {}
-    localStorage.setItem("devs__show_dev_nav_v1", "1");
+    localStorage.setItem("devs__show_dev_nav_v2", "1");
   }
   // One-time repair if the old buggy default preset saved emerald green/gold dark colors
   if (typeof localStorage !== "undefined" && localStorage.getItem("devs__dark_default_fix_v3") !== "1") {
