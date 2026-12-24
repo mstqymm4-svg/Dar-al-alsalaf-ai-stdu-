@@ -42,6 +42,7 @@ async function startServer() {
     'http://localhost',
     'capacitor://localhost',
     'ionic://localhost',
+    'https://dar-al-tawed.onrender.com',
     'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app',
     'https://ais-dev-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app',
     ...(process.env.APP_URL ? [process.env.APP_URL.trim().replace(/\/+$/, '')] : []),

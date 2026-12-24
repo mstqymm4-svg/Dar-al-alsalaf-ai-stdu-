@@ -73,7 +73,7 @@ jobs:
       - name: Build web app
         run: npm run build
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://dar-al-tawed.onrender.com' }}
 
       - name: Sync Capacitor Android assets
         run: npx cap sync android

@@ -364,7 +364,7 @@ export async function sendVerificationEmailViaGmail(recipientEmail, code) {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin.replace(/\/+$/, '')
-      : 'https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app';
+      : 'https://dar-al-tawed.onrender.com';
   const appLogoUrl = `${origin}/assets/app-logo.png`;
   const subject = `DAR AL TAWHID - Code: ${code}`;
   const plain = [

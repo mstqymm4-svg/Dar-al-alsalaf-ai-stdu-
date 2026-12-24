@@ -9,7 +9,7 @@
 //   requests target the configured production backend URL.
 
 const DEFAULT_REMOTE_API =
-  "https://ais-pre-taxhi5e3sszvdhq5syo3ia-174510247368.europe-west3.run.app";
+  "https://dar-al-tawed.onrender.com";
 
 function detectCapacitorNative() {
   if (typeof window === "undefined") return false;
