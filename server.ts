@@ -3086,7 +3086,7 @@ async function startServer() {
         if (saved?.sha1) return { sha1: saved.sha1, sha256: saved.sha256 || '' };
       } catch {}
     }
-    return { sha1: EXPECTED_PLAY_SHA1, sha256: '' };
+    return { sha1: '', sha256: '' };
   };
 
   // Auto-restore persistent signing keystore if saved previously
