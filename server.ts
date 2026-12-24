@@ -903,27 +903,33 @@ async function startServer() {
   };
 
   let pendingCatalogDiskSerialized: string | null = null;
-  let catalogDiskWriteChain: Promise<void> = Promise.resolve();
-  const enqueueCatalogDiskWrite = (serialized: string) => {
+  let catalogDiskWriteChain: Promise<{ ok: boolean; error?: string }> = Promise.resolve({ ok: true });
+  const enqueueCatalogDiskWrite = (serialized: string): Promise<{ ok: boolean; error?: string }> => {
     pendingCatalogDiskSerialized = serialized;
-    catalogDiskWriteChain = catalogDiskWriteChain.then(async () => {
+    const run = catalogDiskWriteChain.then(async (): Promise<{ ok: boolean; error?: string }> => {
       const payload = pendingCatalogDiskSerialized;
-      if (payload === null) return;
+      if (payload === null) return { ok: true };
       pendingCatalogDiskSerialized = null;
       try {
         await atomicWriteJsonFileAsync(primaryCatalogStorePath, payload);
         try {
           await atomicWriteJsonFileAsync(legacyCatalogStorePath, payload);
         } catch {}
+        return { ok: true };
       } catch (primaryErr: any) {
         console.warn('[catalog-store] Primary async write failed, trying fallback:', primaryErr?.message);
         try {
           await atomicWriteJsonFileAsync(fallbackCatalogStorePath, payload);
+          return { ok: true };
         } catch (fallbackErr: any) {
-          console.error('[catalog-store] Both primary and fallback async writes failed:', fallbackErr?.message);
+          const msg = fallbackErr?.message || primaryErr?.message || 'Disk write failed';
+          console.error('[catalog-store] Both primary and fallback async writes failed:', msg);
+          return { ok: false, error: msg };
         }
       }
     });
+    catalogDiskWriteChain = run.catch((e: any) => ({ ok: false, error: e?.message || 'Disk write failed' }));
+    return run;
   };
 
   const writeLiveCatalogStore = (
@@ -937,7 +943,7 @@ async function startServer() {
     try {
       const serialized = JSON.stringify(store, null, 2);
       liveCatalogCache = store;
-      enqueueCatalogDiskWrite(serialized);
+      enqueueCatalogDiskWrite(serialized).catch(() => {});
       if (catalogChanged) {
         scheduleServerFirestoreBundlePush(store);
       }
@@ -946,6 +952,34 @@ async function startServer() {
       console.error('[catalog-store] Failed serializing catalog store:', serializeErr?.message);
       return { ok: false, error: serializeErr?.message || 'Catalog serialization failed' };
     }
+  };
+
+  const writeLiveCatalogStoreAsync = async (
+    store: LiveCatalogStore,
+    options: { catalogChanged?: boolean } = {}
+  ): Promise<{ ok: boolean; path?: string; error?: string }> => {
+    const catalogChanged = options.catalogChanged !== false;
+    if (catalogChanged) {
+      store.updatedAt = new Date().toISOString();
+    }
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(store, null, 2);
+    } catch (serializeErr: any) {
+      console.error('[catalog-store] Failed serializing catalog store:', serializeErr?.message);
+      return { ok: false, error: serializeErr?.message || 'Catalog serialization failed' };
+    }
+    const prevCache = liveCatalogCache;
+    liveCatalogCache = store;
+    const diskRes = await enqueueCatalogDiskWrite(serialized);
+    if (!diskRes.ok) {
+      liveCatalogCache = prevCache;
+      return { ok: false, error: diskRes.error || 'Failed to persist catalog store to disk' };
+    }
+    if (catalogChanged) {
+      scheduleServerFirestoreBundlePush(store);
+    }
+    return { ok: true, path: primaryCatalogStorePath };
   };
 
   // ─── Contact Us Endpoint (Validates, Saves to DB, and Delivers Email) ───────
@@ -1280,7 +1314,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/delete-account', (req, res) => {
+  app.post('/api/auth/delete-account', async (req, res) => {
     const { email, confirmText } = req.body || {};
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanConfirm = String(confirmText || '').trim().toUpperCase();
@@ -1307,18 +1341,29 @@ async function startServer() {
 
     let deletedRecords = 0;
     if (cleanEmail) {
+      const nextCollections = { ...liveCatalogCache.collections };
       for (const col of targetCollections) {
-        const arr = liveCatalogCache.collections[col];
+        const arr = nextCollections[col];
         if (Array.isArray(arr)) {
           const initialLen = arr.length;
-          liveCatalogCache.collections[col] = arr.filter((item: any) => {
+          nextCollections[col] = arr.filter((item: any) => {
             const itemEmail = getRecordOwnerEmail(item);
             return itemEmail !== cleanEmail;
           });
-          deletedRecords += initialLen - liveCatalogCache.collections[col].length;
+          deletedRecords += initialLen - nextCollections[col].length;
         }
       }
-      writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
+      const nextStore: LiveCatalogStore = {
+        ...liveCatalogCache,
+        collections: nextCollections,
+      };
+      const writeResult = await writeLiveCatalogStoreAsync(nextStore, { catalogChanged: false });
+      if (!writeResult.ok) {
+        return res.status(500).json({
+          ok: false,
+          error: writeResult.error || 'Failed to persist account deletion to disk.',
+        });
+      }
       // Immediately revoke all existing server session tokens for the deleted account
       revokeAllTokensForEmail(cleanEmail);
     }
@@ -1412,7 +1457,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/catalog-store/:collection', (req, res) => {
+  app.post('/api/catalog-store/:collection', async (req, res) => {
     const col = String(req.params.collection || '').trim();
     if (!CATALOG_COLLECTIONS.has(col)) {
       return res.status(400).json({ ok: false, error: 'Unsupported collection' });
@@ -1501,7 +1546,7 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
 
-    const writeResult = writeLiveCatalogStore(nextStore, { catalogChanged: !isPersonal });
+    const writeResult = await writeLiveCatalogStoreAsync(nextStore, { catalogChanged: !isPersonal });
     if (!writeResult.ok) {
       return res.status(500).json({
         ok: false,
@@ -1531,7 +1576,7 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/catalog-store/:collection/:id', (req, res) => {
+  app.delete('/api/catalog-store/:collection/:id', async (req, res) => {
     const col = String(req.params.collection || '').trim();
     const targetId = String(req.params.id || '').trim();
     if (!CATALOG_COLLECTIONS.has(col) || !targetId) {
@@ -1578,7 +1623,7 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
 
-    const writeResult = writeLiveCatalogStore(nextStore, { catalogChanged: !isPersonal });
+    const writeResult = await writeLiveCatalogStoreAsync(nextStore, { catalogChanged: !isPersonal });
     if (!writeResult.ok) {
       return res.status(500).json({
         ok: false,

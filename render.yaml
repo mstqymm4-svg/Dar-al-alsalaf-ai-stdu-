@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
-    startCommand: NODE_ENV=production node server.ts
+    startCommand: NODE_ENV=production ./node_modules/.bin/tsx server.ts
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:

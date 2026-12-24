@@ -4422,6 +4422,8 @@ export const appClient = {
 
         let firebaseDeleted = false;
         let requiresRecentLogin = false;
+        let firebaseDeleteError = "";
+        const firestoreDeleteErrors = [];
 
         if (fbUser && isVerifiedUser() && navigator.onLine) {
           const uid = fbUser.uid;
@@ -4434,6 +4436,7 @@ export const appClient = {
                   try {
                     await deleteDoc(doc(db, colName, d.id));
                   } catch (err) {
+                    firestoreDeleteErrors.push(`${colName}/${d.id}: ${err?.code || err?.message || "delete_failed"}`);
                     if (isQuotaExceededError(err)) {
                       markWriteQuotaExhausted();
                       return;
@@ -4441,6 +4444,7 @@ export const appClient = {
                   }
                 }
               } catch (err) {
+                firestoreDeleteErrors.push(`${colName}: ${err?.code || err?.message || "list_failed"}`);
                 if (isQuotaExceededError(err)) {
                   markReadQuotaExhausted();
                 }
@@ -4453,16 +4457,22 @@ export const appClient = {
             try {
               await deleteDoc(doc(db, "users", uid));
             } catch (err) {
+              firestoreDeleteErrors.push(`users/${uid}: ${err?.code || err?.message || "delete_failed"}`);
               if (isQuotaExceededError(err)) {
                 markWriteQuotaExhausted();
               }
             }
+          } else {
+            firestoreDeleteErrors.push("firestore_quota_or_offline");
           }
 
           if (canAttemptFirestoreWrite()) {
             try {
               await deleteDoc(doc(db, "account_data", sanitizeId(uid, "acc")));
             } catch (err) {
+              if (err?.code !== "not-found") {
+                firestoreDeleteErrors.push(`account_data/${uid}: ${err?.code || err?.message || "delete_failed"}`);
+              }
               if (isQuotaExceededError(err)) {
                 markWriteQuotaExhausted();
               }
@@ -4477,11 +4487,22 @@ export const appClient = {
           } catch (err) {
             if (err?.code === "auth/requires-recent-login") {
               requiresRecentLogin = true;
+            } else {
+              firebaseDeleteError = String(err?.code || err?.message || "firebase_delete_failed");
             }
           }
         }
 
-        return { data: { ok: true, firebaseDeleted, requiresRecentLogin } };
+        const completeOk = !firebaseDeleteError && firestoreDeleteErrors.length === 0;
+        return {
+          data: {
+            ok: completeOk,
+            firebaseDeleted,
+            requiresRecentLogin,
+            firestoreDeleteErrors,
+            firebaseDeleteError,
+          },
+        };
       }
 
       return { data: { ok: true } };

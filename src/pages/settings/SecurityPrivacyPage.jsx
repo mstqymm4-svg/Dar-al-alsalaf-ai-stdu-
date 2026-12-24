@@ -390,21 +390,31 @@ export default function SecurityPrivacyPage() {
 
       let requiresRecentLogin = false;
       let firebaseDeleted = false;
+      let firebaseDeleteError = "";
+      let firestoreDeleteErrors = [];
       try {
         const fbDeleteRes = await appClient.functions.invoke("deleteAccountRequest", {
           email: accountEmail,
         });
         requiresRecentLogin = Boolean(fbDeleteRes?.data?.requiresRecentLogin);
         firebaseDeleted = Boolean(fbDeleteRes?.data?.firebaseDeleted);
-      } catch {}
+        firebaseDeleteError = String(fbDeleteRes?.data?.firebaseDeleteError || "");
+        firestoreDeleteErrors = Array.isArray(fbDeleteRes?.data?.firestoreDeleteErrors)
+          ? fbDeleteRes.data.firestoreDeleteErrors
+          : [];
+      } catch (err) {
+        firebaseDeleteError = String(err?.message || "delete_invoke_failed");
+      }
 
       if (!serverDeleted && !firebaseDeleted && !requiresRecentLogin) {
-        toast.error(serverError || t.securityDeleteFailed);
+        toast.error(firebaseDeleteError || serverError || t.securityDeleteFailed);
         return;
       }
 
       if (requiresRecentLogin) {
         toast.warning(t.securityDeleteRequiresRecentLogin);
+      } else if (firebaseDeleteError || firestoreDeleteErrors.length > 0) {
+        toast.warning(t.securityDeleteFailed);
       } else {
         toast.success(t.securityAccountDeletedToast);
       }

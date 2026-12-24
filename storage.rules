@@ -58,7 +58,7 @@ service firebase.storage {
 
     // User profile avatars & covers: authenticated verified owner read/write/delete, no SVG
     match /users/{userId}/{fileId} {
-      allow read: if true;
+      allow read: if isVerifiedUser() && (request.auth.uid == userId || isAdmin());
       allow create, update: if isVerifiedUser() && request.auth.uid == userId && isSafeImage();
       allow delete: if isVerifiedUser() && (request.auth.uid == userId || isAdmin());
     }
