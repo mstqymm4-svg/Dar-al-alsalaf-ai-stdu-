@@ -95,6 +95,7 @@ export default function DevPanel() {
   const [tabSearch, setTabSearch]         = useState("");
   const [darkMode, setDarkMode]           = useState(() => getThemeState().isDark);
   const [fbUser, setFbUser]               = useState(() => auth.currentUser);
+  const [firebaseSigningIn, setFirebaseSigningIn] = useState(false);
   const [syncingCloud, setSyncingCloud]   = useState(false);
   const [saveStatus, setSaveStatus]       = useState(() => getSaveStatus());
   const [cloudSaveWarning, setCloudSaveWarning] = useState("");
@@ -219,6 +220,26 @@ export default function DevPanel() {
       window.removeEventListener("dau_cloud_save_ok", onOk);
     };
   }, []);
+
+  const handleFirebaseSignIn = async () => {
+    if (firebaseSigningIn) return;
+    setFirebaseSigningIn(true);
+    try {
+      await appClient.auth.signInWithGoogle();
+      const signed = auth.currentUser;
+      setFbUser(signed);
+      if (signed?.emailVerified) {
+        setCloudSaveWarning("");
+        toast.success("تم تسجيل الدخول في Firebase بنجاح — الحفظ الدائم في Firestore مفعّل الآن ✓");
+      } else if (signed) {
+        toast.warning("تم تسجيل الدخول، لكن البريد غير موثّق بعد.");
+      }
+    } catch (err) {
+      toast.error(err?.message || "تعذر تسجيل الدخول بحساب Google حالياً.");
+    } finally {
+      setFirebaseSigningIn(false);
+    }
+  };
 
   const handleSyncCloud = async () => {
     setSyncingCloud(true);
@@ -667,9 +688,25 @@ export default function DevPanel() {
                   </p>
                 )}
                 {(!fbUser || !fbUser.emailVerified) && (
-                  <p className="opacity-90">
-                    للحفظ الدائم في Firestore، سجّل الدخول من صفحة الحساب بحساب مشرف موثّق (مثل mstqymm4@gmail.com).
-                  </p>
+                  <div className="space-y-2 pt-0.5">
+                    <p className="opacity-90">
+                      للحفظ الدائم في Firestore، سجّل الدخول مباشرة بحساب مشرف موثّق في Google (مثل mstqymm4@gmail.com).
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={firebaseSigningIn}
+                      onClick={handleFirebaseSignIn}
+                      className="h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
+                    >
+                      {firebaseSigningIn ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin ml-1.5" />
+                      ) : (
+                        <Cloud className="w-3.5 h-3.5 ml-1.5" />
+                      )}
+                      تسجيل الدخول بـ Google (Firebase)
+                    </Button>
+                  </div>
                 )}
               </div>
             </div>

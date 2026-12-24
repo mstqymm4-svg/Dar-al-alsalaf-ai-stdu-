@@ -441,8 +441,8 @@ function emitCloudSaveOk() {
 }
 
 function buildCloudWriteWarningMessage(fallback = "") {
-  if (isReadQuotaExceededError(fallback) || isReadQuotaExhausted()) {
-    return "تم بلوغ حد القراءة اليومي في Firestore (HTTP 429) — التعديلات لم تُحفظ سحابياً بعد.";
+  if (isReadQuotaExceededError(fallback)) {
+    return "تم بلوغ حد القراءة اليومي في Firestore (HTTP 429) — يتجدد تلقائياً عند منتصف الليل بتوقيت Pacific.";
   }
   if (isWriteQuotaExceededError(fallback) || isWriteQuotaExhausted()) {
     return "تم بلوغ حد الكتابة اليومي في Firestore (HTTP 429) — التعديلات لم تُحفظ سحابياً بعد.";
@@ -456,6 +456,9 @@ function buildCloudWriteWarningMessage(fallback = "") {
   const f = String(fallback || "").toLowerCase();
   if (f.includes("permission") || f.includes("403") || f.includes("unauth")) {
     return "رفضت قواعد Firestore الحفظ (صلاحيات المشرف) — تأكد من تسجيل الدخول بحساب مشرف معتمد.";
+  }
+  if (isReadQuotaExhausted()) {
+    return "تم بلوغ حد القراءة اليومي في Firestore (HTTP 429) — تم حفظ التعديلات على الخادم المحلي فقط حتى يتجدد الحد.";
   }
   return "تعذر حفظ التعديلات في Firestore حالياً — الحفظ محلي مؤقت فقط وقد لا يستمر بعد إعادة التحميل.";
 }
@@ -935,14 +938,13 @@ async function saveToServerCatalogStore(collectionName, item) {
 async function saveBatchToServerCatalogStore(collectionName, items) {
   const payloadItems = Array.isArray(items) ? items.filter(Boolean) : [];
   if (payloadItems.length === 0) return { ok: true, verified: true };
-  if (Date.now() < _serverCatalogStoreUnreachableUntil) {
-    return { ok: false, error: "server store skipped" };
-  }
+  // Never skip admin writes due to a previous read timeout/error
   const urls = getCatalogStoreUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}`);
+  const writeTimeoutMs = IS_NATIVE_APP ? 45000 : 15000;
   let lastErr = "Server save network error";
   for (const url of urls) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), writeTimeoutMs) : null;
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -973,14 +975,13 @@ async function saveBatchToServerCatalogStore(collectionName, items) {
 }
 
 async function deleteFromServerCatalogStore(collectionName, docId) {
-  if (Date.now() < _serverCatalogStoreUnreachableUntil) {
-    return { ok: false, error: "server store skipped" };
-  }
+  // Never skip admin deletes due to a previous read timeout/error
   const urls = getCatalogStoreUrls(`/api/catalog-store/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`);
+  const deleteTimeoutMs = IS_NATIVE_APP ? 45000 : 15000;
   let lastErr = "Server delete network error";
   for (const url of urls) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), deleteTimeoutMs) : null;
     try {
       const res = await fetch(url, {
         method: "DELETE",
@@ -3758,7 +3759,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
 
     onProgress?.({ percent: 5, loaded: 0, total: bytes.length, speedText: "جاري التحضير..." });
 
-    // 1. Primary path: Firebase Storage
+    // 1. Primary path: Firebase Storage (used automatically if Storage is enabled / Blaze plan)
     try {
       const storageRes = await uploadPdfToFirebaseStorage(file, {
         fileId,
@@ -3780,11 +3781,44 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       if (isStorageAuthError(storageErr)) {
         throw new Error("ليس لديك صلاحية رفع الملفات إلى Firebase Storage. تأكد من تسجيل الدخول بحساب مشرف موثّق ونشر ملف storage.rules.");
       }
-      if (isStorageBucketMissingError(storageErr)) {
-        throw new Error("Firebase Storage غير مفعّل بعد على هذا المشروع. تم إيقاف الرفع بأمان لتجنب الحفظ على قرص الخادم المؤقت. يرجى تفعيل Storage ونشر storage.rules من لوحة Firebase أولاً.");
+      if (!isStorageBucketMissingError(storageErr)) {
+        throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
       }
-      throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
+
+      // 2. Free Spark-tier fallback: store validated PDF on server disk via /api/upload-pdf (0 Firestore quota!)
+      onProgress?.({ percent: 35, loaded: 0, total: bytes.length, speedText: "جاري الحفظ على الخادم المجاني..." });
+      const uploadUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
+      const res = await fetch(uploadUrl, {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
+        body: bytes,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        throw new Error("يلزم تسجيل الدخول كمشرف في لوحة المطور لرفع ملف PDF على الخادم.");
+      }
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `تعذر رفع ملف PDF إلى الخادم (HTTP ${res.status}).`);
+      }
+      const refUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
+      await offlineDB.cachePdf(refUrl, buffer, refUrl, safeFileName).catch(() => {});
+      onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
+      return {
+        file_url: refUrl,
+        url: refUrl,
+        status: "uploaded",
+        verified: true,
+        storage: "server_disk",
+        size: bytes.length,
+        warning:
+          "تم حفظ PDF على قرص الخادم المجاني (لأن Firebase Storage غير مفعّل). تنبيه: قد يُمسح الملف عند إعادة تشغيل أو إعادة نشر الخادم المجاني، ولا يعمل في نسخة Google Play إلا إذا رُفع على خادم Render نفسه.",
+      };
     }
+  }
+
+  // Video files: direct binary upload needs Firebase Storage (paid Blaze plan)
+  if (file.type?.startsWith("video/") || /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name || "")) {
+    throw new Error("رفع ملفات الفيديو مباشرة يتطلب تفعيل Firebase Storage (خطة مدفوعة). بدلاً من ذلك الصق رابط YouTube أو رابط فيديو MP4 مباشر مجاناً.");
   }
 
   // Image files: compress to compact Data URL so multiple book covers fit inside the 460KB live catalog bundle document
@@ -3805,7 +3839,12 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
   // Other files (custom fonts, etc.): convert to Data URL and enforce Firestore 500KB field limit
   const dataUrl = await compressImageToDataUrl(file);
   if (dataUrl.length > 460000) {
-    throw new Error("حجم الملف كبير جداً للتخزين السحابي (الحد الأقصى ~320 كيلوبايت)، استخدم ملفاً أصغر أو رابطاً مباشراً");
+    const isFont = /\.(ttf|otf|woff2?)$/i.test(file.name || "") || file.type?.includes("font");
+    throw new Error(
+      isFont
+        ? "حجم ملف الخط يتجاوز الحد المجاني للتخزين السحابي (~320 كيلوبايت). استخدم صيغة WOFF2 مضغوطة أصغر من 320KB أو خطاً من القائمة."
+        : "حجم الملف كبير جداً للتخزين السحابي (الحد الأقصى ~320 كيلوبايت)، استخدم ملفاً أصغر أو رابطاً مباشراً"
+    );
   }
   return { file_url: dataUrl, url: dataUrl };
 }
