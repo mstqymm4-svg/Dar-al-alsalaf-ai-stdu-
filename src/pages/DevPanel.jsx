@@ -857,6 +857,73 @@ export default function DevPanel() {
                     <Download className="w-4 h-4" />
                     {dt.aabDownloadPemBtn}
                   </button>
+                  {aabInfo.hasPersistentKeystore && (
+                    <div className="pt-2 border-t border-emerald-500/20 space-y-2">
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium leading-relaxed">
+                        احفظ نسخة احتياطية من مفتاح الرفع وبياناته في مكان خاص (ولا تشاركهما أو ترفعهما على GitHub أبداً):
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await fetch(apiUrl("/api/download-upload-keystore"), {
+                                cache: "no-store",
+                                headers: getAuthHeaders(),
+                              });
+                              if (!res.ok) throw new Error("تعذر تنزيل ملف المفتاح");
+                              const blob = await res.blob();
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement("a");
+                              a.href = url;
+                              a.download = "release.keystore";
+                              document.body.appendChild(a);
+                              a.click();
+                              setTimeout(() => {
+                                document.body.removeChild(a);
+                                URL.revokeObjectURL(url);
+                              }, 3000);
+                            } catch (err) {
+                              toast.error(err?.message || "تعذر تنزيل ملف المفتاح");
+                            }
+                          }}
+                          className="h-9 rounded-lg border border-emerald-600/40 bg-background hover:bg-emerald-500/10 text-foreground transition-colors flex items-center justify-center gap-1.5 text-[11px] font-bold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          تحميل المفتاح (release.keystore)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await fetch(apiUrl("/api/download-upload-keystore-info"), {
+                                cache: "no-store",
+                                headers: getAuthHeaders(),
+                              });
+                              if (!res.ok) throw new Error("تعذر تنزيل بيانات المفتاح");
+                              const blob = await res.blob();
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement("a");
+                              a.href = url;
+                              a.download = "upload-key-info.txt";
+                              document.body.appendChild(a);
+                              a.click();
+                              setTimeout(() => {
+                                document.body.removeChild(a);
+                                URL.revokeObjectURL(url);
+                              }, 3000);
+                            } catch (err) {
+                              toast.error(err?.message || "تعذر تنزيل بيانات المفتاح");
+                            }
+                          }}
+                          className="h-9 rounded-lg border border-emerald-600/40 bg-background hover:bg-emerald-500/10 text-foreground transition-colors flex items-center justify-center gap-1.5 text-[11px] font-bold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          بيانات المفتاح (كلمة المرور)
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Option B: Upload Original Keystore */}

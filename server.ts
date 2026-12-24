@@ -3267,9 +3267,11 @@ async function startServer() {
       return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
     }
     try {
-      if (fs.existsSync(PERSISTENT_PEM_FILE)) {
+      if (fs.existsSync(PERSISTENT_PEM_FILE) && fs.statSync(PERSISTENT_PEM_FILE).size > 100) {
         res.setHeader('Content-Type', 'application/x-pem-file');
         res.setHeader('Content-Disposition', 'attachment; filename="upload_certificate.pem"');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         return res.sendFile(PERSISTENT_PEM_FILE);
       }
       const foundAab = resolveAabFile();
@@ -3284,12 +3286,68 @@ async function startServer() {
         if (fs.existsSync(PERSISTENT_PEM_FILE) && fs.statSync(PERSISTENT_PEM_FILE).size > 100) {
           res.setHeader('Content-Type', 'application/x-pem-file');
           res.setHeader('Content-Disposition', 'attachment; filename="upload_certificate.pem"');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
           return res.sendFile(PERSISTENT_PEM_FILE);
         }
       }
       return res.status(404).json({ ok: false, error: 'شهادة PEM غير متوفرة' });
     } catch (e: any) {
       return res.status(500).json({ ok: false, error: e?.message || 'تعذر تصدير شهادة PEM' });
+    }
+  });
+
+  // GET /api/download-upload-keystore: Strictly admin-only backup download of the gitignored release.keystore
+  app.get('/api/download-upload-keystore', (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    try {
+      if (!fs.existsSync(PERSISTENT_KEYSTORE_FILE) || fs.statSync(PERSISTENT_KEYSTORE_FILE).size < 100) {
+        return res.status(404).json({ ok: false, error: 'ملف المفتاح غير متوفر' });
+      }
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment; filename="release.keystore"');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.sendFile(PERSISTENT_KEYSTORE_FILE);
+    } catch (e: any) {
+      return res.status(500).json({ ok: false, error: e?.message || 'تعذر تنزيل ملف المفتاح' });
+    }
+  });
+
+  // GET /api/download-upload-keystore-info: Strictly admin-only backup download of alias/password from gitignored metadata
+  app.get('/api/download-upload-keystore-info', (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    try {
+      if (!fs.existsSync(PERSISTENT_KEYSTORE_JSON)) {
+        return res.status(404).json({ ok: false, error: 'بيانات المفتاح غير متوفرة' });
+      }
+      const meta = JSON.parse(fs.readFileSync(PERSISTENT_KEYSTORE_JSON, 'utf-8'));
+      const lines = [
+        'DAR AL TAWHID - Android Upload Key Backup',
+        '==========================================',
+        'Keep this file and release.keystore PRIVATE.',
+        'NEVER commit them to GitHub or share them with anyone.',
+        '',
+        `Keystore file : release.keystore`,
+        `Alias         : ${meta.alias || ''}`,
+        `Store Password: ${meta.keystorePassword || ''}`,
+        `Key Password  : ${meta.keyPassword || meta.keystorePassword || ''}`,
+        `SHA-1         : ${meta.sha1 || ''}`,
+        `SHA-256       : ${meta.sha256 || ''}`,
+        `Created At    : ${meta.createdAt || ''}`,
+        '',
+      ];
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="upload-key-info.txt"');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(lines.join('\n'));
+    } catch (e: any) {
+      return res.status(500).json({ ok: false, error: e?.message || 'تعذر تنزيل بيانات المفتاح' });
     }
   });
 
@@ -3495,13 +3553,15 @@ async function startServer() {
 
   // Android Trusted Web Activity (TWA) Digital Asset Links endpoint
   app.get('/.well-known/assetlinks.json', (_req, res) => {
-    const defaultFingerprint =
-      'C6:2F:2F:85:66:42:D8:64:A7:0B:48:06:B5:93:DC:F4:9D:CD:F6:30:60:28:0C:6B:60:96:BB:0C:51:45:54:9E';
+    const defaultFingerprints = [
+      '94:64:9A:DB:A1:40:4D:33:0E:A3:6C:25:BF:38:32:3F:5E:FF:9D:94:02:51:A2:85:C8:15:9E:81:23:30:96:C5',
+      'C6:2F:2F:85:66:42:D8:64:A7:0B:48:06:B5:93:DC:F4:9D:CD:F6:30:60:28:0C:6B:60:96:BB:0C:51:45:54:9E',
+    ];
     const extraFingerprints = String(process.env.TWA_SHA256_FINGERPRINTS || '')
       .split(',')
       .map((fp) => fp.trim().toUpperCase())
       .filter((fp) => /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/.test(fp));
-    const fingerprints = Array.from(new Set([defaultFingerprint, ...extraFingerprints]));
+    const fingerprints = Array.from(new Set([...defaultFingerprints, ...extraFingerprints]));
 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300');
