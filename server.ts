@@ -3297,60 +3297,6 @@ async function startServer() {
     }
   });
 
-  // GET /api/download-upload-keystore: Strictly admin-only backup download of the gitignored release.keystore
-  app.get('/api/download-upload-keystore', (req, res) => {
-    if (!isAdminRequest(req)) {
-      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
-    }
-    try {
-      if (!fs.existsSync(PERSISTENT_KEYSTORE_FILE) || fs.statSync(PERSISTENT_KEYSTORE_FILE).size < 100) {
-        return res.status(404).json({ ok: false, error: 'ملف المفتاح غير متوفر' });
-      }
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Content-Disposition', 'attachment; filename="release.keystore"');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      return res.sendFile(PERSISTENT_KEYSTORE_FILE);
-    } catch (e: any) {
-      return res.status(500).json({ ok: false, error: e?.message || 'تعذر تنزيل ملف المفتاح' });
-    }
-  });
-
-  // GET /api/download-upload-keystore-info: Strictly admin-only backup download of alias/password from gitignored metadata
-  app.get('/api/download-upload-keystore-info', (req, res) => {
-    if (!isAdminRequest(req)) {
-      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
-    }
-    try {
-      if (!fs.existsSync(PERSISTENT_KEYSTORE_JSON)) {
-        return res.status(404).json({ ok: false, error: 'بيانات المفتاح غير متوفرة' });
-      }
-      const meta = JSON.parse(fs.readFileSync(PERSISTENT_KEYSTORE_JSON, 'utf-8'));
-      const lines = [
-        'DAR AL TAWHID - Android Upload Key Backup',
-        '==========================================',
-        'Keep this file and release.keystore PRIVATE.',
-        'NEVER commit them to GitHub or share them with anyone.',
-        '',
-        `Keystore file : release.keystore`,
-        `Alias         : ${meta.alias || ''}`,
-        `Store Password: ${meta.keystorePassword || ''}`,
-        `Key Password  : ${meta.keyPassword || meta.keystorePassword || ''}`,
-        `SHA-1         : ${meta.sha1 || ''}`,
-        `SHA-256       : ${meta.sha256 || ''}`,
-        `Created At    : ${meta.createdAt || ''}`,
-        '',
-      ];
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="upload-key-info.txt"');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      return res.status(200).send(lines.join('\n'));
-    } catch (e: any) {
-      return res.status(500).json({ ok: false, error: e?.message || 'تعذر تنزيل بيانات المفتاح' });
-    }
-  });
-
   // POST /api/resign-aab: Re-sign the built AAB with the user's original Google Play upload keystore AND save it permanently for all future builds
   app.post('/api/resign-aab', async (req, res) => {
     if (!isAdminRequest(req)) {

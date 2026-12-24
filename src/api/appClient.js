@@ -4077,6 +4077,23 @@ export const appClient = {
     },
 
     async logout(redirectUrl) {
+      let existingToken = "";
+      try {
+        existingToken = String(localStorage.getItem("dau_session_token") || "").trim();
+      } catch {}
+      if (existingToken) {
+        const urls = getApiCandidateUrls("/api/auth/logout");
+        Promise.allSettled(
+          urls.map((url) =>
+            fetch(url, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${existingToken}` },
+              keepalive: true,
+              signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(2500) : undefined,
+            }).catch(() => null)
+          )
+        ).catch(() => {});
+      }
       try {
         localStorage.setItem("dau_logged_out", "true");
         localStorage.removeItem(USER_PROFILE_KEY);

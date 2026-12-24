@@ -56,20 +56,21 @@ const _lastPushedPayloadByEmail = new Map();
  * Returns true on success.
  */
 export async function pushAccountData(user, { force = false } = {}) {
-  if (!user?.email || !navigator.onLine) return false;
+  const rawEmail = typeof user === "string" ? user : user?.email;
+  const emailKey = String(rawEmail || "").trim().toLowerCase();
+  if (!emailKey || emailKey === "guest@local" || !navigator.onLine) return false;
   try {
-    const emailKey = String(user.email).trim().toLowerCase();
     const payload = JSON.stringify({ keys: collectLocalData() });
     if (!force && _lastPushedPayloadByEmail.get(emailKey) === payload) {
       return true;
     }
-    const records = await appClient.entities.AccountData.filter({ account_email: user.email });
+    const records = await appClient.entities.AccountData.filter({ account_email: emailKey });
     if (records.length > 0) {
       if (records[0].data !== payload) {
-        await appClient.entities.AccountData.update(records[0].id, { data: payload });
+        await appClient.entities.AccountData.update(records[0].id, { data: payload, account_email: emailKey });
       }
     } else {
-      await appClient.entities.AccountData.create({ account_email: user.email, data: payload });
+      await appClient.entities.AccountData.create({ account_email: emailKey, data: payload });
     }
     _lastPushedPayloadByEmail.set(emailKey, payload);
     try { localStorage.setItem(LAST_SYNC_KEY, String(Date.now())); } catch {}
@@ -85,9 +86,11 @@ export async function pushAccountData(user, { force = false } = {}) {
  * Returns true when anything was restored (fresh install).
  */
 export async function restoreAccountData(user) {
-  if (!user?.email || !navigator.onLine) return false;
+  const rawEmail = typeof user === "string" ? user : user?.email;
+  const emailKey = String(rawEmail || "").trim().toLowerCase();
+  if (!emailKey || emailKey === "guest@local" || !navigator.onLine) return false;
   try {
-    const records = await appClient.entities.AccountData.filter({ account_email: user.email });
+    const records = await appClient.entities.AccountData.filter({ account_email: emailKey });
     if (!records.length) return false;
     const keys = JSON.parse(records[0].data || "{}").keys || {};
     let restored = 0;

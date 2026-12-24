@@ -221,18 +221,59 @@ try {
     }
     localStorage.setItem("devs__dark_fix_v2", "1");
   }
-  // Ensure Developer Panel button is shown in the navigation bar by default (user can hide it later from Dev Panel)
-  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__show_dev_nav_v2") !== "1") {
+  // Ensure Developer Panel button is shown in the navigation bar (user can hide it later from Dev Panel)
+  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__show_dev_nav_v4") !== "1") {
+    const nowIso = new Date().toISOString();
     localStorage.setItem("devs_show_dev_nav", "true");
     try {
       const rawSaved = localStorage.getItem(SAVED_KEYS_LS);
       const parsedSaved = rawSaved ? JSON.parse(rawSaved) : [];
-      if (Array.isArray(parsedSaved)) {
-        const filtered = parsedSaved.filter((k) => k !== "show_dev_nav");
-        localStorage.setItem(SAVED_KEYS_LS, JSON.stringify(filtered));
+      const nextSaved = Array.isArray(parsedSaved) ? parsedSaved : [];
+      if (!nextSaved.includes("show_dev_nav")) nextSaved.push("show_dev_nav");
+      localStorage.setItem(SAVED_KEYS_LS, JSON.stringify(nextSaved));
+    } catch {}
+    try {
+      const rawTs = localStorage.getItem("devs__key_ts");
+      const parsedTs = rawTs && !rawTs.startsWith("[") ? JSON.parse(rawTs) : {};
+      const nextTs = parsedTs && typeof parsedTs === "object" ? parsedTs : {};
+      nextTs.show_dev_nav = nowIso;
+      localStorage.setItem("devs__key_ts", JSON.stringify(nextTs));
+    } catch {}
+    try {
+      const rawDirty = localStorage.getItem(DIRTY_KEYS_LS);
+      const parsedDirty = rawDirty ? JSON.parse(rawDirty) : {};
+      if (parsedDirty && typeof parsedDirty === "object" && !Array.isArray(parsedDirty) && "show_dev_nav" in parsedDirty) {
+        delete parsedDirty.show_dev_nav;
+        if (Object.keys(parsedDirty).length === 0) {
+          localStorage.removeItem(DIRTY_KEYS_LS);
+        } else {
+          localStorage.setItem(DIRTY_KEYS_LS, JSON.stringify(parsedDirty));
+        }
+      }
+    } catch {}
+    try {
+      const rawBundle = localStorage.getItem("dau_live_catalog_bundle_cache_v1");
+      if (rawBundle) {
+        const parsedBundle = JSON.parse(rawBundle);
+        const appSettings = parsedBundle?.collections?.app_settings;
+        if (Array.isArray(appSettings)) {
+          let updated = false;
+          parsedBundle.collections.app_settings = appSettings.map((item) => {
+            if (item && (item.setting_key === "show_dev_nav" || item.id === "show_dev_nav")) {
+              updated = true;
+              return { ...item, setting_value: "true", updated_date: nowIso };
+            }
+            return item;
+          });
+          if (updated) {
+            localStorage.setItem("dau_live_catalog_bundle_cache_v1", JSON.stringify(parsedBundle));
+          }
+        }
       }
     } catch {}
     localStorage.setItem("devs__show_dev_nav_v2", "1");
+    localStorage.setItem("devs__show_dev_nav_v3", "1");
+    localStorage.setItem("devs__show_dev_nav_v4", "1");
   }
   // One-time repair if the old buggy default preset saved emerald green/gold dark colors
   if (typeof localStorage !== "undefined" && localStorage.getItem("devs__dark_default_fix_v3") !== "1") {
@@ -443,7 +484,7 @@ async function dbSet(key, value, previousValue, userEmail) {
     }
     return true;
   } catch (e) {
-    console.error("Failed saving setting:", key, e?.message);
+    console.warn("Failed saving setting:", key, e?.message);
     return false;
   }
 }
@@ -719,7 +760,7 @@ function flushSave(key) {
 }
 
 /** Immediately flush every pending debounced setting and dirty key, awaiting all persistent saves */
-export async function flushAllPendingSettings() {
+export async function flushAllPendingSettings({ silent = false } = {}) {
   const dirty = readDirtyMap();
   Object.entries(dirty).forEach(([k, v]) => {
     if (USER_LOCAL_PREF_KEYS.has(k) || isVisitorLocalThemeChange(k)) {
@@ -759,6 +800,7 @@ export async function flushAllPendingSettings() {
     }
     emitStatus("saving");
     let batchOk = false;
+    let batchErrorMessage = "";
     try {
       const savedList = await entities.AppSettings.batchUpdate(batchEntries);
       if (Array.isArray(savedList)) {
@@ -770,14 +812,26 @@ export async function flushAllPendingSettings() {
       }
       batchOk = true;
     } catch (e) {
-      console.error("Batch settings save failed, falling back to per-key save:", e?.message);
-      // Fallback: save individually
-      const fallbackResults = await Promise.all(
-        batchEntries.map((entry) =>
-          dbSet(entry.setting_key, entry.setting_value, entry.previous_value, entry.changed_by)
-        )
-      );
-      batchOk = fallbackResults.every(Boolean);
+      batchErrorMessage = String(e?.message || "");
+      const isAuthMissing =
+        batchErrorMessage.includes("لم يتم تسجيل دخول") ||
+        batchErrorMessage.includes("صلاحيات المشرف") ||
+        batchErrorMessage.includes("401");
+      if (isAuthMissing) {
+        // Admin is not authenticated in Firebase/server yet — keep dirty keys queued without spamming errors
+        batchOk = false;
+      } else {
+        if (!silent) {
+          console.warn("Batch settings save failed, falling back to per-key save:", batchErrorMessage);
+        }
+        // Fallback: save individually
+        const fallbackResults = await Promise.all(
+          batchEntries.map((entry) =>
+            dbSet(entry.setting_key, entry.setting_value, entry.previous_value, entry.changed_by)
+          )
+        );
+        batchOk = fallbackResults.every(Boolean);
+      }
     }
 
     if (batchOk) {
@@ -802,7 +856,10 @@ export async function flushAllPendingSettings() {
     return {
       ok: failedKeys.length === 0,
       failedKeys,
-      error: failedKeys.length > 0 ? `Failed to persist keys: ${failedKeys.join(", ")}` : undefined,
+      error:
+        failedKeys.length > 0
+          ? batchErrorMessage || `Failed to persist keys: ${failedKeys.join(", ")}`
+          : undefined,
     };
   }
 
@@ -826,7 +883,7 @@ export async function flushAllPendingSettings() {
 if (typeof window !== "undefined") {
   const flushOnLeave = () => {
     if (Object.keys(_pendingSaves).length > 0 || Object.keys(readDirtyMap()).length > 0) {
-      flushAllPendingSettings().catch(() => {});
+      flushAllPendingSettings({ silent: true }).catch(() => {});
     }
   };
   window.addEventListener("pagehide", flushOnLeave);
@@ -1023,7 +1080,7 @@ export async function loadSettings(userEmail) {
   }
 
   if (Object.keys(readDirtyMap()).length > 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) {
-    flushAllPendingSettings().catch(() => {});
+    flushAllPendingSettings({ silent: true }).catch(() => {});
   }
 
   return _cache;

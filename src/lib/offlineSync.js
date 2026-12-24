@@ -449,16 +449,26 @@ export async function getBook(id) {
  */
 export async function getFavoriteIds(userEmail) {
   if (!userEmail) return [];
+  const normEmail = String(userEmail).trim().toLowerCase();
 
-  const localIds = await db.getLocalFavoriteIds().catch(() => []);
-  const lastAt = _favReconcileAtByEmail.get(userEmail) || 0;
-  if (isOnline() && Date.now() - lastAt > FAV_RECONCILE_TTL_MS) {
-    _favReconcileAtByEmail.set(userEmail, Date.now());
-    entities.Favorite.filter({ user_email: userEmail })
+  const allLocalFavs = await db.getLocalFavorites().catch(() => []);
+  const localIds = allLocalFavs
+    .filter((f) => {
+      if (!f?.bookId) return false;
+      const owner = String(f.userEmail || "").trim().toLowerCase();
+      if (!owner) return normEmail === "guest@local";
+      return owner === normEmail;
+    })
+    .map((f) => f.bookId);
+
+  const lastAt = _favReconcileAtByEmail.get(normEmail) || 0;
+  if (normEmail !== "guest@local" && isOnline() && Date.now() - lastAt > FAV_RECONCILE_TTL_MS) {
+    _favReconcileAtByEmail.set(normEmail, Date.now());
+    entities.Favorite.filter({ user_email: normEmail })
       .then(async (favs) => {
         const ids = favs.map((f) => f.book_id);
         for (const id of ids) {
-          if (!localIds.includes(id)) await db.saveLocalFavorite(id, userEmail).catch(() => {});
+          if (!localIds.includes(id)) await db.saveLocalFavorite(id, normEmail).catch(() => {});
         }
       })
       .catch(() => {});
