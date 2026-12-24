@@ -3208,7 +3208,7 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {})
     const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
     for (const diskUrl of candidateUrls) {
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 35000) : null;
       try {
         const diskRes = await fetch(diskUrl, { signal: controller ? controller.signal : undefined });
         if (timer) clearTimeout(timer);

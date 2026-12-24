@@ -258,7 +258,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
       const candidateUrls = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`);
       for (const diskUrl of candidateUrls) {
         const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 25000) : null;
         try {
           const headResp = await fetch(diskUrl, {
             method: "HEAD",

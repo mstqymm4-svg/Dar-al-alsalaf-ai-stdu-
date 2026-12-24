@@ -107,10 +107,11 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
   else if (cleanPath === "/send-contact-message") cleanPath = "/api/send-contact-message";
 
   const candidateUrls = getApiCandidateUrls(cleanPath);
-  const effectiveTimeoutMs = IS_NATIVE_APP ? Math.max(timeoutMs, 15000) : Math.max(timeoutMs, 12000);
+  const effectiveTimeoutMs = IS_NATIVE_APP
+    ? Math.max(timeoutMs, 65000)
+    : Math.max(timeoutMs, 25000);
 
-  let lastError = null;
-  for (const url of candidateUrls) {
+  const attemptFetch = async (url) => {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), effectiveTimeoutMs) : null;
     try {
@@ -123,15 +124,28 @@ export async function fetchApiJson(path, options = {}, timeoutMs = 12000) {
       if (timer) clearTimeout(timer);
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       if (!contentType.includes("application/json")) {
-        lastError = new Error(`NON_JSON_RESPONSE_${res.status}`);
-        continue;
+        return { retryable: res.status === 502 || res.status === 503 || res.status === 504, error: new Error(`NON_JSON_RESPONSE_${res.status}`) };
       }
       const data = await res.json();
       return { ok: res.ok, status: res.status, data };
     } catch (err) {
       if (timer) clearTimeout(timer);
-      lastError = err;
+      return { retryable: false, error: err };
     }
+  };
+
+  let lastError = null;
+  for (const url of candidateUrls) {
+    let result = await attemptFetch(url);
+    if (result.retryable) {
+      // Wait briefly for Render free-tier cold-start wake-up and retry once
+      await new Promise((r) => setTimeout(r, 4000));
+      result = await attemptFetch(url);
+    }
+    if (!result.error) {
+      return { ok: result.ok, status: result.status, data: result.data };
+    }
+    lastError = result.error;
   }
   throw lastError || new Error("SERVER_UNREACHABLE");
 }

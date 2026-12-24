@@ -348,33 +348,60 @@ export default function SecurityPrivacyPage() {
 
     setDeletingAccount(true);
     try {
-      const res = await fetch(apiUrl("/api/auth/delete-account"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Session-Token": getStoredSessionToken(),
-          "X-Device-Session-Id": sessionId,
-        },
-        body: JSON.stringify({
-          email: accountEmail,
-          confirmText: cleanConfirm,
-          sessionId,
-          sessionToken: getStoredSessionToken(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
-        toast.error(data.error || t.securityDeleteFailed);
+      let serverDeleted = false;
+      let serverError = "";
+      let serverStatus = 0;
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 65000) : null;
+      try {
+        const res = await fetch(apiUrl("/api/auth/delete-account"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Session-Token": getStoredSessionToken(),
+            "X-Device-Session-Id": sessionId,
+          },
+          body: JSON.stringify({
+            email: accountEmail,
+            confirmText: cleanConfirm,
+            sessionId,
+            sessionToken: getStoredSessionToken(),
+          }),
+          signal: controller ? controller.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        serverStatus = res.status;
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          serverDeleted = true;
+        } else {
+          serverError = data.error || "";
+        }
+      } catch {
+        if (timer) clearTimeout(timer);
+        toast.error(t.securityNetworkError);
+        return;
+      }
+
+      if (!serverDeleted && serverStatus !== 401) {
+        toast.error(serverError || t.securityDeleteFailed);
         return;
       }
 
       let requiresRecentLogin = false;
+      let firebaseDeleted = false;
       try {
         const fbDeleteRes = await appClient.functions.invoke("deleteAccountRequest", {
           email: accountEmail,
         });
         requiresRecentLogin = Boolean(fbDeleteRes?.data?.requiresRecentLogin);
+        firebaseDeleted = Boolean(fbDeleteRes?.data?.firebaseDeleted);
       } catch {}
+
+      if (!serverDeleted && !firebaseDeleted && !requiresRecentLogin) {
+        toast.error(serverError || t.securityDeleteFailed);
+        return;
+      }
 
       if (requiresRecentLogin) {
         toast.warning(t.securityDeleteRequiresRecentLogin);
