@@ -95,7 +95,7 @@ export const DEFAULT_SETTINGS = {
   app_lang:          "ar",
   dark_mode:         "true",
   theme_mode:        "dark",  // light | dark | auto
-  show_dev_nav:      "true",
+  show_dev_nav:      "false",
   categories:        "[\"القرآن وعلومه\",\"الحديث الشريف\",\"الفقه الإسلامي\",\"السيرة النبوية\",\"العقيدة\",\"التزكية والرقائق\",\"التاريخ الإسلامي\",\"أخرى\",\"أردو\"]",
   offline_mode:      "true",
   // Contact page
@@ -221,10 +221,10 @@ try {
     }
     localStorage.setItem("devs__dark_fix_v2", "1");
   }
-  // Ensure Developer Panel button is shown in the navigation bar (user can hide it later from Dev Panel)
-  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__show_dev_nav_v4") !== "1") {
+  // Hide Developer Panel button from navigation bar by default (user can still open /dev directly or re-enable in Dev Panel)
+  if (typeof localStorage !== "undefined" && localStorage.getItem("devs__hide_dev_nav_v5") !== "1") {
     const nowIso = new Date().toISOString();
-    localStorage.setItem("devs_show_dev_nav", "true");
+    localStorage.setItem("devs_show_dev_nav", "false");
     try {
       const rawSaved = localStorage.getItem(SAVED_KEYS_LS);
       const parsedSaved = rawSaved ? JSON.parse(rawSaved) : [];
@@ -261,7 +261,7 @@ try {
           parsedBundle.collections.app_settings = appSettings.map((item) => {
             if (item && (item.setting_key === "show_dev_nav" || item.id === "show_dev_nav")) {
               updated = true;
-              return { ...item, setting_value: "true", updated_date: nowIso };
+              return { ...item, setting_value: "false", updated_date: nowIso };
             }
             return item;
           });
@@ -274,6 +274,7 @@ try {
     localStorage.setItem("devs__show_dev_nav_v2", "1");
     localStorage.setItem("devs__show_dev_nav_v3", "1");
     localStorage.setItem("devs__show_dev_nav_v4", "1");
+    localStorage.setItem("devs__hide_dev_nav_v5", "1");
   }
   // One-time repair if the old buggy default preset saved emerald green/gold dark colors
   if (typeof localStorage !== "undefined" && localStorage.getItem("devs__dark_default_fix_v3") !== "1") {

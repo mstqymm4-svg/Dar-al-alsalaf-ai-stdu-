@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import dns from 'dns';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart } from './server/otpManager.ts';
+import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart, hasMailTransportConfigured } from './server/otpManager.ts';
 import { logAuditEvent, getRecentAuditLogs, isAuditLogReady } from './server/auditLogger.ts';
 import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
 
@@ -560,9 +560,7 @@ async function startServer() {
 
   // Health check endpoint (non-secret operational status)
   app.get('/api/health', (_req, res) => {
-    const smtpConfigured = Boolean(
-      (process.env.SMTP_PASS || '').trim() || (process.env.GMAIL_APP_PASSWORD || '').trim()
-    );
+    const smtpConfigured = hasMailTransportConfigured();
     let storageWritable = false;
     try {
       const targetDir = path.join(__dirname, 'data-export', 'books_storage');

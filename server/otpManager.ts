@@ -317,6 +317,144 @@ function getSmtpCandidates(): SmtpCandidate[] {
   return list;
 }
 
+function getHttpsEmailProviders(): string[] {
+  const providers: string[] = [];
+  const webhookUrl = (process.env.EMAIL_WEBHOOK_URL || '').trim();
+  if (/^https:\/\/.+/i.test(webhookUrl)) providers.push('email-webhook');
+  if ((process.env.RESEND_API_KEY || '').trim()) providers.push('resend');
+  if ((process.env.BREVO_API_KEY || '').trim()) providers.push('brevo');
+  return providers;
+}
+
+export function hasMailTransportConfigured(): boolean {
+  return getHttpsEmailProviders().length > 0 || getSmtpCandidates().length > 0;
+}
+
+async function sendMailViaHttpsProviders(options: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  replyTo?: string;
+}): Promise<{ ok: boolean; sender?: string; error?: string }> {
+  let lastError = 'No HTTPS email provider configured.';
+
+  // 1. Custom HTTPS Webhook (e.g. Google Apps Script Web App on user's Gmail — port 443)
+  const webhookUrl = (process.env.EMAIL_WEBHOOK_URL || '').trim();
+  if (/^https:\/\/.+/i.test(webhookUrl)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const webhookSecret = (process.env.EMAIL_WEBHOOK_SECRET || '').trim();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (webhookSecret) headers['X-Webhook-Secret'] = webhookSecret;
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          to: options.to,
+          subject: options.subject,
+          text: options.text,
+          html: options.html,
+          replyTo: options.replyTo || OFFICIAL_EMAIL,
+          fromName: 'DAR AL TAWHID',
+          secret: webhookSecret || undefined,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const raw = await res.text();
+      let parsed: any = null;
+      try { parsed = JSON.parse(raw); } catch {}
+      if (res.ok && parsed?.ok !== false && parsed?.success !== false) {
+        console.log(`[OTP Service] Email delivered via HTTPS webhook to ${options.to}`);
+        return { ok: true, sender: OFFICIAL_EMAIL };
+      }
+      lastError = parsed?.error || `Webhook HTTP ${res.status}`;
+    } catch (err: any) {
+      clearTimeout(timer);
+      lastError = err?.message || 'Webhook delivery failed';
+    }
+    console.warn(`[OTP Service] HTTPS webhook failed: ${lastError}`);
+  }
+
+  // 2. Resend HTTPS API (port 443)
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (resendKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const fromAddr = (process.env.RESEND_FROM || '').trim() || 'DAR AL TAWHID <onboarding@resend.dev>';
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddr,
+          to: [options.to],
+          subject: options.subject,
+          text: options.text,
+          html: options.html,
+          reply_to: options.replyTo || OFFICIAL_EMAIL,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.id) {
+        console.log(`[OTP Service] Email delivered via Resend API to ${options.to}`);
+        return { ok: true, sender: fromAddr };
+      }
+      lastError = data?.message || data?.error || `Resend HTTP ${res.status}`;
+    } catch (err: any) {
+      clearTimeout(timer);
+      lastError = err?.message || 'Resend API failed';
+    }
+    console.warn(`[OTP Service] Resend API failed: ${lastError}`);
+  }
+
+  // 3. Brevo HTTPS API (port 443)
+  const brevoKey = (process.env.BREVO_API_KEY || '').trim();
+  if (brevoKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const fromEmail = normalizeSmtpEmail(process.env.BREVO_FROM_EMAIL || OFFICIAL_EMAIL);
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: 'DAR AL TAWHID', email: fromEmail },
+          to: [{ email: options.to }],
+          subject: options.subject,
+          textContent: options.text,
+          htmlContent: options.html,
+          replyTo: { email: options.replyTo || OFFICIAL_EMAIL },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok) {
+        console.log(`[OTP Service] Email delivered via Brevo API to ${options.to}`);
+        return { ok: true, sender: fromEmail };
+      }
+      lastError = data?.message || `Brevo HTTP ${res.status}`;
+    } catch (err: any) {
+      clearTimeout(timer);
+      lastError = err?.message || 'Brevo API failed';
+    }
+    console.warn(`[OTP Service] Brevo API failed: ${lastError}`);
+  }
+
+  return { ok: false, error: lastError };
+}
+
 async function sendMailWithFailover(options: {
   to: string;
   subject: string;
@@ -324,9 +462,15 @@ async function sendMailWithFailover(options: {
   html: string;
   replyTo?: string;
 }): Promise<{ ok: boolean; sender?: string; error?: string }> {
+  // Try HTTPS-443 email providers first (never blocked by Render Free Tier or cloud firewalls)
+  if (getHttpsEmailProviders().length > 0) {
+    const httpsRes = await sendMailViaHttpsProviders(options);
+    if (httpsRes.ok) return httpsRes;
+  }
+
   const candidates = getSmtpCandidates();
   if (candidates.length === 0) {
-    return { ok: false, error: 'Missing SMTP credentials in environment variables.' };
+    return { ok: false, error: 'Missing SMTP/HTTPS email credentials in environment variables.' };
   }
 
   let lastError = 'Unknown SMTP error';
@@ -489,12 +633,13 @@ async function sendMailViaGmailOAuthToken(
 }
 
 export function logSmtpStatusOnStart() {
+  const httpsProviders = getHttpsEmailProviders();
   const candidates = getSmtpCandidates();
-  if (candidates.length === 0) {
-    console.warn('[OTP Service] WARNING: SMTP_PASS / GMAIL_APP_PASSWORD not configured in environment. Email OTP & contact email delivery will return 503 until SMTP credentials are set.');
+  if (httpsProviders.length === 0 && candidates.length === 0) {
+    console.warn('[OTP Service] WARNING: No HTTPS email provider or SMTP credentials configured. Email OTP & contact delivery will return 503 until configured.');
   } else {
     console.log(
-      `[OTP Service] Startup check OK — ${candidates.length} Gmail SMTP account(s) ready (host: smtp.gmail.com, port: 465, secure: true)`
+      `[OTP Service] Startup check OK — HTTPS providers: [${httpsProviders.join(', ') || 'none'}], Gmail SMTP account(s): ${candidates.length}`
     );
   }
 }
@@ -659,7 +804,7 @@ export async function sendOtp(email: string, clientIp: string, gmailAccessToken?
   }
 
   if (!sendRes.ok) {
-    const isMissingCreds = getSmtpCandidates().length === 0;
+    const isMissingCreds = !hasMailTransportConfigured();
     return {
       status: 503,
       data: {
