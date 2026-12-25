@@ -113,13 +113,16 @@ jobs:
 
           if [ ! -f "$AAB_FILE" ]; then
             echo "ERROR: Expected signed AAB not found at $AAB_FILE" >&2
+            ls -la "$AAB_DIR" 2>&1 || true
             exit 1
           fi
 
-          VERIFY_OUT="$(jarsigner -verify "$AAB_FILE")"
+          VERIFY_EXIT=0
+          VERIFY_OUT="$(jarsigner -verify "$AAB_FILE" 2>&1)" || VERIFY_EXIT=$?
           echo "$VERIFY_OUT"
-          if ! echo "$VERIFY_OUT" | grep -q "jar verified."; then
-            echo "ERROR: AAB signature verification failed (bundle is unsigned or invalid)." >&2
+          if [ "$VERIFY_EXIT" -ne 0 ] || ! grep -q "jar verified." <<< "$VERIFY_OUT"; then
+            echo "ERROR: AAB signature verification failed (exit=${VERIFY_EXIT})." >&2
+            ls -lh "$AAB_FILE" 2>&1 || true
             exit 1
           fi
 
