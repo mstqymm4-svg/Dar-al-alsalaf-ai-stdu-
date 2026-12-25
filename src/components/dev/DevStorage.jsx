@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
 import { appClient } from "@/api/appClient";
-import { HardDrive, BookOpen, Image, FileText, RefreshCw, Trash2, Database, ShieldCheck, Loader2 } from "lucide-react";
+import { HardDrive, BookOpen, Image, FileText, RefreshCw, Trash2, Database, ShieldCheck, Loader2, Cloud, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { getStorageEstimate, clearAllCache, formatBytes } from "@/lib/offlineDB";
+import { apiUrl } from "@/lib/apiBase";
 
 export default function DevStorage() {
   const [books, setBooks] = useState([]);
@@ -12,8 +13,19 @@ export default function DevStorage() {
   const [estLoading, setEstLoading] = useState(false);
   const [persisted, setPersisted] = useState(null);
   const [clearing, setClearing] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState(null);
+  const [cloudLoading, setCloudLoading] = useState(false);
 
-  useEffect(() => { loadData(); loadEstimate(); checkPersist(); }, []);
+  useEffect(() => { loadData(); loadEstimate(); checkPersist(); loadCloudStatus(); }, []);
+
+  const loadCloudStatus = async () => {
+    setCloudLoading(true);
+    try {
+      const res = await fetch(apiUrl("/api/storage/status"));
+      if (res.ok) setCloudStatus(await res.json());
+    } catch {}
+    setCloudLoading(false);
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -76,6 +88,74 @@ export default function DevStorage() {
 
   return (
     <div className="space-y-5" dir="rtl">
+      {/* Free Cloud Storage & Large Files Architecture */}
+      <div className="bg-card border border-border rounded-2xl p-5 space-y-3.5">
+        <div className="flex items-center justify-between">
+          <h3 className="font-bold text-sm flex items-center gap-2">
+            <Cloud className="w-4 h-4 text-primary" /> التخزين السحابي المجاني والملفات الكبيرة
+          </h3>
+          <button onClick={loadCloudStatus} className="p-1.5 rounded-lg hover:bg-muted transition-colors" title="تحديث الحالة">
+            <RefreshCw className={`w-3.5 h-3.5 text-muted-foreground ${cloudLoading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+
+        <div className="space-y-2 text-xs">
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span className="font-semibold">تعديلات لوحة المطور السحابية</span>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل (تقسيم غير محدود)</span>
+          </div>
+
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span className="font-semibold">كتب PDF داخل Firestore المجاني</span>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">حتى 15 ميجا لكل كتاب</span>
+          </div>
+
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div className="flex items-center gap-2">
+              {cloudStatus?.providers?.supabase ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
+              )}
+              <span className="font-semibold">Supabase Storage (1 جيجا مجاني للفيديوهات والكتب الكبيرة)</span>
+            </div>
+            <span className={`text-[11px] font-bold ${cloudStatus?.providers?.supabase ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+              {cloudStatus?.providers?.supabase ? `مفعّل ✓ (حتى ${Math.round((cloudStatus?.limits?.supabaseMaxBytes || 52428800) / (1024 * 1024))} ميجا)` : "بانتظار الربط المجاني"}
+            </span>
+          </div>
+
+          {cloudStatus?.providers?.githubReleases && (
+            <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="font-semibold">GitHub Releases (ملفات حتى {Math.round((cloudStatus?.limits?.githubMaxBytes || 104857600) / (1024 * 1024))} ميجا)</span>
+              </div>
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل ✓</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span className="font-semibold">محوّل روابط Google Drive / Dropbox / Archive</span>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">يعمل تلقائياً ✓</span>
+          </div>
+        </div>
+
+        {!cloudStatus?.providers?.supabase && (
+          <p className="text-[11px] text-muted-foreground leading-relaxed bg-amber-500/5 border border-amber-500/20 rounded-xl p-3">
+            لتفعيل رفع الفيديوهات والكتب الكبيرة (أكثر من 15 ميجا) مجاناً بدون بطاقة: أنشئ مشروعاً مجانياً في <strong>supabase.com</strong> ثم أضف متغيري <code dir="ltr">SUPABASE_URL</code> و <code dir="ltr">SUPABASE_SERVICE_ROLE_KEY</code> في إعدادات البيئة على Render.
+          </p>
+        )}
+      </div>
+
       {/* Device storage management (offline) */}
       <div className="bg-card border border-border rounded-2xl p-5 space-y-4">
         <div className="flex items-center justify-between">

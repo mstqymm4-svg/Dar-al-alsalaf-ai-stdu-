@@ -590,6 +590,10 @@ async function startServer() {
         devPasswordConfigured: isDevPasswordConfigured(),
         firebaseConfigured: Boolean(getFirebaseWebApiKey()),
         storageWritable,
+        cloudMediaStorage: {
+          supabase: Boolean((process.env.SUPABASE_URL || '').trim() && (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()),
+          githubReleases: Boolean((process.env.GITHUB_STORAGE_TOKEN || '').trim() && (process.env.GITHUB_STORAGE_REPO || '').trim()),
+        },
         catalogLoaded: Boolean(liveCatalogCache?.collections),
         auditLogReady: isAuditLogReady(),
       },
@@ -788,15 +792,20 @@ async function startServer() {
     return serialized;
   };
 
-  // Push compact catalog bundle (1 single Firestore document: app_settings/set___live_catalog_bundle__)
-  // via direct Firestore REST API v1 so Android/Google Play and all secondary devices receive edits reliably!
-  const getServerFirestoreBundleRestUrl = () => {
+  const getServerFirestoreAppSettingsDocUrl = (docId: string) => {
     const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf-8');
     const cfg = JSON.parse(cfgRaw);
     const projectId = encodeURIComponent(cfg.projectId || '');
     const databaseId = encodeURIComponent(cfg.firestoreDatabaseId || '(default)');
     const apiKey = encodeURIComponent(cfg.apiKey || '');
-    return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/app_settings/set___live_catalog_bundle__?key=${apiKey}`;
+    return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/app_settings/${encodeURIComponent(docId)}?key=${apiKey}`;
+  };
+
+  const getServerFirestoreBundleRestUrl = () => getServerFirestoreAppSettingsDocUrl('set___live_catalog_bundle__');
+
+  const isInternalLiveSettingRecord = (x: any) => {
+    const k = String(x?.setting_key || x?.id || '');
+    return k.startsWith('__live_') || k.startsWith('set___live_');
   };
 
   let bundlePushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -805,18 +814,18 @@ async function startServer() {
     bundlePushTimer = setTimeout(async () => {
       bundlePushTimer = null;
       try {
+        const authToken =
+          cachedAdminFirebaseToken.token && Date.now() < cachedAdminFirebaseToken.expiresAt
+            ? cachedAdminFirebaseToken.token
+            : '';
+        if (!authToken) {
+          return;
+        }
         const deletedSet = new Set(store.deletedIds || []);
         const compactPayload = {
           collections: {
-            app_settings: (store.collections.app_settings || []).filter(
-              (x: any) => x && !String(x.setting_key || '').startsWith('__live_') && !String(x.setting_key || '').startsWith('set___live_')
-            ),
-            books: (store.collections.books || [])
-              .filter((b: any) => b && !deletedSet.has(String(b.id || '')))
-              .map((b: any) => {
-                const { toc: _omitToc, ...rest } = b || {};
-                return rest;
-              }),
+            app_settings: (store.collections.app_settings || []).filter((x: any) => x && !isInternalLiveSettingRecord(x)),
+            books: (store.collections.books || []).filter((b: any) => b && !deletedSet.has(String(b.id || ''))),
             videos: (store.collections.videos || []).filter((v: any) => v && !deletedSet.has(String(v.id || ''))),
             video_channels: (store.collections.video_channels || []).filter((c: any) => c && !deletedSet.has(String(c.id || ''))),
             social_channels: (store.collections.social_channels || []).filter((c: any) => c && !deletedSet.has(String(c.id || ''))),
@@ -824,18 +833,14 @@ async function startServer() {
           deletedIds: store.deletedIds || [],
           updatedAt: store.updatedAt || new Date().toISOString(),
         };
-        const serializedBundle = serializeServerBundleUnderLimit(compactPayload, 460000);
-        if (serializedBundle.length <= 490000) {
-          const authToken =
-            cachedAdminFirebaseToken.token && Date.now() < cachedAdminFirebaseToken.expiresAt
-              ? cachedAdminFirebaseToken.token
-              : '';
-          if (!authToken) {
-            return;
-          }
-          const now = new Date().toISOString();
-          const url = getServerFirestoreBundleRestUrl();
-          const res = await fetch(url, {
+
+        const fullSerialized = JSON.stringify(compactPayload);
+        const now = new Date().toISOString();
+        const SINGLE_DOC_MAX = 440000;
+        const SHARD_CHUNK_SIZE = 410000;
+
+        const patchDoc = async (docId: string, settingKey: string, value: string, type: string) => {
+          const res = await fetch(getServerFirestoreAppSettingsDocUrl(docId), {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
@@ -843,10 +848,10 @@ async function startServer() {
             },
             body: JSON.stringify({
               fields: {
-                id: { stringValue: 'set___live_catalog_bundle__' },
-                setting_key: { stringValue: '__live_catalog_bundle__' },
-                setting_value: { stringValue: serializedBundle },
-                setting_type: { stringValue: 'json_bundle' },
+                id: { stringValue: docId },
+                setting_key: { stringValue: settingKey },
+                setting_value: { stringValue: value },
+                setting_type: { stringValue: type },
                 changed_by: { stringValue: 'daraltawhid25@gmail.com' },
                 created_date: { stringValue: '2026-01-01T00:00:00.000Z' },
                 updated_date: { stringValue: now },
@@ -855,8 +860,33 @@ async function startServer() {
           });
           if (!res.ok) {
             const errTxt = await res.text().catch(() => '');
-            console.warn('[catalog-store] Server Firestore REST bundle push failed:', res.status, errTxt.slice(0, 200));
+            throw new Error(`HTTP ${res.status}: ${errTxt.slice(0, 160)}`);
           }
+        };
+
+        if (fullSerialized.length <= SINGLE_DOC_MAX) {
+          await patchDoc('set___live_catalog_bundle__', '__live_catalog_bundle__', fullSerialized, 'json_bundle');
+        } else {
+          const shardKeys: string[] = [];
+          const slices: string[] = [];
+          for (let offset = 0; offset < fullSerialized.length; offset += SHARD_CHUNK_SIZE) {
+            const idx = slices.length;
+            shardKeys.push(`set___live_catalog_shard_${idx}__`);
+            slices.push(fullSerialized.slice(offset, offset + SHARD_CHUNK_SIZE));
+          }
+          await Promise.all(
+            slices.map((slice, idx) =>
+              patchDoc(shardKeys[idx], `__live_catalog_shard_${idx}__`, slice, 'json_bundle_shard')
+            )
+          );
+          const manifest = JSON.stringify({
+            sharded: true,
+            shardCount: shardKeys.length,
+            shardKeys,
+            deletedIds: compactPayload.deletedIds,
+            updatedAt: compactPayload.updatedAt,
+          });
+          await patchDoc('set___live_catalog_bundle__', '__live_catalog_bundle__', manifest, 'json_bundle_manifest');
         }
       } catch (err: any) {
         console.warn('[catalog-store] Server Firestore bundle push skipped:', err?.message || err);
@@ -864,7 +894,7 @@ async function startServer() {
     }, 150);
   };
 
-  // Hydrate server liveCatalogCache from Firestore bundle once on startup via REST if Firestore is newer
+  // Hydrate server liveCatalogCache from Firestore bundle (single doc or sharded) once on startup via REST if Firestore is newer
   (async () => {
     try {
       const url = getServerFirestoreBundleRestUrl();
@@ -873,7 +903,18 @@ async function startServer() {
       const docJson: any = await res.json().catch(() => null);
       const rawJson = docJson?.fields?.setting_value?.stringValue;
       if (rawJson && typeof rawJson === 'string') {
-        const parsed = JSON.parse(rawJson);
+        let parsed = JSON.parse(rawJson);
+        if (parsed?.sharded && Array.isArray(parsed.shardKeys) && parsed.shardKeys.length > 0) {
+          const shardParts = await Promise.all(
+            parsed.shardKeys.map(async (shardId: string) => {
+              const sRes = await fetch(getServerFirestoreAppSettingsDocUrl(shardId), { method: 'GET', cache: 'no-store' });
+              if (!sRes.ok) throw new Error(`Missing shard ${shardId}`);
+              const sJson: any = await sRes.json().catch(() => null);
+              return String(sJson?.fields?.setting_value?.stringValue || '');
+            })
+          );
+          parsed = JSON.parse(shardParts.join(''));
+        }
         if (parsed?.collections && parsed?.updatedAt) {
           const localTs = String(liveCatalogCache.updatedAt || '');
           const remoteTs = String(parsed.updatedAt || '');
@@ -1401,7 +1442,7 @@ async function startServer() {
       ok: true,
       collections: {
         app_settings: (liveCatalogCache.collections.app_settings || []).filter(
-          (x: any) => x && !String(x.setting_key || '').startsWith('__live_')
+          (x: any) => x && !isInternalLiveSettingRecord(x)
         ),
         books: filterPublicCatalogItems('books', liveCatalogCache.collections.books || [], admin),
         videos: filterPublicCatalogItems('videos', liveCatalogCache.collections.videos || [], admin),
@@ -1438,7 +1479,7 @@ async function startServer() {
       : [];
     let items: any[] = rawItems;
     if (col === 'app_settings') {
-      items = rawItems.filter((x: any) => x && !String(x.setting_key || '').startsWith('__live_'));
+      items = rawItems.filter((x: any) => x && !isInternalLiveSettingRecord(x));
     } else if (col === 'users') {
       // Never expose stored password hashes to the client
       items = rawItems.map((u: any) => {
@@ -2004,7 +2045,15 @@ async function startServer() {
         host === 'images.pexels.com' ||
         host === 'upload.wikimedia.org' ||
         host === 'archive.org' ||
-        host.endsWith('.archive.org')
+        host.endsWith('.archive.org') ||
+        host.endsWith('.supabase.co') ||
+        host.endsWith('.supabase.in') ||
+        host === 'drive.google.com' ||
+        host === 'www.dropbox.com' ||
+        host === 'dropbox.com' ||
+        host.endsWith('.dropboxusercontent.com') ||
+        host === 'github.com' ||
+        host.endsWith('.githubusercontent.com')
       );
     } catch {
       return false;
@@ -2024,7 +2073,18 @@ async function startServer() {
         host.endsWith('.ytimg.com') ||
         host.endsWith('.ggpht.com') ||
         host === 'firebasestorage.googleapis.com' ||
-        host === 'storage.googleapis.com'
+        host === 'storage.googleapis.com' ||
+        host.endsWith('.supabase.co') ||
+        host.endsWith('.supabase.in') ||
+        host === 'archive.org' ||
+        host.endsWith('.archive.org') ||
+        host === 'drive.google.com' ||
+        host.endsWith('.googleusercontent.com') ||
+        host === 'www.dropbox.com' ||
+        host === 'dropbox.com' ||
+        host.endsWith('.dropboxusercontent.com') ||
+        host === 'github.com' ||
+        host.endsWith('.githubusercontent.com')
       ) {
         return true;
       }
@@ -2104,6 +2164,254 @@ async function startServer() {
       logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: 'book_pdf', ip });
       return res.status(500).json({ ok: false, status: 'failed', error: 'Failed to store PDF on server' });
     }
+  });
+
+  // ─── Free Permanent Cloud Media Storage (Supabase Storage + GitHub Releases) ─
+  const getSupabaseStorageConfig = () => {
+    const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const bucket = (process.env.SUPABASE_BUCKET || 'dar-al-tawhid-media').trim().replace(/[^a-zA-Z0-9._-]/g, '-');
+    return { enabled: Boolean(url && serviceKey), url, serviceKey, bucket };
+  };
+
+  const getGithubStorageConfig = () => {
+    const token = (process.env.GITHUB_STORAGE_TOKEN || '').trim();
+    const repo = (process.env.GITHUB_STORAGE_REPO || '').trim().replace(/^\/+|\/+$/g, '');
+    const tag = (process.env.GITHUB_STORAGE_TAG || 'media-assets').trim();
+    return { enabled: Boolean(token && repo && repo.includes('/')), token, repo, tag };
+  };
+
+  let supabaseBucketReady = false;
+  const ensureSupabasePublicBucket = async () => {
+    const cfg = getSupabaseStorageConfig();
+    if (!cfg.enabled) throw new Error('Supabase Storage is not configured');
+    if (supabaseBucketReady) return cfg;
+    const createRes = await fetch(`${cfg.url}/storage/v1/bucket`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.serviceKey,
+        Authorization: `Bearer ${cfg.serviceKey}`,
+      },
+      body: JSON.stringify({
+        id: cfg.bucket,
+        name: cfg.bucket,
+        public: true,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (createRes.ok || createRes.status === 409) {
+      supabaseBucketReady = true;
+      return cfg;
+    }
+    const errText = await createRes.text().catch(() => '');
+    if (errText.toLowerCase().includes('already exists') || errText.toLowerCase().includes('duplicate')) {
+      supabaseBucketReady = true;
+      return cfg;
+    }
+    throw new Error(`Supabase bucket error (${createRes.status}): ${errText.slice(0, 140)}`);
+  };
+
+  const sanitizeCloudMediaPath = (folderRaw: string, fileNameRaw: string) => {
+    const folder = String(folderRaw || 'files').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'files';
+    const rawName = String(fileNameRaw || `file_${Date.now()}`).trim();
+    const extMatch = rawName.match(/(\.[a-zA-Z0-9]{1,8})$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '';
+    const base = rawName
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 64) || 'media';
+    const unique = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    return `${folder}/${base}_${unique}${ext}`;
+  };
+
+  app.get('/api/storage/status', (_req, res) => {
+    const supa = getSupabaseStorageConfig();
+    const gh = getGithubStorageConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      providers: {
+        supabase: supa.enabled,
+        githubReleases: gh.enabled,
+        persistentDisk: Boolean(persistentDataRoot),
+        firestoreChunks: true,
+      },
+      limits: {
+        supabaseMaxBytes: 50 * 1024 * 1024,
+        githubMaxBytes: 100 * 1024 * 1024,
+        firestoreChunkMaxBytes: 15 * 1024 * 1024,
+      },
+    });
+  });
+
+  // Returns a direct browser-to-Supabase signed upload URL so large PDFs/Videos upload with 0 Render RAM usage
+  app.post('/api/storage/signed-upload-url', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const supa = getSupabaseStorageConfig();
+    if (!supa.enabled) {
+      return res.status(404).json({ ok: false, error: 'Supabase Storage is not configured on the server.' });
+    }
+    try {
+      await ensureSupabasePublicBucket();
+      const folder = String(req.body?.folder || 'media');
+      const fileName = String(req.body?.fileName || `asset_${Date.now()}`);
+      const objectPath = sanitizeCloudMediaPath(folder, fileName);
+
+      const signEndpoint = `${supa.url}/storage/v1/object/upload/sign/${encodeURIComponent(supa.bucket)}/${objectPath
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`;
+      const signRes = await fetch(signEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+          'x-upsert': 'true',
+        },
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(10000),
+      });
+      const signData: any = await signRes.json().catch(() => ({}));
+      if (!signRes.ok || !signData?.url) {
+        return res.status(502).json({
+          ok: false,
+          error: signData?.message || signData?.error || `Supabase signed URL failed (${signRes.status})`,
+        });
+      }
+      const rawSigned = String(signData.url);
+      const signedUrl = rawSigned.startsWith('http')
+        ? rawSigned
+        : rawSigned.startsWith('/storage/v1')
+        ? `${supa.url}${rawSigned}`
+        : `${supa.url}/storage/v1${rawSigned.startsWith('/') ? '' : '/'}${rawSigned}`;
+      const publicUrl = `${supa.url}/storage/v1/object/public/${encodeURIComponent(supa.bucket)}/${objectPath
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`;
+      logAuditEvent({ event: 'cloud_signed_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: objectPath, ip });
+      return res.json({
+        ok: true,
+        provider: 'supabase',
+        signedUrl,
+        token: signData.token || '',
+        path: objectPath,
+        publicUrl,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to prepare cloud upload URL' });
+    }
+  });
+
+  // Server-proxied media upload (supports GitHub Releases up to 100 MB or Supabase up to 50 MB)
+  app.post('/api/upload-media', express.raw({ type: '*/*', limit: '105mb' }), async (req, res) => {
+    const ip = getClientIp(req);
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to upload media.' });
+    }
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
+    if (buf.length === 0) {
+      return res.status(400).json({ ok: false, error: 'Empty upload payload.' });
+    }
+    const fileName = String(req.query.fileName || `upload_${Date.now()}.bin`);
+    const folder = String(req.query.folder || 'media');
+    const contentType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+
+    const supa = getSupabaseStorageConfig();
+    const gh = getGithubStorageConfig();
+
+    // 1. Prefer Supabase Storage for files <= 50 MB
+    if (supa.enabled && buf.length <= 50 * 1024 * 1024) {
+      try {
+        await ensureSupabasePublicBucket();
+        const objectPath = sanitizeCloudMediaPath(folder, fileName);
+        const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+        const upRes = await fetch(`${supa.url}/storage/v1/object/${encodeURIComponent(supa.bucket)}/${encodedPath}`, {
+          method: 'POST',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+            'Content-Type': contentType,
+            'x-upsert': 'true',
+          },
+          body: new Uint8Array(buf),
+          signal: AbortSignal.timeout(120000),
+        });
+        if (upRes.ok) {
+          const publicUrl = `${supa.url}/storage/v1/object/public/${encodeURIComponent(supa.bucket)}/${encodedPath}`;
+          logAuditEvent({ event: 'cloud_media_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `supabase/${objectPath}`, ip, details: { size: buf.length } });
+          return res.json({ ok: true, provider: 'supabase', file_url: publicUrl, url: publicUrl, size: buf.length });
+        }
+      } catch {}
+    }
+
+    // 2. Fallback / large files: GitHub Releases permanent CDN (free up to 2 GB per asset, 100 MB via proxy)
+    if (gh.enabled) {
+      try {
+        const ghHeaders = {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${gh.token}`,
+          'User-Agent': 'dar-al-tawhid-server',
+        };
+        let releaseId: number | null = null;
+        const tagRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`, { headers: ghHeaders });
+        if (tagRes.ok) {
+          const rel: any = await tagRes.json();
+          releaseId = rel?.id || null;
+        } else if (tagRes.status === 404) {
+          const createRelRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
+            method: 'POST',
+            headers: { ...ghHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tag_name: gh.tag,
+              name: 'Media Assets Storage',
+              body: 'Permanent free asset storage for books, videos, and fonts.',
+              draft: false,
+              prerelease: false,
+            }),
+          });
+          if (createRelRes.ok) {
+            const rel: any = await createRelRes.json();
+            releaseId = rel?.id || null;
+          }
+        }
+        if (releaseId) {
+          const assetName = path.basename(sanitizeCloudMediaPath(folder, fileName));
+          const assetRes = await fetch(
+            `https://uploads.github.com/repos/${gh.repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`,
+            {
+              method: 'POST',
+              headers: {
+                ...ghHeaders,
+                'Content-Type': contentType,
+              },
+              body: new Uint8Array(buf),
+              signal: AbortSignal.timeout(180000),
+            }
+          );
+          const assetJson: any = await assetRes.json().catch(() => ({}));
+          if (assetRes.ok && assetJson?.browser_download_url) {
+            logAuditEvent({ event: 'cloud_media_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `github/${assetName}`, ip, details: { size: buf.length } });
+            return res.json({
+              ok: true,
+              provider: 'github_releases',
+              file_url: assetJson.browser_download_url,
+              url: assetJson.browser_download_url,
+              size: buf.length,
+            });
+          }
+        }
+      } catch {}
+    }
+
+    return res.status(503).json({
+      ok: false,
+      error: 'No permanent cloud media provider is configured (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or GITHUB_STORAGE_TOKEN + GITHUB_STORAGE_REPO).',
+    });
   });
 
   app.delete('/api/book-pdf/:fileId', (req, res) => {
@@ -2397,6 +2705,79 @@ async function startServer() {
     } catch (err: any) {
       console.error('Image proxy error:', err?.message);
       return res.status(500).send('Error proxying image');
+    }
+  });
+
+  // Streaming PDF proxy for Google Drive / Archive.org / Dropbox / Supabase / GitHub URLs that lack CORS headers
+  const MAX_PROXY_PDF_BYTES = 100 * 1024 * 1024;
+  app.get('/api/proxy-pdf', async (req, res) => {
+    if (!checkProxyRateLimit(getClientIp(req), 40)) {
+      return res.status(429).send('Too many PDF proxy requests');
+    }
+    const pdfUrl = (req.query.url as string || '').trim();
+    if (!pdfUrl || !isSafeExternalUrl(pdfUrl)) {
+      return res.status(400).send('Valid external PDF URL is required');
+    }
+    if (!isAllowedVideoStreamUrl(pdfUrl) && !isAllowedImageProxyHost(pdfUrl) && !isAdminRequest(req)) {
+      return res.status(403).send('PDF proxy host is not in the allowed media domain list');
+    }
+    try {
+      const forwardHeaders: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+      };
+      if (req.headers.range) {
+        forwardHeaders.Range = String(req.headers.range);
+      }
+      const upstream = await fetchSafeExternal(pdfUrl, { headers: forwardHeaders }, 4, 30000);
+      if (!upstream.ok && upstream.status !== 206) {
+        return res.status(upstream.status).send('Failed to fetch external PDF');
+      }
+      const ct = (upstream.headers.get('content-type') || 'application/pdf').toLowerCase();
+      if (ct.includes('text/html')) {
+        return res.status(422).send('External URL returned an HTML confirmation page instead of a direct PDF file');
+      }
+      const cl = Number(upstream.headers.get('content-length') || '0');
+      if (cl > MAX_PROXY_PDF_BYTES) {
+        return res.status(413).send('PDF exceeds 100 MB proxy limit');
+      }
+      res.status(upstream.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (cl > 0) res.setHeader('Content-Length', String(cl));
+
+      if (!upstream.body) {
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length > MAX_PROXY_PDF_BYTES) return res.status(413).end();
+        return res.end(buf);
+      }
+      const reader = upstream.body.getReader();
+      let streamedBytes = 0;
+      req.on('close', () => {
+        try { reader.cancel(); } catch {}
+      });
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          streamedBytes += value.byteLength;
+          if (streamedBytes > MAX_PROXY_PDF_BYTES) {
+            try { await reader.cancel(); } catch {}
+            break;
+          }
+          res.write(Buffer.from(value));
+        }
+      }
+      return res.end();
+    } catch (err: any) {
+      if (!res.headersSent) {
+        return res.status(500).send(err?.message || 'Error proxying PDF');
+      }
+      return res.end();
     }
   });
 

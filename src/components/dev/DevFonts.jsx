@@ -109,21 +109,30 @@ export default function DevFonts() {
     if (!file) return;
     setUploading(true);
     try {
-      const { file_url } = await appClient.integrations.Core.UploadFile({ file });
+      const uploadRes = await appClient.integrations.Core.UploadFile({ file });
+      const file_url = uploadRes?.file_url || uploadRes?.url || "";
+      if (!file_url) throw new Error("تعذر رفع ملف الخط");
       const fontName = file.name.replace(/\.[^.]+$/, "");
       const newFont = { name: fontName, label: fontName, category: "مرفوع", url: "", file_url, value: `'${fontName}', sans-serif` };
       const updated = [...customFonts.filter(f => f.name !== fontName), newFont];
       const serialized = JSON.stringify(updated);
-      if (serialized.length > 460000) {
-        toast.error("تجاوزت الخطوط المرفوعة الحد الأقصى للتخزين السحابي — احذف خطاً قديماً أو استخدم ملفاً أصغر");
+      if (file_url.startsWith("data:") && serialized.length > 460000) {
+        toast.error("تجاوزت الخطوط المضمنة الحد الأقصى — فعّل التخزين السحابي المجاني (Supabase) أو استخدم ملفاً أصغر");
         return;
       }
       injectCustomFontFace(fontName, file_url);
       setCustomFonts(updated);
       setSetting("custom_fonts", serialized);
       const res = await flushAllPendingSettings();
-      if (res.ok) toast.success(`تم رفع وحفظ الخط "${fontName}" ✓`);
-      else toast.warning(`تم رفع الخط "${fontName}" محلياً — تعذر الحفظ السحابي`);
+      if (res.ok) {
+        if (uploadRes?.storage === "supabase" || uploadRes?.storage === "github_releases") {
+          toast.success(`تم رفع وحفظ الخط "${fontName}" في السحابة المجانية ✓`);
+        } else {
+          toast.success(`تم رفع وحفظ الخط "${fontName}" ✓`);
+        }
+      } else {
+        toast.warning(`تم رفع الخط "${fontName}" محلياً — تعذر الحفظ السحابي`);
+      }
     } catch (err) {
       toast.error(err?.message || "فشل رفع ملف الخط");
     } finally {

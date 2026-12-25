@@ -4,6 +4,7 @@
  * as well as YouTube channel name, logo, and description.
  */
 import { apiUrl } from "./apiBase.js";
+import { normalizeCloudAssetUrl } from "./cloudLinks.js";
 
 export function extractYoutubeId(url) {
   if (!url) return null;
@@ -227,12 +228,24 @@ export async function fetchChannelVideos(channelUrl, limit = 30, type = "all") {
  */
 export function isDirectVideoUrl(url) {
   if (!url) return false;
-  const s = String(url).trim().toLowerCase();
+  const normalized = normalizeCloudAssetUrl(String(url).trim(), "video");
+  const s = normalized.toLowerCase();
   if (s.startsWith("blob:") || s.startsWith("data:video/") || s.startsWith("/api/youtube-download")) {
     return true;
   }
-  if (extractYoutubeId(url)) return false;
-  return /\.(mp4|webm|ogg|mov|m4v)(\?|$)/i.test(s) || s.includes("firebasestorage.googleapis.com");
+  if (extractYoutubeId(normalized)) return false;
+  return (
+    /\.(mp4|webm|ogg|mov|m4v)(\?|$)/i.test(s) ||
+    s.includes("firebasestorage.googleapis.com") ||
+    s.includes(".supabase.co/storage/") ||
+    s.includes(".supabase.in/storage/") ||
+    /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(s) ||
+    s.includes("objects.githubusercontent.com") ||
+    s.includes("archive.org/download/") ||
+    s.includes("drive.google.com/uc?") ||
+    (s.includes("dropbox.com") && s.includes("raw=1")) ||
+    s.includes("dropboxusercontent.com")
+  );
 }
 
 // Singleton YouTube IFrame API loader so multiple components never inject duplicate <script> tags

@@ -14,6 +14,16 @@ services:
         value: production
       - key: PERSISTENT_DATA_DIR
         sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: dar-al-tawhid-media
+      - key: GITHUB_STORAGE_TOKEN
+        sync: false
+      - key: GITHUB_STORAGE_REPO
+        sync: false
       - key: OTP_SECRET
         generateValue: true
       - key: SESSION_SECRET

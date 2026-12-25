@@ -19,8 +19,10 @@ import {
   fetchChannelMetadata,
   normalizeChannelUrl,
   autoUploadChannelLogo,
-  fetchChannelVideos
+  fetchChannelVideos,
+  isDirectVideoUrl
 } from "@/lib/youtubeMeta";
+import { normalizeCloudAssetUrl } from "@/lib/cloudLinks";
 import ChannelVideosImportModal from "@/components/dev/ChannelVideosImportModal";
 import ShortsPlayerModal from "@/components/ShortsPlayerModal";
 import { getSetting, setSettings, flushAllPendingSettings } from "@/lib/settingsStore";
@@ -546,6 +548,7 @@ function ShortsTab() {
   const [fetchSuccess, setFetchSuccess] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
@@ -641,27 +644,44 @@ function ShortsTab() {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingVideo(true);
+    setUploadProgress(5);
     try {
-      const res = await appClient.integrations.Core.UploadFile({ file });
-      const fileUrl = res?.file_url || URL.createObjectURL(file);
+      const res = await appClient.integrations.Core.UploadFile({
+        file,
+        onProgress: ({ percent }) => setUploadProgress(percent || 0),
+      });
+      const fileUrl = res?.file_url || res?.url || "";
+      if (!fileUrl) {
+        throw new Error("تعذر إنشاء رابط الفيديو السحابي");
+      }
       const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/[-_]+/g, " ");
       setForm((prev) => ({
         ...prev,
         file_url: fileUrl,
-        youtube_url: prev.youtube_url || fileUrl,
+        youtube_url: fileUrl,
         title: prev.title || cleanName || "مقطع قصير",
       }));
-      toast.success("تم رفع ملف الشورت بنجاح ✓");
+      if (res?.storage === "supabase") {
+        toast.success("تم رفع الشورت إلى Supabase Storage بنجاح ✓");
+      } else if (res?.storage === "github_releases") {
+        toast.success("تم رفع الشورت إلى GitHub Releases بنجاح ✓");
+      } else {
+        toast.success("تم رفع ملف الشورت بنجاح ✓");
+      }
     } catch (err) {
       toast.error("تعذر رفع ملف الفيديو: " + (err?.message || ""));
     } finally {
       setUploadingVideo(false);
+      setUploadProgress(0);
       e.target.value = "";
     }
   };
 
   const handleSaveShort = async () => {
-    const rawUrl = (form.youtube_url || form.file_url || "").trim();
+    const rawInput = (form.youtube_url || form.file_url || "").trim();
+    const rawUrl = /^https?:\/\//i.test(rawInput)
+      ? normalizeCloudAssetUrl(rawInput, "video")
+      : rawInput;
     if (!rawUrl) {
       toast.error("يرجى إدخال رابط الشورت أو رفع ملف الفيديو");
       return;
@@ -999,11 +1019,21 @@ function ShortsTab() {
                 <Input
                   value={form.youtube_url}
                   onChange={(e) => setForm({ ...form, youtube_url: e.target.value })}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    if (/^https?:\/\//i.test(raw) && !extractYoutubeId(raw)) {
+                      const norm = normalizeCloudAssetUrl(raw, "video");
+                      if (norm !== raw) {
+                        setForm((p) => ({ ...p, youtube_url: norm }));
+                        toast.success("تم تحويل رابط السحابة إلى رابط فيديو مباشر ✓");
+                      }
+                    }
+                  }}
                   onPaste={(e) => {
                     const pasted = e.clipboardData.getData("text");
                     if (pasted) fetchShortMeta(pasted);
                   }}
-                  placeholder="https://youtube.com/shorts/..."
+                  placeholder="https://youtube.com/shorts/... أو رابط Google Drive / MP4"
                   className="h-9 text-sm"
                   dir="ltr"
                 />
@@ -1025,9 +1055,14 @@ function ShortsTab() {
               <Label className="text-xs font-bold mb-1 block">أو رفع ملف فيديو قصير (MP4)</Label>
               <label className="flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg border border-dashed border-purple-500/40 bg-purple-500/5 hover:bg-purple-500/10 text-purple-700 dark:text-purple-300 text-xs font-bold cursor-pointer transition-colors">
                 {uploadingVideo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                <span>{uploadingVideo ? "جاري رفع الفيديو..." : form.file_url ? "تم رفع ملف الفيديو ✓" : "اختر ملف فيديو MP4"}</span>
-                <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={handleUploadShortFile} disabled={uploadingVideo} />
+                <span>{uploadingVideo ? `جاري الرفع (${uploadProgress}%)...` : form.file_url ? "تم رفع ملف الفيديو ✓" : "اختر ملف فيديو MP4"}</span>
+                <input type="file" accept="video/mp4,video/webm,video/quicktime,video/*" className="hidden" onChange={handleUploadShortFile} disabled={uploadingVideo} />
               </label>
+              {uploadingVideo && (
+                <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">
+                  <div className="h-full bg-purple-600 transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+                </div>
+              )}
             </div>
           </div>
 
@@ -1335,6 +1370,8 @@ function VideosTab() {
   const [fetchingMeta, setFetchingMeta] = useState(false);
   const [fetchSuccess, setFetchSuccess] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [confirmDeleteVideoId, setConfirmDeleteVideoId] = useState(null);
   const [selectedVideoIds, setSelectedVideoIds] = useState([]);
   const [confirmBulkDeleteVideos, setConfirmBulkDeleteVideos] = useState(false);
@@ -1343,6 +1380,7 @@ function VideosTab() {
   const [form, setForm] = useState({
     title: "",
     youtube_url: "",
+    file_url: "",
     description: "",
     channel_id: "",
     channel_name: "",
@@ -1421,9 +1459,49 @@ function VideosTab() {
     return () => clearTimeout(timer);
   }, [form.youtube_url, showForm, fetchVideoData]);
 
+  const handleUploadVideoFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingVideo(true);
+    setUploadProgress(5);
+    try {
+      const res = await appClient.integrations.Core.UploadFile({
+        file,
+        onProgress: ({ percent }) => setUploadProgress(percent || 0),
+      });
+      const fileUrl = res?.file_url || res?.url || "";
+      if (!fileUrl) {
+        throw new Error("تعذر إنشاء رابط الفيديو السحابي");
+      }
+      const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/[-_]+/g, " ").trim();
+      setForm((prev) => ({
+        ...prev,
+        file_url: fileUrl,
+        youtube_url: fileUrl,
+        title: prev.title || cleanName || "درس ومحاضرة علمية",
+      }));
+      if (res?.storage === "supabase") {
+        toast.success("تم رفع الفيديو إلى Supabase Storage المجاني بنجاح ✓");
+      } else if (res?.storage === "github_releases") {
+        toast.success("تم رفع الفيديو إلى GitHub Releases بنجاح ✓");
+      } else {
+        toast.success("تم رفع ملف الفيديو بنجاح ✓");
+      }
+    } catch (err) {
+      toast.error("تعذر رفع ملف الفيديو: " + (err?.message || ""));
+    } finally {
+      setUploadingVideo(false);
+      setUploadProgress(0);
+      e.target.value = "";
+    }
+  };
+
   const handleSave = async () => {
-    const rawUrl = (form.youtube_url || "").trim();
-    if (!rawUrl) { toast.error("أدخل رابط الفيديو"); return; }
+    const rawInput = (form.youtube_url || form.file_url || "").trim();
+    const rawUrl = /^https?:\/\//i.test(rawInput)
+      ? normalizeCloudAssetUrl(rawInput, "video")
+      : rawInput;
+    if (!rawUrl) { toast.error("أدخل رابط الفيديو أو ارفع ملف فيديو"); return; }
     setSaving(true);
     try {
       let resolvedTitle = (form.title || "").trim();
@@ -1441,9 +1519,11 @@ function VideosTab() {
       if (!resolvedTitle) {
         resolvedTitle = ch?.name ? `درس — ${ch.name}` : "درس ومحاضرة علمية";
       }
-      const thumbnail = getThumbnail(rawUrl);
+      const thumbnail = ytId ? getThumbnail(rawUrl) : "";
       const data = {
         ...form,
+        youtube_url: rawUrl,
+        file_url: form.file_url || (isDirectVideoUrl(rawUrl) ? rawUrl : ""),
         title: resolvedTitle,
         thumbnail,
         channel_name: ch?.name || form.channel_name || "",
@@ -1462,6 +1542,7 @@ function VideosTab() {
       setForm({
         title: "",
         youtube_url: "",
+        file_url: "",
         description: "",
         channel_id: "",
         channel_name: "",
@@ -1563,6 +1644,7 @@ function VideosTab() {
             setForm({
               title: "",
               youtube_url: "",
+              file_url: "",
               description: "",
               channel_id: "",
               channel_name: "",
@@ -1582,51 +1664,79 @@ function VideosTab() {
 
       {showForm && (
         <div className="bg-muted/30 border border-border rounded-xl p-4 space-y-3">
-          {/* URL Input with Instant Auto-fill */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <Label className="text-xs">رابط فيديو اليوتيوب</Label>
-              <div className="flex items-center gap-1.5 text-[11px]">
-                {fetchingMeta && (
-                  <span className="text-primary flex items-center gap-1 animate-pulse font-medium">
-                    <Loader2 className="w-3 h-3 animate-spin" /> جلب بيانات الفيديو (العنوان، المدة، القناة)...
-                  </span>
-                )}
-                {fetchSuccess && !fetchingMeta && (
-                  <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
-                    <CheckCircle2 className="w-3 h-3" /> تم جلب البيانات تلقائياً
-                  </span>
-                )}
+          {/* URL Input with Instant Auto-fill + Direct File Upload */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-8">
+              <div className="flex items-center justify-between mb-1">
+                <Label className="text-xs">رابط الفيديو (YouTube أو Google Drive / Dropbox / MP4)</Label>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  {fetchingMeta && (
+                    <span className="text-primary flex items-center gap-1 animate-pulse font-medium">
+                      <Loader2 className="w-3 h-3 animate-spin" /> جلب بيانات الفيديو...
+                    </span>
+                  )}
+                  {fetchSuccess && !fetchingMeta && (
+                    <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
+                      <CheckCircle2 className="w-3 h-3" /> تم الجلب التلقائي
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={form.youtube_url}
+                  onChange={(e) => setForm({ ...form, youtube_url: e.target.value })}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    if (/^https?:\/\//i.test(raw) && !extractYoutubeId(raw)) {
+                      const norm = normalizeCloudAssetUrl(raw, "video");
+                      if (norm !== raw) {
+                        setForm((p) => ({ ...p, youtube_url: norm }));
+                        toast.success("تم تحويل رابط السحابة إلى رابط بث مباشر ✓");
+                      }
+                    }
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData("text");
+                    if (pasted) fetchVideoData(pasted);
+                  }}
+                  placeholder="https://youtube.com/watch?v=... أو رابط Drive / MP4 مباشر"
+                  className="h-9 text-sm"
+                  dir="ltr"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={fetchingMeta || !form.youtube_url}
+                  onClick={() => fetchVideoData(form.youtube_url)}
+                  className="shrink-0 h-9 text-xs gap-1"
+                  title="جلب العنوان والمدة والقناة تلقائياً"
+                >
+                  {fetchingMeta ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-primary" />}
+                  جلب تلقائي
+                </Button>
               </div>
             </div>
-            <div className="flex gap-2">
-              <Input
-                value={form.youtube_url}
-                onChange={(e) => setForm({ ...form, youtube_url: e.target.value })}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData.getData("text");
-                  if (pasted) fetchVideoData(pasted);
-                }}
-                placeholder="https://youtube.com/watch?v=... أو https://youtu.be/..."
-                className="h-9 text-sm"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={fetchingMeta || !form.youtube_url}
-                onClick={() => fetchVideoData(form.youtube_url)}
-                className="shrink-0 h-9 text-xs gap-1"
-                title="جلب العنوان والمدة والقناة تلقائياً"
-              >
-                {fetchingMeta ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-primary" />}
-                جلب تلقائي
-              </Button>
+
+            <div className="sm:col-span-4">
+              <Label className="text-xs mb-1 block">أو رفع ملف فيديو (MP4 / WebM)</Label>
+              <label className="flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg border border-dashed border-primary/40 bg-primary/5 hover:bg-primary/10 text-primary text-xs font-bold cursor-pointer transition-colors">
+                {uploadingVideo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                <span>{uploadingVideo ? `جاري الرفع (${uploadProgress}%)...` : form.file_url ? "تم رفع الفيديو ✓" : "رفع ملف فيديو"}</span>
+                <input type="file" accept="video/mp4,video/webm,video/quicktime,video/*" className="hidden" onChange={handleUploadVideoFile} disabled={uploadingVideo} />
+              </label>
+              {uploadingVideo && (
+                <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">
+                  <div className="h-full bg-primary transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+                </div>
+              )}
             </div>
-            <p className="text-[10px] text-muted-foreground mt-1">
-              💡 مجرد لصق رابط الفيديو سيتم استخراج وتعبئة العنوان، وقت الفيديو، واسم القناة تلقائياً.
-            </p>
           </div>
+
+          <p className="text-[10px] text-muted-foreground -mt-1">
+            💡 يمكنك لصق رابط يوتيوب أو Google Drive / Dropbox أو رفع ملف MP4 مباشرة إلى التخزين السحابي المجاني.
+          </p>
 
           {/* Title */}
           <div>
@@ -1642,7 +1752,7 @@ function VideosTab() {
           </div>
 
           {/* Thumbnail & Preview info */}
-          {form.youtube_url && extractYoutubeId(form.youtube_url) && (
+          {form.youtube_url && extractYoutubeId(form.youtube_url) ? (
             <div className="flex items-center gap-3 p-2 rounded-lg bg-card border border-border">
               <div className="relative w-28 aspect-video rounded-md overflow-hidden bg-black/10 shrink-0">
                 <img
@@ -1662,7 +1772,23 @@ function VideosTab() {
                 {form.duration && <p className="text-primary font-mono text-[11px]">المدة: {form.duration}</p>}
               </div>
             </div>
-          )}
+          ) : (form.file_url || isDirectVideoUrl(form.youtube_url)) ? (
+            <div className="flex items-center gap-3 p-2 rounded-lg bg-card border border-border">
+              <div className="relative w-32 aspect-video rounded-md overflow-hidden bg-black shrink-0">
+                <video
+                  src={form.file_url || normalizeCloudAssetUrl(form.youtube_url, "video")}
+                  className="w-full h-full object-cover"
+                  muted
+                  playsInline
+                  controls
+                />
+              </div>
+              <div className="flex-1 min-w-0 text-xs space-y-0.5">
+                <p className="font-bold truncate">{form.title || "ملف فيديو مباشر"}</p>
+                <p className="text-emerald-600 dark:text-emerald-400 text-[11px] font-medium">✓ فيديو مباشر جاهز للبث</p>
+              </div>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {/* Channel Select or write */}
@@ -1769,9 +1895,9 @@ function VideosTab() {
           </div>
 
           <div className="flex gap-2 pt-1">
-            <Button size="sm" onClick={handleSave} disabled={saving} className="gap-1.5">
+            <Button size="sm" onClick={handleSave} disabled={saving || uploadingVideo} className="gap-1.5">
               {saving ? <Loader2 className="w-4 h-4 ml-1 animate-spin" /> : <Save className="w-4 h-4 ml-1" />}
-              {saving ? "جاري الحفظ..." : "حفظ الفيديو"}
+              {saving ? "جاري الحفظ..." : uploadingVideo ? `جاري الرفع (${uploadProgress}%)...` : "حفظ الفيديو"}
             </Button>
             <Button size="sm" variant="outline" disabled={saving} onClick={() => { setShowForm(false); setEditing(null); }}>
               إلغاء
@@ -1854,6 +1980,7 @@ function VideosTab() {
                     setForm({
                       title: v.title,
                       youtube_url: v.youtube_url,
+                      file_url: v.file_url || "",
                       description: v.description || "",
                       channel_id: v.channel_id || "",
                       channel_name: v.channel_name || "",

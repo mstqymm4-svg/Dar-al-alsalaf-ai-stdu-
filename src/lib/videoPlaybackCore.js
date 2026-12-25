@@ -22,6 +22,7 @@ import {
   getOfflineVideoBlobUrl,
 } from "./offlineDB.js";
 import { getCurrentT } from "./i18n.js";
+import { normalizeCloudAssetUrl } from "./cloudLinks.js";
 
 // ─── Explicit Playback State Machine ─────────────────────────────────────────
 export const PLAYBACK_STATES = Object.freeze({
@@ -249,10 +250,13 @@ export function validateVideoSource(video) {
   if (!video) {
     return { valid: false, reason: PLAYBACK_STATES.ERROR_INVALID_URL };
   }
-  const rawUrl = String(video.youtube_url || video.video_url || "").trim();
-  if (!rawUrl) {
+  const rawInput = String(video.youtube_url || video.video_url || video.file_url || "").trim();
+  if (!rawInput) {
     return { valid: false, reason: PLAYBACK_STATES.ERROR_INVALID_URL };
   }
+  const rawUrl = /^https?:\/\//i.test(rawInput)
+    ? normalizeCloudAssetUrl(rawInput, "video")
+    : rawInput;
   const ytId = extractVideoId(rawUrl);
   const isDirect = isDirectVideoUrl(rawUrl);
   if (!ytId && !isDirect && !rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && !rawUrl.startsWith("/")) {

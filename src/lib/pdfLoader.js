@@ -5,6 +5,7 @@ import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/appClie
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { getCurrentT } from "./i18n";
+import { normalizeCloudAssetUrl } from "./cloudLinks";
 
 // Use Vite-bundled workerSrc (never lock a single GlobalWorkerOptions.workerPort,
 // which fails asynchronously in Android WebViews / Capacitor and breaks all subsequent opens)
@@ -134,7 +135,10 @@ function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
 }
 
 export async function loadPdfDocument(rawUrl, _metadata = {}) {
-  const url = String(rawUrl || "").trim();
+  const trimmedUrl = String(rawUrl || "").trim();
+  const url = /^https?:\/\//i.test(trimmedUrl)
+    ? normalizeCloudAssetUrl(trimmedUrl, "pdf")
+    : trimmedUrl;
 
   // 1. Check Memory Cache first (Instant 0ms load if recently opened)
   if (url && activeDocuments.has(url)) {
@@ -392,7 +396,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
         return pdfDocument;
       } catch {
         try {
-          const proxiedUrl = apiUrl(`/api/proxy-image?url=${encodeURIComponent(url)}`);
+          const proxiedUrl = apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(url)}`);
           const proxyTask = pdfjsLib.getDocument({
             url: proxiedUrl,
             ...fontOpts,

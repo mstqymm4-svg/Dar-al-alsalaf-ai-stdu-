@@ -376,15 +376,28 @@ function writeCachedCatalogBundle(bundle) {
 let _bundleLastRemoteOk = false;
 let _bundleRemoteAuthoritative = null;
 
-function getFirestoreBundleRestUrl() {
+function getFirestoreAppSettingRestUrl(docId = LIVE_CATALOG_BUNDLE_DOC_ID) {
   const projectId = encodeURIComponent(firebaseConfig.projectId || "");
   const databaseId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
   const apiKey = encodeURIComponent(firebaseConfig.apiKey || "");
-  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/app_settings/${LIVE_CATALOG_BUNDLE_DOC_ID}?key=${apiKey}`;
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/app_settings/${encodeURIComponent(docId)}?key=${apiKey}`;
 }
 
-async function fetchFirestoreBundleViaRest(timeoutMs = 5500) {
-  const url = getFirestoreBundleRestUrl();
+async function resolveShardedCatalogBundle(parsed, readDocValueFn) {
+  if (!parsed || typeof parsed !== "object") return null;
+  if (!parsed.sharded || !Array.isArray(parsed.shardKeys) || parsed.shardKeys.length === 0) {
+    return parsed.collections ? parsed : null;
+  }
+  const shardValues = await Promise.all(parsed.shardKeys.map((shardId) => readDocValueFn(shardId)));
+  if (shardValues.some((v) => typeof v !== "string" || v.length === 0)) {
+    throw new Error("Incomplete sharded catalog bundle");
+  }
+  const full = JSON.parse(shardValues.join(""));
+  return full && typeof full === "object" && full.collections ? full : null;
+}
+
+async function fetchFirestoreAppSettingValueViaRest(docId, timeoutMs = 5500) {
+  const url = getFirestoreAppSettingRestUrl(docId);
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
@@ -413,16 +426,30 @@ async function fetchFirestoreBundleViaRest(timeoutMs = 5500) {
     }
     clearReadQuotaExhausted();
     const rawJson = json?.fields?.setting_value?.stringValue;
-    if (rawJson && typeof rawJson === "string") {
-      const parsed = JSON.parse(rawJson);
-      if (parsed && typeof parsed === "object" && parsed.collections) {
-        return { ok: true, bundle: parsed };
-      }
-    }
-    return { ok: false, error: "Empty bundle payload" };
+    return { ok: true, value: typeof rawJson === "string" ? rawJson : "" };
   } catch (err) {
     if (timer) clearTimeout(timer);
     return { ok: false, error: err?.message || "REST read error" };
+  }
+}
+
+async function fetchFirestoreBundleViaRest(timeoutMs = 5500) {
+  const mainRes = await fetchFirestoreAppSettingValueViaRest(LIVE_CATALOG_BUNDLE_DOC_ID, timeoutMs);
+  if (!mainRes.ok) return mainRes;
+  try {
+    if (!mainRes.value) return { ok: false, error: "Empty bundle payload" };
+    const parsed = JSON.parse(mainRes.value);
+    const resolved = await resolveShardedCatalogBundle(parsed, async (shardId) => {
+      const shardRes = await fetchFirestoreAppSettingValueViaRest(shardId, Math.max(timeoutMs, 7000));
+      if (!shardRes.ok) throw new Error(shardRes.error || `Shard read failed (${shardId})`);
+      return shardRes.value;
+    });
+    if (resolved) {
+      return { ok: true, bundle: resolved };
+    }
+    return { ok: false, error: "Invalid bundle payload" };
+  } catch (err) {
+    return { ok: false, error: err?.message || "REST bundle parse error" };
   }
 }
 
@@ -463,11 +490,11 @@ function buildCloudWriteWarningMessage(fallback = "") {
   return "تعذر حفظ التعديلات في Firestore حالياً — الحفظ محلي مؤقت فقط وقد لا يستمر بعد إعادة التحميل.";
 }
 
-async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000) {
-  const url = getFirestoreBundleRestUrl();
+async function writeFirestoreBundleViaRest(docPayload, timeoutMs = 8000, docId = LIVE_CATALOG_BUNDLE_DOC_ID) {
+  const url = getFirestoreAppSettingRestUrl(docId);
   const body = {
     fields: {
-      id: { stringValue: String(docPayload.id || LIVE_CATALOG_BUNDLE_DOC_ID) },
+      id: { stringValue: String(docPayload.id || docId) },
       setting_key: { stringValue: String(docPayload.setting_key || LIVE_CATALOG_BUNDLE_SETTING_KEY) },
       setting_value: { stringValue: String(docPayload.setting_value || "") },
       setting_type: { stringValue: String(docPayload.setting_type || "json_bundle") },
@@ -588,7 +615,11 @@ async function fetchFirestoreCatalogBundle({ force = false } = {}) {
         const data = snap.data();
         const rawJson = data?.setting_value;
         if (rawJson && typeof rawJson === "string") {
-          const parsed = JSON.parse(rawJson);
+          const parsedRaw = JSON.parse(rawJson);
+          const parsed = await resolveShardedCatalogBundle(parsedRaw, async (shardId) => {
+            const sSnap = await getDoc(doc(db, "app_settings", shardId));
+            return sSnap.exists() ? String(sSnap.data()?.setting_value || "") : "";
+          });
           if (parsed && typeof parsed === "object" && parsed.collections) {
             if (Array.isArray(parsed.deletedIds)) {
               for (const delId of parsed.deletedIds) {
@@ -703,8 +734,15 @@ function buildCurrentLocalBundleObject(remoteBundleOverride = null) {
     collections: {
       app_settings: getCol("app_settings").filter((x) => !isInternalBundleSetting(x)),
       books: getCol("books").map((b) => {
-        const { toc: _omitToc, ...rest } = b || {};
-        return rest;
+        if (!b) return b;
+        // Keep book TOC when compact; omit only if extraordinarily massive (>60 KB)
+        try {
+          if (b.toc && JSON.stringify(b.toc).length > 60000) {
+            const { toc: _omitToc, ...rest } = b;
+            return rest;
+          }
+        } catch {}
+        return b;
       }),
       videos: getCol("videos"),
       video_channels: getCol("video_channels"),
@@ -805,52 +843,91 @@ async function pushClientFirestoreBundleNow() {
     writeCachedCatalogBundle(nextBundle);
 
     if (!canAttemptFirestoreWrite()) return false;
-    const serialized = serializeCatalogBundleUnderLimit(nextBundle, 460000);
-    if (serialized.length > 490000) return false;
-
+    const fullSerialized = JSON.stringify(nextBundle);
     const now = new Date().toISOString();
-    const docPayload = {
-      id: LIVE_CATALOG_BUNDLE_DOC_ID,
-      setting_key: LIVE_CATALOG_BUNDLE_SETTING_KEY,
-      setting_value: serialized,
-      setting_type: "json_bundle",
-      changed_by: auth.currentUser?.email || OWNER_EMAIL,
-      created_date: "2026-01-01T00:00:00.000Z",
-      updated_date: now,
+    const actorEmail = auth.currentUser?.email || OWNER_EMAIL;
+    const SINGLE_DOC_MAX = 440000;
+    const SHARD_CHUNK_SIZE = 410000;
+
+    const writeDocWithFallback = async (docId, settingKey, value, settingType) => {
+      const docPayload = {
+        id: docId,
+        setting_key: settingKey,
+        setting_value: value,
+        setting_type: settingType,
+        changed_by: actorEmail,
+        created_date: "2026-01-01T00:00:00.000Z",
+        updated_date: now,
+      };
+      let restRes = await writeFirestoreBundleViaRest(docPayload, 10000, docId);
+      if (restRes.ok) return true;
+      if (!restRes.quota) {
+        await new Promise((r) => setTimeout(r, 350));
+        restRes = await writeFirestoreBundleViaRest(docPayload, 10000, docId);
+        if (restRes.ok) return true;
+      }
+      if (!restRes.quota && canAttemptFirestoreWrite()) {
+        try {
+          await Promise.race([
+            setDoc(doc(db, "app_settings", docId), docPayload),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("SDK bundle write timeout")), 6000)),
+          ]);
+          return true;
+        } catch (err) {
+          if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
+        }
+      }
+      return false;
     };
 
-    // 1. Primary fast path: Direct Firestore REST API v1 PATCH (~200ms, reliable on all browsers & WebViews)
-    let restRes = await writeFirestoreBundleViaRest(docPayload, 8000);
-    if (restRes.ok) {
+    let allOk = false;
+    if (fullSerialized.length <= SINGLE_DOC_MAX) {
+      allOk = await writeDocWithFallback(
+        LIVE_CATALOG_BUNDLE_DOC_ID,
+        LIVE_CATALOG_BUNDLE_SETTING_KEY,
+        fullSerialized,
+        "json_bundle"
+      );
+    } else {
+      // Split huge catalogs cleanly across multiple app_settings shard docs (no stripping, unlimited capacity!)
+      const shardKeys = [];
+      const slices = [];
+      for (let offset = 0; offset < fullSerialized.length; offset += SHARD_CHUNK_SIZE) {
+        const idx = slices.length;
+        shardKeys.push(`set___live_catalog_shard_${idx}__`);
+        slices.push(fullSerialized.slice(offset, offset + SHARD_CHUNK_SIZE));
+      }
+      const shardResults = await Promise.all(
+        slices.map((slice, idx) =>
+          writeDocWithFallback(
+            shardKeys[idx],
+            `__live_catalog_shard_${idx}__`,
+            slice,
+            "json_bundle_shard"
+          )
+        )
+      );
+      if (shardResults.every(Boolean)) {
+        const manifest = JSON.stringify({
+          sharded: true,
+          shardCount: shardKeys.length,
+          shardKeys,
+          deletedIds: nextBundle.deletedIds || [],
+          updatedAt: nextBundle.updatedAt,
+        });
+        allOk = await writeDocWithFallback(
+          LIVE_CATALOG_BUNDLE_DOC_ID,
+          LIVE_CATALOG_BUNDLE_SETTING_KEY,
+          manifest,
+          "json_bundle_manifest"
+        );
+      }
+    }
+
+    if (allOk) {
       _bundleLastRemoteOk = true;
       _bundleRemoteAuthoritative = nextBundle;
       return true;
-    }
-
-    // Retry REST once after short delay on transient network error
-    if (!restRes.quota) {
-      await new Promise((r) => setTimeout(r, 350));
-      restRes = await writeFirestoreBundleViaRest(docPayload, 8000);
-      if (restRes.ok) {
-        _bundleLastRemoteOk = true;
-        _bundleRemoteAuthoritative = nextBundle;
-        return true;
-      }
-    }
-
-    // 2. Fallback: Firebase JS SDK setDoc
-    if (!restRes.quota && canAttemptFirestoreWrite()) {
-      try {
-        await Promise.race([
-          setDoc(doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID), docPayload),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("SDK bundle write timeout")), 6000)),
-        ]);
-        _bundleLastRemoteOk = true;
-        _bundleRemoteAuthoritative = nextBundle;
-        return true;
-      } catch (err) {
-        if (isWriteQuotaExceededError(err)) markWriteQuotaExhausted();
-      }
     }
     return false;
   };
@@ -2400,12 +2477,18 @@ function createPublicCatalogEntity({
           const ref = doc(db, "app_settings", LIVE_CATALOG_BUNDLE_DOC_ID);
           const unsubSnap = onSnapshot(
             ref,
-            (snap) => {
+            async (snap) => {
               if (!snap || !snap.exists()) return;
               try {
                 const rawJson = snap.data()?.setting_value;
                 if (!rawJson || typeof rawJson !== "string") return;
-                const parsed = JSON.parse(rawJson);
+                const parsedRaw = JSON.parse(rawJson);
+                const parsed = await resolveShardedCatalogBundle(parsedRaw, async (shardId) => {
+                  const rest = await fetchFirestoreAppSettingValueViaRest(shardId, 6000);
+                  if (rest.ok) return rest.value;
+                  const sSnap = await getDoc(doc(db, "app_settings", shardId));
+                  return sSnap.exists() ? String(sSnap.data()?.setting_value || "") : "";
+                });
                 if (!parsed || typeof parsed !== "object" || !parsed.collections) return;
                 const prevTs = _bundleMemCache?.updatedAt || "";
                 if (parsed.updatedAt && parsed.updatedAt === prevTs) return;
@@ -3159,7 +3242,7 @@ function uint8ToBase64(bytes) {
   return btoa(binary);
 }
 
-const MAX_FREE_FIRESTORE_PDF_BYTES = 5 * 1024 * 1024; // 5 MB (~10 Firestore docs)
+const MAX_FREE_FIRESTORE_PDF_BYTES = 15 * 1024 * 1024; // 15 MB (~30 Firestore docs)
 const FIRESTORE_PDF_RAW_CHUNK_BYTES = 500 * 1024; // 500 KB raw -> ~667 KB base64 (< 750 KB rule limit)
 
 async function uploadPdfToFirestoreChunks(fileId, bytes, safeFileName, onProgress) {
@@ -3779,11 +3862,119 @@ export async function deleteFirestorePdfChunks(pdfUrl) {
   }
 }
 
+async function ensureAdminServerSession(forceRefresh = false) {
+  if (forceRefresh && auth.currentUser?.emailVerified) {
+    await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => "");
+  } else if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
+    await exchangeFirebaseTokenForServerSession(auth.currentUser, false).catch(() => "");
+  }
+}
+
+async function uploadFileViaFreeCloudProvider(file, folder, onProgress) {
+  if (!file) return null;
+  await ensureAdminServerSession(false);
+  const contentType = file.type || "application/octet-stream";
+
+  // 1. Fast zero-server-RAM path: direct browser -> Supabase Storage signed upload (<= 50 MB)
+  if (file.size <= 50 * 1024 * 1024) {
+    try {
+      const requestSignedUrl = async () =>
+        fetch(apiUrl("/api/storage/signed-upload-url"), {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            folder,
+            fileName: file.name || `${folder}_${Date.now()}`,
+            contentType,
+          }),
+        });
+      let signRes = await requestSignedUrl();
+      if (signRes.status === 401 && auth.currentUser?.emailVerified) {
+        await ensureAdminServerSession(true);
+        signRes = await requestSignedUrl();
+      }
+      if (signRes.ok) {
+        const signData = await signRes.json().catch(() => null);
+        if (signData?.ok && signData?.signedUrl && signData?.publicUrl) {
+          onProgress?.({ percent: 15, loaded: 0, total: file.size, speedText: "جاري الرفع إلى Supabase Storage..." });
+          await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("PUT", signData.signedUrl, true);
+            xhr.setRequestHeader("Content-Type", contentType);
+            xhr.setRequestHeader("x-upsert", "true");
+            xhr.upload.onprogress = (ev) => {
+              if (ev.lengthComputable && ev.total > 0) {
+                const pct = Math.min(97, Math.max(15, Math.round(15 + (ev.loaded / ev.total) * 82)));
+                onProgress?.({
+                  percent: pct,
+                  loaded: ev.loaded,
+                  total: ev.total,
+                  speedText: "جاري الرفع إلى Supabase Storage...",
+                });
+              }
+            };
+            xhr.onload = () => {
+              if (xhr.status >= 200 && xhr.status < 300) resolve();
+              else reject(new Error(`Supabase upload failed (HTTP ${xhr.status})`));
+            };
+            xhr.onerror = () => reject(new Error("تعذر الاتصال بـ Supabase Storage"));
+            xhr.ontimeout = () => reject(new Error("انتهت مهلة الرفع إلى Supabase Storage"));
+            xhr.timeout = 180000;
+            xhr.send(file);
+          });
+          return {
+            file_url: signData.publicUrl,
+            url: signData.publicUrl,
+            storage: "supabase",
+            verified: true,
+          };
+        }
+      }
+    } catch (supaErr) {
+      // Fall through to server-proxied /api/upload-media (GitHub Releases / Supabase) or Firestore fallback
+      console.warn("Signed Supabase upload skipped/failed:", supaErr?.message || supaErr);
+    }
+  }
+
+  // 2. Server-proxied free cloud upload (GitHub Releases up to 100 MB, or Supabase fallback <= 50 MB)
+  if (file.size <= 100 * 1024 * 1024) {
+    try {
+      const proxyUrl = apiUrl(
+        `/api/upload-media?folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}`
+      );
+      const sendProxy = async () =>
+        fetch(proxyUrl, {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": contentType }),
+          body: file,
+        });
+      onProgress?.({ percent: 30, loaded: 0, total: file.size, speedText: "جاري الرفع السحابي المجاني..." });
+      let res = await sendProxy();
+      if (res.status === 401 && auth.currentUser?.emailVerified) {
+        await ensureAdminServerSession(true);
+        res = await sendProxy();
+      }
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data?.file_url) {
+          return {
+            file_url: data.file_url,
+            url: data.file_url,
+            storage: data.provider || "cloud_media",
+            verified: true,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
 async function handleLocalOrCloudUpload({ file, onProgress }) {
   if (!file) throw new Error("لم يتم اختيار ملف");
 
-  // PDF files: upload directly to Firebase Storage so Firestore only stores book metadata + download URL
-  // (zero PDF chunks written to or read from Firestore, preventing free-tier quota exhaustion).
+  // PDF files: Firebase Storage -> Free Cloud Storage (Supabase/GitHub) -> Firestore chunks (<=15MB) -> server disk
   if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
@@ -3829,9 +4020,22 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
       }
 
-      // 2. Free Spark-tier fallback (permanent & zero cost):
-      //    (a) PDFs <= 5 MB when signed in as verified Firebase Admin -> Firestore `book_files` chunks (permanent across redeploys!)
-      //    (b) Also upload/mirror to server disk via /api/upload-pdf (with automatic Firebase->server token exchange on 401)
+      // 2. Free Cloud Media Storage (Supabase 1GB Free OR GitHub Releases — supports large PDFs permanently!)
+      const cloudRes = await uploadFileViaFreeCloudProvider(file, "books", onProgress);
+      if (cloudRes?.file_url) {
+        await offlineDB.cachePdf(cloudRes.file_url, buffer, cloudRes.file_url, safeFileName).catch(() => {});
+        onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
+        return {
+          file_url: cloudRes.file_url,
+          url: cloudRes.file_url,
+          status: "uploaded",
+          verified: true,
+          storage: cloudRes.storage,
+          size: bytes.length,
+        };
+      }
+
+      // 3. Free Spark-tier Firestore fallback (up to 15 MB permanently in book_files chunks!) + server disk mirror
       const refUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
       let savedInFirestore = false;
       let savedOnServer = false;
@@ -3856,11 +4060,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       }
 
       const attemptServerUpload = async (forceRefreshSession = false) => {
-        if (forceRefreshSession && auth.currentUser?.emailVerified) {
-          await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => "");
-        } else if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
-          await exchangeFirebaseTokenForServerSession(auth.currentUser, false).catch(() => "");
-        }
+        await ensureAdminServerSession(forceRefreshSession);
         const uploadUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
         const res = await fetch(uploadUrl, {
           method: "POST",
@@ -3882,7 +4082,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         if (res.ok && data?.ok) {
           savedOnServer = true;
         } else if (res.status === 401) {
-          serverErrorMsg = "يلزم تسجيل الدخول بحساب المشرف (Google أو كلمة مرور لوحة المطور) لرفع ملف PDF.";
+          serverErrorMsg = "يلزم تسجيل الدخول بحساب المشرف لرفع ملف PDF.";
         } else {
           serverErrorMsg = data?.error || `تعذر رفع ملف PDF إلى الخادم (HTTP ${res.status}).`;
         }
@@ -3893,7 +4093,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       if (!savedInFirestore && !savedOnServer) {
         const sizeHint =
           bytes.length > MAX_FREE_FIRESTORE_PDF_BYTES
-            ? " للكتب الكبيرة مجاناً، ارفع الملف على Archive.org والصق رابطه المباشر."
+            ? " للكتب الأكبر من 15 ميجابايت، اربط Supabase المجاني في Render أو الصق رابط Google Drive / Archive.org المباشر."
             : "";
         throw new Error((serverErrorMsg || firestoreErrorMsg || "تعذر رفع ملف PDF.") + sizeHint);
       }
@@ -3909,18 +4109,39 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         size: bytes.length,
         warning: savedInFirestore
           ? undefined
-          : "تم حفظ PDF على الخادم المجاني مؤقتاً. للكتب الكبيرة الدائمة مجاناً يُنصح برفع الملف على Archive.org ولصق رابطه المباشر.",
+          : "تم حفظ PDF على الخادم المجاني مؤقتاً. للكتب الكبيرة الدائمة مجاناً يُنصح بتفعيل Supabase Storage في Render أو لصق رابط Google Drive / Archive.org.",
       };
     }
   }
 
-  // Video files: direct binary upload needs Firebase Storage (paid Blaze plan)
+  // Video files: try Free Cloud Media Storage (Supabase 1GB Free / GitHub Releases) before prompting for direct links
   if (file.type?.startsWith("video/") || /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name || "")) {
-    throw new Error("رفع ملفات الفيديو مباشرة يتطلب تفعيل Firebase Storage (خطة مدفوعة). بدلاً من ذلك الصق رابط YouTube أو رابط فيديو MP4 مباشر مجاناً.");
+    onProgress?.({ percent: 5, loaded: 0, total: file.size || 0, speedText: "جاري تحضير الفيديو للرفع السحابي..." });
+    const cloudVideo = await uploadFileViaFreeCloudProvider(file, "videos", onProgress);
+    if (cloudVideo?.file_url) {
+      onProgress?.({ percent: 100, loaded: file.size || 0, total: file.size || 0, speedText: "تم رفع الفيديو ✓" });
+      return {
+        file_url: cloudVideo.file_url,
+        url: cloudVideo.file_url,
+        status: "uploaded",
+        verified: true,
+        storage: cloudVideo.storage,
+        size: file.size,
+      };
+    }
+    throw new Error(
+      "لرفع ملفات الفيديو مباشرة من الجهاز مجاناً، أضف Supabase Storage (SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY) في Render — أو الصق رابط YouTube أو Google Drive أو MP4 مباشر مجاناً الآن."
+    );
   }
 
-  // Image files: compress to compact Data URL so multiple book covers fit inside the 460KB live catalog bundle document
+  // Image files: try Supabase/GitHub if configured, otherwise compact to Data URL
   if (file.type?.startsWith("image/")) {
+    if (file.size > 450 * 1024) {
+      const cloudImg = await uploadFileViaFreeCloudProvider(file, "images", onProgress);
+      if (cloudImg?.file_url) {
+        return { file_url: cloudImg.file_url, url: cloudImg.file_url, storage: cloudImg.storage };
+      }
+    }
     let dataUrl = await compressImageToDataUrl(file, 640, 0.76);
     if (dataUrl.length > 55000) {
       dataUrl = await compressImageToDataUrl(file, 480, 0.68);
@@ -3934,14 +4155,20 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
     return { file_url: dataUrl, url: dataUrl };
   }
 
-  // Other files (custom fonts, etc.): convert to Data URL and enforce Firestore 500KB field limit
+  // Other files (custom fonts, etc.): try Supabase/GitHub first for large fonts, then Data URL
+  const isFont = /\.(ttf|otf|woff2?)$/i.test(file.name || "") || file.type?.includes("font");
+  if (isFont && file.size > 260 * 1024) {
+    const cloudFont = await uploadFileViaFreeCloudProvider(file, "fonts", onProgress);
+    if (cloudFont?.file_url) {
+      return { file_url: cloudFont.file_url, url: cloudFont.file_url, storage: cloudFont.storage };
+    }
+  }
   const dataUrl = await compressImageToDataUrl(file);
   if (dataUrl.length > 460000) {
-    const isFont = /\.(ttf|otf|woff2?)$/i.test(file.name || "") || file.type?.includes("font");
     throw new Error(
       isFont
-        ? "حجم ملف الخط يتجاوز الحد المجاني للتخزين السحابي (~320 كيلوبايت). استخدم صيغة WOFF2 مضغوطة أصغر من 320KB أو خطاً من القائمة."
-        : "حجم الملف كبير جداً للتخزين السحابي (الحد الأقصى ~320 كيلوبايت)، استخدم ملفاً أصغر أو رابطاً مباشراً"
+        ? "حجم ملف الخط يتجاوز ~320 كيلوبايت. لتخزين الخطوط الكبيرة مجاناً أضف Supabase Storage في Render أو استخدم صيغة WOFF2 أصغر."
+        : "حجم الملف كبير جداً للتخزين السحابي (الحد الأقصى ~320 كيلوبايت)، استخدم ملفاً أصغر أو فعّل Supabase Storage"
     );
   }
   return { file_url: dataUrl, url: dataUrl };
