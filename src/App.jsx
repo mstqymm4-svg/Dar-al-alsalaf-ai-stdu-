@@ -45,28 +45,33 @@ const isDynamicImportError = (err) => {
   );
 };
 
+const tryReloadOnStaleChunk = () => {
+  if (typeof window === "undefined") return false;
+  try {
+    const now = Date.now();
+    const lastTs = Number(sessionStorage.getItem("dau_chunk_reload_ts") || 0);
+    if (!Number.isFinite(lastTs) || now - lastTs > 15000) {
+      sessionStorage.setItem("dau_chunk_reload_ts", String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {}
+  return false;
+};
+
 const lazyWithRetry = (importer) =>
   lazy(async () => {
     try {
       const mod = await importer();
-      try { sessionStorage.removeItem("dau_chunk_reload_attempted"); } catch {}
       return mod;
     } catch (err) {
       if (!isDynamicImportError(err)) throw err;
       await new Promise((resolve) => setTimeout(resolve, 250));
       try {
-        const mod = await importer();
-        try { sessionStorage.removeItem("dau_chunk_reload_attempted"); } catch {}
-        return mod;
+        return await importer();
       } catch (retryErr) {
-        if (typeof window !== "undefined") {
-          try {
-            if (!sessionStorage.getItem("dau_chunk_reload_attempted")) {
-              sessionStorage.setItem("dau_chunk_reload_attempted", "1");
-              window.location.reload();
-              return new Promise(() => {});
-            }
-          } catch {}
+        if (isDynamicImportError(retryErr) && tryReloadOnStaleChunk()) {
+          return new Promise(() => {});
         }
         throw retryErr;
       }
@@ -109,6 +114,11 @@ class AppErrorBoundary extends Component {
     return { hasError: true, error };
   }
   componentDidCatch(error, info) {
+    if (isDynamicImportError(error)) {
+      if (tryReloadOnStaleChunk()) return;
+      console.warn("[AppErrorBoundary] Stale module import:", error?.message || error);
+      return;
+    }
     console.error("[AppErrorBoundary] Uncaught render error:", error, info);
   }
   render() {

@@ -2,8 +2,8 @@
 /* v7: cache-first for content-hashed Vite /assets/* bundles & Google Fonts,
    bounded cache eviction (max 120 asset entries), strict navigate-only HTML fallback,
    and bypass for /api/, /functions/, /.well-known/, and PDF.js module workers. */
-const SHELL = "dau-shell-v7";
-const ASSETS = "dau-assets-v7";
+const SHELL = "dau-shell-v8";
+const ASSETS = "dau-assets-v8";
 const MAX_ASSET_ENTRIES = 120;
 
 // App shell: the HTML entry so the app can boot with no network at all.
@@ -67,11 +67,14 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // Never intercept API, auth, functions, TWA verification, or PDF.js module workers
+  // Never intercept API, auth, functions, TWA verification, Vite dev endpoints, or PDF.js module workers
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/functions/") ||
     url.pathname.startsWith("/.well-known/") ||
+    url.pathname.startsWith("/node_modules/") ||
+    url.pathname.startsWith("/@") ||
+    url.pathname.startsWith("/src/") ||
     /pdf\.worker/i.test(url.pathname) ||
     /\.mjs$/i.test(url.pathname)
   ) {
