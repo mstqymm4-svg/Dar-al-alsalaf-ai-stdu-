@@ -330,6 +330,13 @@ export function hasMailTransportConfigured(): boolean {
   return getHttpsEmailProviders().length > 0 || getSmtpCandidates().length > 0;
 }
 
+export function getMailTransportSummary() {
+  return {
+    httpsProviders: getHttpsEmailProviders(),
+    smtpAccountCount: getSmtpCandidates().length,
+  };
+}
+
 async function sendMailViaHttpsProviders(options: {
   to: string;
   subject: string;
@@ -366,11 +373,11 @@ async function sendMailViaHttpsProviders(options: {
       const raw = await res.text();
       let parsed: any = null;
       try { parsed = JSON.parse(raw); } catch {}
-      if (res.ok && parsed?.ok !== false && parsed?.success !== false) {
+      if (res.ok && parsed && (parsed.ok === true || parsed.success === true)) {
         console.log(`[OTP Service] Email delivered via HTTPS webhook to ${options.to}`);
         return { ok: true, sender: OFFICIAL_EMAIL };
       }
-      lastError = parsed?.error || `Webhook HTTP ${res.status}`;
+      lastError = parsed?.error || (res.ok && !parsed ? 'Webhook returned non-JSON response (check "Anyone" access in Google Apps Script)' : `Webhook HTTP ${res.status}`);
     } catch (err: any) {
       clearTimeout(timer);
       lastError = err?.message || 'Webhook delivery failed';

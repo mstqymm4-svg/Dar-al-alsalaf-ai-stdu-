@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import dns from 'dns';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart, hasMailTransportConfigured } from './server/otpManager.ts';
+import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart, hasMailTransportConfigured, getMailTransportSummary } from './server/otpManager.ts';
 import { logAuditEvent, getRecentAuditLogs, isAuditLogReady } from './server/auditLogger.ts';
 import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
 
@@ -578,6 +578,7 @@ async function startServer() {
       storageMode: 'local_disk_single_instance',
       services: {
         smtpConfigured,
+        mailTransports: getMailTransportSummary(),
         devPasswordConfigured: isDevPasswordConfigured(),
         firebaseConfigured: Boolean(getFirebaseWebApiKey()),
         storageWritable,
