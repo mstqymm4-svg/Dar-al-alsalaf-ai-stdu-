@@ -72,7 +72,7 @@ async function startServer() {
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-Range, X-Session-Token, X-Firebase-Id-Token, X-Device-Session-Id');
-      res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type, Content-Disposition');
+      res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type, Content-Disposition, X-Proxy-Error-Code');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
@@ -3081,16 +3081,35 @@ async function startServer() {
     throw new Error('Redirect limit exceeded');
   }
 
+  function isGoogleSignInRedirect(rawUrl: string): boolean {
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'accounts.google.com' &&
+        (parsed.pathname.toLowerCase().includes('/servicelogin') ||
+          parsed.pathname.toLowerCase().includes('/signin') ||
+          parsed.pathname.toLowerCase().includes('/accountchooser'))
+      );
+    } catch {
+      return false;
+    }
+  }
+
   async function openExternalPdfStream(
     rawUrl: string,
     method: 'GET' | 'HEAD',
     clientRange?: string
-  ): Promise<{ upstream: Response; finalUrl: string }> {
+  ): Promise<{ upstream: Response; finalUrl: string; errorCode?: string }> {
     let normalizedInput = rawUrl;
     if (isGoogleDriveUrl(rawUrl)) {
       const fileId = extractGoogleDriveFileId(rawUrl);
       if (fileId && !rawUrl.includes('/export?format=pdf') && !rawUrl.includes('drive.usercontent.google.com/download')) {
-        normalizedInput = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+        let resourceKey = '';
+        try {
+          resourceKey = new URL(rawUrl).searchParams.get('resourcekey') || '';
+        } catch {}
+        normalizedInput = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t${resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : ''}`;
       }
     }
     const cachedDrive = isGoogleDriveUrl(normalizedInput) ? resolvedDrivePdfCache.get(normalizedInput) : undefined;
@@ -3108,6 +3127,10 @@ async function startServer() {
 
     let attempt = await fetchExternalWithHeaderTimeout(targetUrl, method, baseHeaders, 6, 25000);
     let upstream = attempt.response;
+    if (isGoogleSignInRedirect(attempt.finalUrl || '') || ((upstream.status === 401 || upstream.status === 403) && isGoogleDriveUrl(targetUrl))) {
+      try { await upstream.body?.cancel(); } catch {}
+      return { upstream, finalUrl: attempt.finalUrl, errorCode: 'DRIVE_NOT_PUBLIC' };
+    }
     const ct = (upstream.headers.get('content-type') || '').toLowerCase();
 
     // Google Drive large files (>100MB) may return an HTML virus-scan confirmation form with dynamic uuid/confirm tokens
@@ -3175,10 +3198,20 @@ async function startServer() {
       return res.status(400).end();
     }
     try {
-      let { upstream } = await openExternalPdfStream(pdfUrl, 'HEAD');
+      let result = await openExternalPdfStream(pdfUrl, 'HEAD');
+      if (result.errorCode === 'DRIVE_NOT_PUBLIC') {
+        res.setHeader('X-Proxy-Error-Code', 'DRIVE_NOT_PUBLIC');
+        return res.status(403).end();
+      }
+      let { upstream } = result;
       if (upstream.status === 405 || upstream.status === 501) {
         try { await upstream.body?.cancel(); } catch {}
-        ({ upstream } = await openExternalPdfStream(pdfUrl, 'GET', 'bytes=0-0'));
+        result = await openExternalPdfStream(pdfUrl, 'GET', 'bytes=0-0');
+        if (result.errorCode === 'DRIVE_NOT_PUBLIC') {
+          res.setHeader('X-Proxy-Error-Code', 'DRIVE_NOT_PUBLIC');
+          return res.status(403).end();
+        }
+        upstream = result.upstream;
       }
       try { await upstream.body?.cancel(); } catch {}
       if (!upstream.ok && upstream.status !== 206) {
@@ -3216,7 +3249,11 @@ async function startServer() {
     }
     try {
       const rangeReq = req.headers.range ? String(req.headers.range) : undefined;
-      const { upstream } = await openExternalPdfStream(pdfUrl, 'GET', rangeReq);
+      const { upstream, errorCode } = await openExternalPdfStream(pdfUrl, 'GET', rangeReq);
+      if (errorCode === 'DRIVE_NOT_PUBLIC') {
+        res.setHeader('X-Proxy-Error-Code', 'DRIVE_NOT_PUBLIC');
+        return res.status(403).send('Google Drive file is private or restricted. Please change sharing to Anyone with the link.');
+      }
       if (!upstream.ok && upstream.status !== 206) {
         try { await upstream.body?.cancel(); } catch {}
         return res.status(upstream.status).send('Failed to fetch external PDF');

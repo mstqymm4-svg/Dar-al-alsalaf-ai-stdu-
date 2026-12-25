@@ -315,6 +315,15 @@ export default function DevBooks() {
       if (!res) {
         res = await fetch(apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(url)}`));
       }
+      if (res.headers.get("x-proxy-error-code") === "DRIVE_NOT_PUBLIC" || (res.status === 403 && /drive\.google\.com|googleusercontent\.com/i.test(url))) {
+        toast.error("هذا الملف في Google Drive خاص (مقيّد). غيّر صلاحية المشاركة إلى «أي شخص لديه الرابط» ليتمكن القراء من فتحه.");
+        setForm(p => ({
+          ...p,
+          pdf_url: url,
+          title: p.title || titleFromPdfUrl(url),
+        }));
+        return;
+      }
       if (!res.ok) throw new Error("Failed to fetch");
       const blob = await res.blob();
       const filename = url.split("/").pop().split("?")[0] || "book.pdf";

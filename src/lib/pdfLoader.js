@@ -401,6 +401,18 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
 
     // Progressive Range + Non-Range Fallbacks for any external URL & Android APK/AAB WebViews
     if ((source === "remote" || source === "remote-proxy") && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)) {
+      if (proxyCandidates.length > 0 && /drive\.google\.com|googleusercontent\.com/i.test(url)) {
+        try {
+          const diag = await fetch(proxyCandidates[0], { method: "HEAD" });
+          if (diag.headers.get("x-proxy-error-code") === "DRIVE_NOT_PUBLIC" || diag.status === 403) {
+            throw Object.assign(new Error("DRIVE_NOT_PUBLIC"), { code: "DRIVE_NOT_PUBLIC" });
+          }
+        } catch (diagErr) {
+          if (diagErr?.code === "DRIVE_NOT_PUBLIC") {
+            throw new Error(getArabicPdfErrorMessage(diagErr));
+          }
+        }
+      }
       const attemptPlans = [];
       if (source === "remote") {
         // First try progressive Range streaming through each /api/proxy-pdf candidate (crucial for >50MB CORS-blocked PDFs)
@@ -704,6 +716,10 @@ function getArabicPdfErrorMessage(error) {
   const t = getCurrentT();
   if (!error) return t.pdfErrUnknown;
 
+  if (error.code === "DRIVE_NOT_PUBLIC" || String(error.message || "").includes("DRIVE_NOT_PUBLIC")) {
+    return "هذا الكتاب على Google Drive خاص (مقيّد). يرجى فتح إعدادات المشاركة للملف في Google Drive وتغييرها إلى «أي شخص لديه الرابط» ثم إعادة المحاولة.";
+  }
+
   const msg = (error.message || "").toLowerCase();
   const name = (error.name || "").toLowerCase();
 
@@ -712,6 +728,9 @@ function getArabicPdfErrorMessage(error) {
   }
   if (name === "missingpdferror" || msg.includes("missing pdf") || msg.includes("404")) {
     return t.pdfErrMissing;
+  }
+  if (error.status === 403 || msg.includes("403")) {
+    return "لا يمكن الوصول إلى ملف الكتاب (403). تأكد من أن رابط Google Drive مشارك بصلاحية «أي شخص لديه الرابط».";
   }
   if (name === "unexpectedresponseexception" || msg.includes("network") || msg.includes("failed to fetch") || msg.includes("cors")) {
     return t.pdfErrNetwork;

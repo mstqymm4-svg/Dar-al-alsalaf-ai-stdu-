@@ -36,7 +36,8 @@ export function normalizeCloudAssetUrl(rawUrl, kind = "auto") {
         if (kind === "image") {
           return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`;
         }
-        return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+        const resourceKey = parsed.searchParams.get("resourcekey") || "";
+        return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t${resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : ""}`;
       }
     }
 
