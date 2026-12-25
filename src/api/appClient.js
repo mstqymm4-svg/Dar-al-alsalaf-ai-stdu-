@@ -4482,19 +4482,6 @@ export const appClient = {
           } else {
             firestoreDeleteErrors.push("firestore_quota_or_offline");
           }
-
-          if (canAttemptFirestoreWrite()) {
-            try {
-              await deleteDoc(doc(db, "account_data", sanitizeId(uid, "acc")));
-            } catch (err) {
-              if (err?.code !== "not-found") {
-                firestoreDeleteErrors.push(`account_data/${uid}: ${err?.code || err?.message || "delete_failed"}`);
-              }
-              if (isQuotaExceededError(err)) {
-                markWriteQuotaExhausted();
-              }
-            }
-          }
         }
 
         if (fbUser) {

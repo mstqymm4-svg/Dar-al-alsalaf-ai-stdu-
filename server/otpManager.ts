@@ -38,7 +38,10 @@ interface OtpRecord {
   attempts: number;
 }
 
-const OTP_STORE_PATH = path.resolve(process.cwd(), 'runtime-data', 'otp_store.json');
+const OTP_RUNTIME_DIR = (process.env.PERSISTENT_DATA_DIR || '').trim()
+  ? path.resolve(String(process.env.PERSISTENT_DATA_DIR).trim(), 'runtime-data')
+  : path.resolve(process.cwd(), 'runtime-data');
+const OTP_STORE_PATH = path.join(OTP_RUNTIME_DIR, 'otp_store.json');
 
 function loadOtpStoreFromDisk(): Map<string, OtpRecord> {
   const map = new Map<string, OtpRecord>();
@@ -84,7 +87,7 @@ function saveOtpStoreToDisk(map: Map<string, OtpRecord>) {
   }
 }
 
-const USED_OTP_TOKENS_PATH = path.resolve(process.cwd(), 'runtime-data', 'used_otp_tokens.json');
+const USED_OTP_TOKENS_PATH = path.join(OTP_RUNTIME_DIR, 'used_otp_tokens.json');
 
 function loadUsedOtpTokensFromDisk(): Map<string, number> {
   const map = new Map<string, number>();
@@ -185,7 +188,7 @@ function hashOtp(email: string, otp: string): string {
     .digest('hex');
 }
 
-const OTP_SECRET_FILE = path.resolve(process.cwd(), 'runtime-data', '.otp_hmac_secret');
+const OTP_SECRET_FILE = path.join(OTP_RUNTIME_DIR, '.otp_hmac_secret');
 
 function loadOrCreatePersistentOtpSecret(): string {
   try {

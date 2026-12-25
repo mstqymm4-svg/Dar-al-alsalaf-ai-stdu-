@@ -16,7 +16,10 @@ export interface AuditLogEntry {
   details?: Record<string, string | number | boolean | null>;
 }
 
-const AUDIT_LOG_PATH = path.resolve(process.cwd(), 'runtime-data', 'audit_logs.jsonl');
+const persistentBaseDir = (process.env.PERSISTENT_DATA_DIR || '').trim();
+const AUDIT_LOG_PATH = persistentBaseDir
+  ? path.resolve(persistentBaseDir, 'runtime-data', 'audit_logs.jsonl')
+  : path.resolve(process.cwd(), 'runtime-data', 'audit_logs.jsonl');
 const MAX_MEMORY_LOGS = 500;
 const SENSITIVE_KEY_RE = /(password|pass|otp|token|secret|key|authorization|cookie|credential|hash)/i;
 

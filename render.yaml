@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
-    startCommand: NODE_ENV=production ./node_modules/.bin/tsx server.ts
+    startCommand: NODE_ENV=production npm start
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -12,10 +12,20 @@ services:
         value: 22.14.0
       - key: NODE_ENV
         value: production
+      - key: PERSISTENT_DATA_DIR
+        sync: false
       - key: OTP_SECRET
         generateValue: true
       - key: SESSION_SECRET
         generateValue: true
+      - key: EMAIL_WEBHOOK_URL
+        sync: false
+      - key: EMAIL_WEBHOOK_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS

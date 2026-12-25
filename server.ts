@@ -116,8 +116,14 @@ async function startServer() {
       .toLowerCase();
   };
 
-  const sessionSecretPath = path.join(__dirname, 'runtime-data', '.session_hmac_secret');
-  const sessionRevocationsPath = path.join(__dirname, 'runtime-data', '.session_revocations.json');
+  const persistentDataRoot = (process.env.PERSISTENT_DATA_DIR || '').trim()
+    ? path.resolve(String(process.env.PERSISTENT_DATA_DIR).trim())
+    : '';
+  const runtimeDataDir = persistentDataRoot
+    ? path.join(persistentDataRoot, 'runtime-data')
+    : path.join(__dirname, 'runtime-data');
+  const sessionSecretPath = path.join(runtimeDataDir, '.session_hmac_secret');
+  const sessionRevocationsPath = path.join(runtimeDataDir, '.session_revocations.json');
   const loadOrCreateSessionSecret = (): string => {
     if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
       return process.env.SESSION_SECRET.trim();
@@ -300,7 +306,7 @@ async function startServer() {
   };
 
   // Dev Panel Password Management (scrypt hash persisted in runtime-data/.dev_panel_pass.json or process.env.DEV_PANEL_PASSWORD)
-  const devPanelPassPath = path.join(__dirname, 'runtime-data', '.dev_panel_pass.json');
+  const devPanelPassPath = path.join(runtimeDataDir, '.dev_panel_pass.json');
   const readStoredDevPasswordHash = (): string => {
     try {
       if (fs.existsSync(devPanelPassPath)) {
@@ -563,7 +569,9 @@ async function startServer() {
     const smtpConfigured = hasMailTransportConfigured();
     let storageWritable = false;
     try {
-      const targetDir = path.join(__dirname, 'data-export', 'books_storage');
+      const targetDir = persistentDataRoot
+        ? path.join(persistentDataRoot, 'books_storage')
+        : path.join(__dirname, 'data-export', 'books_storage');
       if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
       fs.accessSync(targetDir, fs.constants.W_OK);
       storageWritable = true;
@@ -575,7 +583,7 @@ async function startServer() {
       ok: true,
       status: 'healthy',
       timestamp: new Date().toISOString(),
-      storageMode: 'local_disk_single_instance',
+      storageMode: persistentDataRoot ? 'persistent_disk_configured' : 'local_disk_single_instance',
       services: {
         smtpConfigured,
         mailTransports: getMailTransportSummary(),
@@ -610,7 +618,6 @@ async function startServer() {
     'account_data',
   ]);
 
-  const runtimeDataDir = path.join(__dirname, 'runtime-data');
   const primaryCatalogStorePath = path.join(runtimeDataDir, 'live_catalog_store.json');
   const legacyCatalogStorePath = path.join(__dirname, 'data-export', 'live_catalog_store.json');
   const fallbackCatalogStorePath = '/tmp/dar_live_catalog_store.json';
@@ -2027,9 +2034,11 @@ async function startServer() {
     }
   }
 
-  // Persistent server disk storage for uploaded PDF books inside workspace data-export/books_storage
-  // (survives container restarts and works even when Firestore quota is exceeded)
-  const PRIMARY_BOOKS_STORAGE_DIR = path.join(__dirname, 'data-export', 'books_storage');
+  // Persistent server disk storage for uploaded PDF books (uses PERSISTENT_DATA_DIR/books_storage when mounted,
+  // otherwise falls back to workspace data-export/books_storage)
+  const PRIMARY_BOOKS_STORAGE_DIR = persistentDataRoot
+    ? path.join(persistentDataRoot, 'books_storage')
+    : path.join(__dirname, 'data-export', 'books_storage');
   const FALLBACK_BOOKS_STORAGE_DIR = path.join('/tmp', 'dar_books_storage');
   let BOOKS_STORAGE_DIR = PRIMARY_BOOKS_STORAGE_DIR;
   try {
