@@ -80,14 +80,18 @@ export function isStorageAuthError(err) {
  * and return its public HTTPS download URL so Firestore only stores book metadata + URL.
  */
 export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgress } = {}) {
-  const payload = bytes instanceof Uint8Array ? bytes : new Uint8Array(await file.arrayBuffer());
-  if (payload.byteLength < 64) {
+  const totalSize = bytes instanceof Uint8Array ? bytes.byteLength : Number(file?.size || 0);
+  if (totalSize < 64) {
     throw new Error("ملف PDF فارغ أو تالف");
   }
-  if (payload.byteLength > MAX_STORAGE_PDF_BYTES) {
+  if (totalSize > MAX_STORAGE_PDF_BYTES) {
     throw new Error("حجم ملف PDF يتجاوز الحد المسموح في Firebase Storage (150 ميجابايت)");
   }
-  const header = String.fromCharCode(payload[0], payload[1], payload[2], payload[3], payload[4]);
+  const headBytes =
+    bytes instanceof Uint8Array
+      ? bytes.subarray(0, 5)
+      : new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  const header = String.fromCharCode(headBytes[0], headBytes[1], headBytes[2], headBytes[3], headBytes[4]);
   if (header !== "%PDF-") {
     throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
   }
@@ -105,7 +109,8 @@ export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgre
   const storage = getFirebaseStorage();
   const fileRef = ref(storage, storagePath);
 
-  const task = uploadBytesResumable(fileRef, payload, {
+  const uploadSource = bytes instanceof Uint8Array ? bytes : file;
+  const task = uploadBytesResumable(fileRef, uploadSource, {
     contentType: "application/pdf",
     cacheControl: "public, max-age=31536000",
   });
@@ -159,7 +164,7 @@ export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgre
     downloadUrl,
     storagePath,
     fileId: cleanId,
-    size: payload.byteLength,
+    size: totalSize,
   };
 }
 

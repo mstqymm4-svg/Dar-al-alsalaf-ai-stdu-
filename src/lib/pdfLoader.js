@@ -5,7 +5,7 @@ import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/appClie
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { getCurrentT } from "./i18n";
-import { normalizeCloudAssetUrl } from "./cloudLinks";
+import { normalizeCloudAssetUrl, isMultipartManifestUrl } from "./cloudLinks";
 
 // Use Vite-bundled workerSrc (never lock a single GlobalWorkerOptions.workerPort,
 // which fails asynchronously in Android WebViews / Capacitor and breaks all subsequent opens)
@@ -116,8 +116,15 @@ function cacheActiveDocument(url, pdfDocument) {
 
 function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
   if (!pdfDocument || !url) return;
-  pdfDocument
-    .getData()
+  const checkSize = typeof pdfDocument.getDownloadInfo === "function"
+    ? pdfDocument.getDownloadInfo().catch(() => ({ length: 0 }))
+    : Promise.resolve({ length: 0 });
+  checkSize
+    .then(({ length }) => {
+      // Avoid silent OOM spikes on mobile WebViews for huge >50MB books (users can still download explicitly)
+      if (length && length > 50 * 1024 * 1024) return null;
+      return pdfDocument.getData();
+    })
     .then((uint8) => {
       if (uint8 && uint8.buffer) {
         const buf = uint8.buffer.slice(
@@ -321,8 +328,11 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
 
   // 4. Network Load with Progressive Streaming & Range Requests
   if (!loadingTask) {
+    const streamTargetUrl = isMultipartManifestUrl(url)
+      ? apiUrl(`/api/multipart-media?m=${encodeURIComponent(url)}`)
+      : url;
     loadingTask = pdfjsLib.getDocument({
-      url: url,
+      url: streamTargetUrl,
       ...fontOpts,
       disableAutoFetch: false,
       disableStream: false,
@@ -381,7 +391,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
     }
 
     // Fallback for Android APK/AAB WebViews where Range headers or CORS may block direct streaming
-    if (source === "remote" && /^https?:\/\//i.test(url)) {
+    if (source === "remote" && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)) {
       try {
         const fallbackTask = pdfjsLib.getDocument({
           url: url,
@@ -555,21 +565,36 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
   let tempTask = null;
   let timer = null;
   let timedOut = false;
+  let objectUrl = "";
   try {
     const inspectPromise = (async () => {
-      const arrayBuffer =
-        fileOrBuffer instanceof ArrayBuffer
-          ? fileOrBuffer.slice(0)
-          : typeof fileOrBuffer.arrayBuffer === "function"
-          ? await fileOrBuffer.arrayBuffer()
-          : null;
-      if (!arrayBuffer || timedOut) return { numPages: 0, outline: [] };
-
-      const task = pdfjsLib.getDocument({
-        data: arrayBuffer,
-        disableAutoFetch: true,
-        disableStream: true,
-      });
+      const isLargeBlob =
+        typeof File !== "undefined" &&
+        fileOrBuffer instanceof File &&
+        fileOrBuffer.size > 45 * 1024 * 1024 &&
+        typeof URL?.createObjectURL === "function";
+      let task;
+      if (isLargeBlob) {
+        objectUrl = URL.createObjectURL(fileOrBuffer);
+        task = pdfjsLib.getDocument({
+          url: objectUrl,
+          disableAutoFetch: true,
+          disableStream: true,
+        });
+      } else {
+        const arrayBuffer =
+          fileOrBuffer instanceof ArrayBuffer
+            ? fileOrBuffer.slice(0)
+            : typeof fileOrBuffer.arrayBuffer === "function"
+            ? await fileOrBuffer.arrayBuffer()
+            : null;
+        if (!arrayBuffer || timedOut) return { numPages: 0, outline: [] };
+        task = pdfjsLib.getDocument({
+          data: arrayBuffer,
+          disableAutoFetch: true,
+          disableStream: true,
+        });
+      }
       tempTask = task;
       const doc = await task.promise;
       if (timedOut) {
@@ -596,7 +621,7 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
           } catch {}
         }
         resolve({ numPages: 0, outline: [] });
-      }, 4000);
+      }, 4500);
     });
 
     return await Promise.race([inspectPromise, timeoutPromise]);
@@ -612,6 +637,11 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
     if (tempTask && typeof tempTask.destroy === "function") {
       try {
         tempTask.destroy();
+      } catch {}
+    }
+    if (objectUrl) {
+      try {
+        URL.revokeObjectURL(objectUrl);
       } catch {}
     }
   }

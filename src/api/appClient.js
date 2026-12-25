@@ -3870,73 +3870,211 @@ async function ensureAdminServerSession(forceRefresh = false) {
   }
 }
 
+async function requestSupabaseSignedUploadUrl(folder, fileName, contentType) {
+  const requestSignedUrl = async () =>
+    fetch(apiUrl("/api/storage/signed-upload-url"), {
+      method: "POST",
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        folder,
+        fileName: fileName || `${folder}_${Date.now()}`,
+        contentType,
+      }),
+    });
+  let signRes = await requestSignedUrl();
+  if (signRes.status === 401 && auth.currentUser?.emailVerified) {
+    await ensureAdminServerSession(true);
+    signRes = await requestSignedUrl();
+  }
+  if (!signRes.ok) {
+    const err = new Error(`Signed URL failed (HTTP ${signRes.status})`);
+    err.status = signRes.status;
+    throw err;
+  }
+  const signData = await signRes.json().catch(() => null);
+  if (!signData?.ok || !signData?.signedUrl || !signData?.publicUrl) {
+    throw new Error("Invalid signed upload URL response");
+  }
+  return signData;
+}
+
+function putBlobWithXhr(signedUrl, blob, contentType, onXhrProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", signedUrl, true);
+    xhr.setRequestHeader("Content-Type", contentType);
+    xhr.setRequestHeader("x-upsert", "true");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onXhrProgress?.(ev.loaded, ev.total);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`Supabase upload failed (HTTP ${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error("تعذر الاتصال بـ Supabase Storage"));
+    xhr.ontimeout = () => reject(new Error("انتهت مهلة الرفع إلى Supabase Storage"));
+    xhr.timeout = 300000;
+    xhr.send(blob);
+  });
+}
+
 async function uploadFileViaFreeCloudProvider(file, folder, onProgress) {
   if (!file) return null;
   await ensureAdminServerSession(false);
   const contentType = file.type || "application/octet-stream";
+  const SINGLE_SUPA_MAX = 45 * 1024 * 1024;
+  const MULTIPART_SLICE_SIZE = 40 * 1024 * 1024;
 
-  // 1. Fast zero-server-RAM path: direct browser -> Supabase Storage signed upload (<= 50 MB)
-  if (file.size <= 50 * 1024 * 1024) {
+  // 1A. Fast zero-server-RAM path: single direct browser -> Supabase Storage signed upload (<= 45 MB)
+  if (file.size <= SINGLE_SUPA_MAX) {
     try {
-      const requestSignedUrl = async () =>
-        fetch(apiUrl("/api/storage/signed-upload-url"), {
-          method: "POST",
-          headers: getAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            folder,
-            fileName: file.name || `${folder}_${Date.now()}`,
-            contentType,
-          }),
+      const signData = await requestSupabaseSignedUploadUrl(
+        folder,
+        file.name || `${folder}_${Date.now()}`,
+        contentType
+      );
+      onProgress?.({ percent: 15, loaded: 0, total: file.size, speedText: "جاري الرفع إلى Supabase Storage..." });
+      await putBlobWithXhr(signData.signedUrl, file, contentType, (loaded, total) => {
+        const pct = Math.min(97, Math.max(15, Math.round(15 + (loaded / total) * 82)));
+        onProgress?.({
+          percent: pct,
+          loaded,
+          total,
+          speedText: "جاري الرفع إلى Supabase Storage...",
         });
-      let signRes = await requestSignedUrl();
-      if (signRes.status === 401 && auth.currentUser?.emailVerified) {
-        await ensureAdminServerSession(true);
-        signRes = await requestSignedUrl();
-      }
-      if (signRes.ok) {
-        const signData = await signRes.json().catch(() => null);
-        if (signData?.ok && signData?.signedUrl && signData?.publicUrl) {
-          onProgress?.({ percent: 15, loaded: 0, total: file.size, speedText: "جاري الرفع إلى Supabase Storage..." });
-          await new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open("PUT", signData.signedUrl, true);
-            xhr.setRequestHeader("Content-Type", contentType);
-            xhr.setRequestHeader("x-upsert", "true");
-            xhr.upload.onprogress = (ev) => {
-              if (ev.lengthComputable && ev.total > 0) {
-                const pct = Math.min(97, Math.max(15, Math.round(15 + (ev.loaded / ev.total) * 82)));
-                onProgress?.({
-                  percent: pct,
-                  loaded: ev.loaded,
-                  total: ev.total,
-                  speedText: "جاري الرفع إلى Supabase Storage...",
-                });
-              }
-            };
-            xhr.onload = () => {
-              if (xhr.status >= 200 && xhr.status < 300) resolve();
-              else reject(new Error(`Supabase upload failed (HTTP ${xhr.status})`));
-            };
-            xhr.onerror = () => reject(new Error("تعذر الاتصال بـ Supabase Storage"));
-            xhr.ontimeout = () => reject(new Error("انتهت مهلة الرفع إلى Supabase Storage"));
-            xhr.timeout = 180000;
-            xhr.send(file);
-          });
-          return {
-            file_url: signData.publicUrl,
-            url: signData.publicUrl,
-            storage: "supabase",
-            verified: true,
-          };
-        }
-      }
+      });
+      return {
+        file_url: signData.publicUrl,
+        url: signData.publicUrl,
+        storage: "supabase",
+        verified: true,
+      };
     } catch (supaErr) {
-      // Fall through to server-proxied /api/upload-media (GitHub Releases / Supabase) or Firestore fallback
       console.warn("Signed Supabase upload skipped/failed:", supaErr?.message || supaErr);
+    }
+  } else if (file.size <= 500 * 1024 * 1024) {
+    // 1B. Automatic Supabase Multipart Split (>45 MB to 500 MB) — bypasses 50MB single-file cap with 0 Render RAM!
+    try {
+      const totalParts = Math.ceil(file.size / MULTIPART_SLICE_SIZE);
+      const baseSlug = sanitizeId(
+        String(file.name || "asset").replace(/\.[^.]+$/, ""),
+        "mp"
+      );
+      const uploadedParts = [];
+      let uploadedOffset = 0;
+
+      for (let i = 0; i < totalParts; i++) {
+        const start = i * MULTIPART_SLICE_SIZE;
+        const end = Math.min(file.size, start + MULTIPART_SLICE_SIZE);
+        const sliceBlob = file.slice(start, end);
+        const partSign = await requestSupabaseSignedUploadUrl(
+          folder,
+          `${baseSlug}.part${i}.bin`,
+          "application/octet-stream"
+        );
+        const speedText = `جاري رفع الجزء ${i + 1} من ${totalParts} إلى السحابة...`;
+        await putBlobWithXhr(partSign.signedUrl, sliceBlob, "application/octet-stream", (loaded) => {
+          const totalLoaded = Math.min(file.size, uploadedOffset + loaded);
+          const pct = Math.min(94, Math.max(5, Math.round((totalLoaded / file.size) * 90 + 4)));
+          onProgress?.({
+            percent: pct,
+            loaded: totalLoaded,
+            total: file.size,
+            speedText,
+          });
+        });
+        uploadedOffset += sliceBlob.size;
+        uploadedParts.push({ url: partSign.publicUrl, size: sliceBlob.size });
+      }
+
+      const manifestPayload = JSON.stringify({
+        v: 1,
+        fileName: file.name || `${baseSlug}.bin`,
+        contentType,
+        totalSize: file.size,
+        partSize: MULTIPART_SLICE_SIZE,
+        parts: uploadedParts,
+      });
+      const manifestBlob = new Blob([manifestPayload], { type: "application/json" });
+      const manifestSign = await requestSupabaseSignedUploadUrl(
+        folder,
+        `${baseSlug}.darmanifest.json`,
+        "application/json"
+      );
+      onProgress?.({ percent: 96, loaded: file.size, total: file.size, speedText: "جاري تثبيت فهرس الأجزاء..." });
+      await putBlobWithXhr(manifestSign.signedUrl, manifestBlob, "application/json");
+      return {
+        file_url: manifestSign.publicUrl,
+        url: manifestSign.publicUrl,
+        storage: "supabase_multipart",
+        partsCount: uploadedParts.length,
+        verified: true,
+      };
+    } catch (multiErr) {
+      console.warn("Supabase multipart upload skipped/failed:", multiErr?.message || multiErr);
     }
   }
 
-  // 2. Server-proxied free cloud upload (GitHub Releases up to 100 MB, or Supabase fallback <= 50 MB)
+  // 2A. Streaming zero-RAM upload to GitHub Releases (>45 MB up to 500 MB)
+  if (file.size > SINGLE_SUPA_MAX && file.size <= 500 * 1024 * 1024) {
+    try {
+      const streamUrl = apiUrl(
+        `/api/upload-media-stream?folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}`
+      );
+      const sendStreamXhr = () =>
+        new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", streamUrl, true);
+          const authHdrs = getAuthHeaders({
+            "Content-Type": contentType,
+            "X-File-Size": String(file.size),
+          });
+          Object.entries(authHdrs).forEach(([k, v]) => {
+            if (v) xhr.setRequestHeader(k, String(v));
+          });
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              const pct = Math.min(97, Math.max(8, Math.round(8 + (ev.loaded / ev.total) * 89)));
+              onProgress?.({
+                percent: pct,
+                loaded: ev.loaded,
+                total: ev.total,
+                speedText: "جاري البث المباشر إلى GitHub Releases...",
+              });
+            }
+          };
+          xhr.onload = () => {
+            let parsed = null;
+            try {
+              parsed = JSON.parse(xhr.responseText || "{}");
+            } catch {}
+            resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, data: parsed });
+          };
+          xhr.onerror = () => reject(new Error("Stream upload network error"));
+          xhr.ontimeout = () => reject(new Error("Stream upload timeout"));
+          xhr.timeout = 900000;
+          xhr.send(file);
+        });
+
+      let streamRes = await sendStreamXhr();
+      if (streamRes.status === 401 && auth.currentUser?.emailVerified) {
+        await ensureAdminServerSession(true);
+        streamRes = await sendStreamXhr();
+      }
+      if (streamRes.ok && streamRes.data?.ok && streamRes.data?.file_url) {
+        return {
+          file_url: streamRes.data.file_url,
+          url: streamRes.data.file_url,
+          storage: streamRes.data.provider || "github_releases",
+          verified: true,
+        };
+      }
+    } catch {}
+  }
+
+  // 2B. Server-proxied free cloud upload (GitHub Releases / Supabase <= 100 MB)
   if (file.size <= 100 * 1024 * 1024) {
     try {
       const proxyUrl = apiUrl(
@@ -3974,35 +4112,43 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress) {
 async function handleLocalOrCloudUpload({ file, onProgress }) {
   if (!file) throw new Error("لم يتم اختيار ملف");
 
-  // PDF files: Firebase Storage -> Free Cloud Storage (Supabase/GitHub) -> Firestore chunks (<=15MB) -> server disk
+  // PDF files: Firebase Storage -> Free Cloud Storage (Supabase Single/Multipart up to 500MB, GitHub Releases) -> Firestore chunks (<=15MB) -> server disk
   if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    if (bytes.length < 64) {
+    const fileSize = Number(file.size || 0);
+    if (fileSize < 64) {
       throw new Error("ملف PDF فارغ أو تالف");
     }
-    const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+    const headerBuf = await file.slice(0, 64).arrayBuffer();
+    const headerBytes = new Uint8Array(headerBuf);
+    const header = String.fromCharCode(headerBytes[0], headerBytes[1], headerBytes[2], headerBytes[3], headerBytes[4]);
     if (header !== "%PDF-") {
       throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
     }
-    if (bytes.length > 150 * 1024 * 1024) {
-      throw new Error("حجم ملف PDF يتجاوز الحد المسموح (150 ميجابايت)");
+    if (fileSize > 500 * 1024 * 1024) {
+      throw new Error("حجم ملف PDF يتجاوز الحد المسموح (500 ميجابايت)");
     }
 
     const fileId = sanitizeId(`pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "pdf");
     const safeFileName = truncStr(file.name || "book.pdf", 300);
 
-    onProgress?.({ percent: 5, loaded: 0, total: bytes.length, speedText: "جاري التحضير..." });
+    onProgress?.({ percent: 5, loaded: 0, total: fileSize, speedText: "جاري التحضير..." });
 
-    // 1. Primary path: Firebase Storage (used automatically if Storage is enabled / Blaze plan)
+    // 1. Primary path: Firebase Storage (used automatically if Storage is enabled / Blaze plan, <= 150 MB)
     try {
+      if (fileSize > 150 * 1024 * 1024) {
+        const sizeErr = new Error("Skip Firebase Storage above 150MB");
+        sizeErr.code = "storage/bucket-unavailable";
+        throw sizeErr;
+      }
       const storageRes = await uploadPdfToFirebaseStorage(file, {
         fileId,
-        bytes,
         onProgress,
       });
-      await offlineDB.cachePdf(storageRes.downloadUrl, buffer, storageRes.downloadUrl, safeFileName).catch(() => {});
-      onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
+      if (fileSize <= 45 * 1024 * 1024) {
+        const buf = await file.arrayBuffer().catch(() => null);
+        if (buf) await offlineDB.cachePdf(storageRes.downloadUrl, buf, storageRes.downloadUrl, safeFileName).catch(() => {});
+      }
+      onProgress?.({ percent: 100, loaded: fileSize, total: fileSize, speedText: "جاهز ✓" });
       return {
         file_url: storageRes.downloadUrl,
         url: storageRes.downloadUrl,
@@ -4010,7 +4156,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         status: "uploaded",
         verified: true,
         storage: "firebase_storage",
-        size: bytes.length,
+        size: fileSize,
       };
     } catch (storageErr) {
       if (isStorageAuthError(storageErr)) {
@@ -4020,22 +4166,34 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
       }
 
-      // 2. Free Cloud Media Storage (Supabase 1GB Free OR GitHub Releases — supports large PDFs permanently!)
+      // 2. Free Cloud Media Storage (Supabase 1GB Free Single/Multipart OR GitHub Releases — supports 50–500 MB PDFs permanently!)
       const cloudRes = await uploadFileViaFreeCloudProvider(file, "books", onProgress);
       if (cloudRes?.file_url) {
-        await offlineDB.cachePdf(cloudRes.file_url, buffer, cloudRes.file_url, safeFileName).catch(() => {});
-        onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
+        if (fileSize <= 45 * 1024 * 1024) {
+          const buf = await file.arrayBuffer().catch(() => null);
+          if (buf) await offlineDB.cachePdf(cloudRes.file_url, buf, cloudRes.file_url, safeFileName).catch(() => {});
+        }
+        onProgress?.({ percent: 100, loaded: fileSize, total: fileSize, speedText: "جاهز ✓" });
         return {
           file_url: cloudRes.file_url,
           url: cloudRes.file_url,
           status: "uploaded",
           verified: true,
           storage: cloudRes.storage,
-          size: bytes.length,
+          partsCount: cloudRes.partsCount,
+          size: fileSize,
         };
       }
 
-      // 3. Free Spark-tier Firestore fallback (up to 15 MB permanently in book_files chunks!) + server disk mirror
+      // 3. Free Spark-tier Firestore fallback (up to 15 MB permanently in book_files chunks!)
+      if (fileSize > MAX_FREE_FIRESTORE_PDF_BYTES && fileSize > 80 * 1024 * 1024) {
+        throw new Error(
+          "لرفع كتب ضخمة (أكبر من 50–60 ميجابايت) مجاناً: اربط Supabase المجاني أو GitHub Releases في Render — أو الصق رابط Google Drive / Archive.org المباشر في خانة الرابط."
+        );
+      }
+
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
       const refUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
       let savedInFirestore = false;
       let savedOnServer = false;
@@ -4093,7 +4251,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
       if (!savedInFirestore && !savedOnServer) {
         const sizeHint =
           bytes.length > MAX_FREE_FIRESTORE_PDF_BYTES
-            ? " للكتب الأكبر من 15 ميجابايت، اربط Supabase المجاني في Render أو الصق رابط Google Drive / Archive.org المباشر."
+            ? " للكتب الكبيرة (أكبر من 15 ميجابايت)، اربط Supabase المجاني أو GitHub Releases في Render — أو الصق رابط Google Drive / Archive.org المباشر."
             : "";
         throw new Error((serverErrorMsg || firestoreErrorMsg || "تعذر رفع ملف PDF.") + sizeHint);
       }
@@ -4109,7 +4267,7 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         size: bytes.length,
         warning: savedInFirestore
           ? undefined
-          : "تم حفظ PDF على الخادم المجاني مؤقتاً. للكتب الكبيرة الدائمة مجاناً يُنصح بتفعيل Supabase Storage في Render أو لصق رابط Google Drive / Archive.org.",
+          : "تم حفظ PDF على الخادم المجاني مؤقتاً. للكتب الكبيرة (50–500 ميجا) الدائمة مجاناً فعّل Supabase Storage أو GitHub Releases في Render أو الصق رابط Google Drive / Archive.org.",
       };
     }
   }

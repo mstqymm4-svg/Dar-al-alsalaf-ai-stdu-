@@ -15,6 +15,8 @@ import * as db from "@/lib/offlineDB";
 import { getSetting } from "@/lib/settingsStore";
 import { getAccountEmail } from "@/lib/activeUser";
 import { getCurrentT } from "@/lib/i18n";
+import { normalizeCloudAssetUrl, isMultipartManifestUrl } from "@/lib/cloudLinks";
+import { apiUrl } from "@/lib/apiBase";
 
 // ─── Online status ────────────────────────────────────────────────────────────
 export function isOnline() {
@@ -117,8 +119,43 @@ export async function downloadBookPdf(book, onProgress) {
     return { alreadyCached: false, size: buffer.byteLength };
   }
 
-  const res = await fetch(book.pdf_url);
-  if (!res.ok) throw new Error(getCurrentT().offlineErrDownloadFailed);
+  if (isMultipartManifestUrl(book.pdf_url)) {
+    const manifestRes = await fetch(book.pdf_url);
+    if (!manifestRes.ok) throw new Error(getCurrentT().offlineErrDownloadFailed);
+    const manifest = await manifestRes.json();
+    const parts = Array.isArray(manifest?.parts) ? manifest.parts : [];
+    const totalSize = Number(manifest?.totalSize || parts.reduce((acc, p) => acc + Number(p?.size || 0), 0));
+    if (parts.length === 0 || totalSize <= 0) {
+      throw new Error(getCurrentT().offlineErrDownloadFailed);
+    }
+    const combined = new Uint8Array(totalSize);
+    let offset = 0;
+    for (const part of parts) {
+      const partRes = await fetch(part.url);
+      if (!partRes.ok) throw new Error(getCurrentT().offlineErrDownloadFailed);
+      const partBuf = new Uint8Array(await partRes.arrayBuffer());
+      combined.set(partBuf, offset);
+      offset += partBuf.byteLength;
+      onProgress?.({ received: offset, total: totalSize, percent: Math.round((offset / totalSize) * 100) });
+    }
+    await db.cachePdf(book.pdf_url, combined.buffer.slice(0, offset), book.id, book.title);
+    return { alreadyCached: false, size: offset };
+  }
+
+  const targetUrl = /^https?:\/\//i.test(book.pdf_url)
+    ? normalizeCloudAssetUrl(book.pdf_url, "pdf")
+    : book.pdf_url;
+
+  let res;
+  try {
+    res = await fetch(targetUrl);
+  } catch {
+    res = null;
+  }
+  if ((!res || !res.ok) && /^https?:\/\//i.test(targetUrl)) {
+    res = await fetch(apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(targetUrl)}`));
+  }
+  if (!res || !res.ok) throw new Error(getCurrentT().offlineErrDownloadFailed);
 
   const reader = res.body?.getReader();
   const contentLength = +res.headers.get('Content-Length') || 0;

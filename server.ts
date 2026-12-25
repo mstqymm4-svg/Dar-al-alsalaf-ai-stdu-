@@ -5,6 +5,7 @@ import path from 'path';
 import crypto from 'crypto';
 import dns from 'dns';
 import net from 'net';
+import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart, hasMailTransportConfigured, getMailTransportSummary } from './server/otpManager.ts';
 import { logAuditEvent, getRecentAuditLogs, isAuditLogReady } from './server/auditLogger.ts';
@@ -25,6 +26,7 @@ async function startServer() {
         if (
           urlPath.startsWith('/api/book-pdf') ||
           urlPath.startsWith('/api/proxy-pdf') ||
+          urlPath.startsWith('/api/multipart-media') ||
           urlPath.startsWith('/api/proxy-image') ||
           urlPath.startsWith('/api/youtube-download')
         ) {
@@ -2239,7 +2241,8 @@ async function startServer() {
       },
       limits: {
         supabaseMaxBytes: 50 * 1024 * 1024,
-        githubMaxBytes: 100 * 1024 * 1024,
+        supabaseMultipartMaxBytes: 500 * 1024 * 1024,
+        githubMaxBytes: 500 * 1024 * 1024,
         firestoreChunkMaxBytes: 15 * 1024 * 1024,
       },
     });
@@ -2412,6 +2415,241 @@ async function startServer() {
       ok: false,
       error: 'No permanent cloud media provider is configured (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or GITHUB_STORAGE_TOKEN + GITHUB_STORAGE_REPO).',
     });
+  });
+
+  // Zero-RAM streaming upload endpoint for massive books/videos (>50MB to 1.5GB) via GitHub Releases
+  app.post('/api/upload-media-stream', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to upload large media.' });
+    }
+    const gh = getGithubStorageConfig();
+    if (!gh.enabled) {
+      return res.status(503).json({ ok: false, error: 'GitHub Releases storage is not configured on the server.' });
+    }
+    const contentLength = Number(req.headers['x-file-size'] || req.headers['content-length'] || 0);
+    if (!Number.isFinite(contentLength) || contentLength <= 0 || contentLength > 1900 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: 'Valid Content-Length / X-File-Size (<= 1.9 GB) is required for streaming upload.' });
+    }
+    const fileName = String(req.query.fileName || `upload_${Date.now()}.bin`);
+    const folder = String(req.query.folder || 'media');
+    const contentType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+
+    try {
+      const ghHeaders = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${gh.token}`,
+        'User-Agent': 'dar-al-tawhid-server',
+      };
+      let releaseId: number | null = null;
+      const tagRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`, { headers: ghHeaders });
+      if (tagRes.ok) {
+        const rel: any = await tagRes.json();
+        releaseId = rel?.id || null;
+      } else if (tagRes.status === 404) {
+        const createRelRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
+          method: 'POST',
+          headers: { ...ghHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tag_name: gh.tag,
+            name: 'Media Assets Storage',
+            body: 'Permanent free asset storage for large books, videos, and fonts.',
+            draft: false,
+            prerelease: false,
+          }),
+        });
+        if (createRelRes.ok) {
+          const rel: any = await createRelRes.json();
+          releaseId = rel?.id || null;
+        }
+      }
+      if (!releaseId) {
+        return res.status(502).json({ ok: false, error: 'Could not resolve or create GitHub Release target.' });
+      }
+      const assetName = path.basename(sanitizeCloudMediaPath(folder, fileName));
+      const assetRes = await fetch(
+        `https://uploads.github.com/repos/${gh.repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`,
+        {
+          method: 'POST',
+          headers: {
+            ...ghHeaders,
+            'Content-Type': contentType,
+            'Content-Length': String(contentLength),
+          },
+          body: Readable.toWeb(req) as any,
+          duplex: 'half',
+          signal: AbortSignal.timeout(15 * 60 * 1000),
+        } as any
+      );
+      const assetJson: any = await assetRes.json().catch(() => ({}));
+      if (assetRes.ok && assetJson?.browser_download_url) {
+        logAuditEvent({ event: 'cloud_media_stream_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `github/${assetName}`, ip, details: { size: contentLength } });
+        return res.json({
+          ok: true,
+          provider: 'github_releases',
+          file_url: assetJson.browser_download_url,
+          url: assetJson.browser_download_url,
+          size: contentLength,
+        });
+      }
+      return res.status(assetRes.status || 502).json({
+        ok: false,
+        error: assetJson?.message || `GitHub Releases streaming upload failed (${assetRes.status})`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Streaming cloud upload failed' });
+    }
+  });
+
+  // Streaming HTTP 206 Range Proxy for Multipart Cloud Manifests (.darmanifest.json)
+  // Allows >50MB-500MB books/videos split into 40MB Supabase parts to stream incrementally with <1MB Render RAM
+  const multipartManifestCache = new Map<string, { expiresAt: number; manifest: { contentType: string; totalSize: number; parts: Array<{ url: string; size: number; start: number; end: number }> } }>();
+  async function loadMultipartManifest(manifestUrl: string) {
+    if (!manifestUrl || !isSafeExternalUrl(manifestUrl)) {
+      throw new Error('Invalid multipart manifest URL');
+    }
+    if (!isAllowedVideoStreamUrl(manifestUrl) && !isAllowedImageProxyHost(manifestUrl)) {
+      throw new Error('Multipart manifest host is not allowed');
+    }
+    const cached = multipartManifestCache.get(manifestUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.manifest;
+    }
+    const res = await fetchSafeExternal(manifestUrl, { headers: { Accept: 'application/json' } }, 2, 15000);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch multipart manifest (${res.status})`);
+    }
+    const raw: any = await res.json();
+    if (!raw || !Array.isArray(raw.parts) || raw.parts.length === 0) {
+      throw new Error('Malformed multipart manifest');
+    }
+    let cursor = 0;
+    const parts: Array<{ url: string; size: number; start: number; end: number }> = [];
+    for (const p of raw.parts) {
+      const partUrl = String(p?.url || '').trim();
+      const partSize = Number(p?.size || 0);
+      if (!partUrl || !Number.isFinite(partSize) || partSize <= 0 || !isSafeExternalUrl(partUrl)) {
+        throw new Error('Invalid multipart part entry');
+      }
+      if (!isAllowedVideoStreamUrl(partUrl) && !isAllowedImageProxyHost(partUrl)) {
+        throw new Error('Multipart part host is not allowed');
+      }
+      parts.push({
+        url: partUrl,
+        size: partSize,
+        start: cursor,
+        end: cursor + partSize - 1,
+      });
+      cursor += partSize;
+    }
+    const manifest = {
+      contentType: String(raw.contentType || 'application/pdf').split(';')[0].trim() || 'application/pdf',
+      totalSize: cursor,
+      parts,
+    };
+    if (multipartManifestCache.size >= 60) {
+      const oldestKey = multipartManifestCache.keys().next().value;
+      if (oldestKey) multipartManifestCache.delete(oldestKey);
+    }
+    multipartManifestCache.set(manifestUrl, { expiresAt: Date.now() + 10 * 60 * 1000, manifest });
+    return manifest;
+  }
+
+  app.head('/api/multipart-media', async (req, res) => {
+    const manifestUrl = String(req.query.m || '').trim();
+    try {
+      const manifest = await loadMultipartManifest(manifestUrl);
+      res.setHeader('Content-Type', manifest.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(manifest.totalSize));
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.status(200).end();
+    } catch (err: any) {
+      return res.status(400).send(err?.message || 'Invalid multipart manifest');
+    }
+  });
+
+  app.get('/api/multipart-media', async (req, res) => {
+    if (!checkProxyRateLimit(getClientIp(req), 180)) {
+      return res.status(429).send('Too many multipart media requests');
+    }
+    const manifestUrl = String(req.query.m || '').trim();
+    try {
+      const manifest = await loadMultipartManifest(manifestUrl);
+      const totalSize = manifest.totalSize;
+      if (totalSize <= 0) {
+        return res.status(404).send('Empty multipart asset');
+      }
+
+      const rangeHeader = req.headers.range;
+      let start = 0;
+      let end = totalSize - 1;
+      let isPartial = false;
+
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+        if (!match) {
+          return res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        }
+        start = match[1] ? parseInt(match[1], 10) : 0;
+        end = match[2] ? Math.min(parseInt(match[2], 10), totalSize - 1) : totalSize - 1;
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || start >= totalSize) {
+          return res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        }
+        isPartial = true;
+      }
+
+      res.status(isPartial ? 206 : 200);
+      res.setHeader('Content-Type', manifest.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(end - start + 1));
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (isPartial) {
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      }
+
+      let aborted = false;
+      req.on('close', () => {
+        aborted = true;
+      });
+
+      const overlappingParts = manifest.parts.filter((p) => p.end >= start && p.start <= end);
+      for (const part of overlappingParts) {
+        if (aborted) break;
+        const localStart = Math.max(0, start - part.start);
+        const localEnd = Math.min(part.size - 1, end - part.start);
+        const upstream = await fetchSafeExternal(
+          part.url,
+          { headers: { Range: `bytes=${localStart}-${localEnd}` } },
+          2,
+          30000
+        );
+        if (!upstream.ok && upstream.status !== 206) {
+          throw new Error(`Part fetch failed (${upstream.status})`);
+        }
+        if (!upstream.body) {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (!aborted) res.write(buf);
+          continue;
+        }
+        const reader = upstream.body.getReader();
+        while (!aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            res.write(Buffer.from(value));
+          }
+        }
+      }
+      return res.end();
+    } catch (err: any) {
+      if (!res.headersSent) {
+        return res.status(502).send(err?.message || 'Multipart streaming error');
+      }
+      return res.end();
+    }
   });
 
   app.delete('/api/book-pdf/:fileId', (req, res) => {
@@ -2709,7 +2947,7 @@ async function startServer() {
   });
 
   // Streaming PDF proxy for Google Drive / Archive.org / Dropbox / Supabase / GitHub URLs that lack CORS headers
-  const MAX_PROXY_PDF_BYTES = 100 * 1024 * 1024;
+  const MAX_PROXY_PDF_BYTES = 500 * 1024 * 1024;
   app.get('/api/proxy-pdf', async (req, res) => {
     if (!checkProxyRateLimit(getClientIp(req), 40)) {
       return res.status(429).send('Too many PDF proxy requests');
@@ -2738,7 +2976,7 @@ async function startServer() {
       }
       const cl = Number(upstream.headers.get('content-length') || '0');
       if (cl > MAX_PROXY_PDF_BYTES) {
-        return res.status(413).send('PDF exceeds 100 MB proxy limit');
+        return res.status(413).send('PDF exceeds 500 MB proxy limit');
       }
       res.status(upstream.status === 206 ? 206 : 200);
       res.setHeader('Content-Type', 'application/pdf');

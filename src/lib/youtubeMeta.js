@@ -243,6 +243,8 @@ export function isDirectVideoUrl(url) {
     s.includes("objects.githubusercontent.com") ||
     s.includes("archive.org/download/") ||
     s.includes("drive.google.com/uc?") ||
+    s.includes("drive.usercontent.google.com/download") ||
+    s.includes(".darmanifest.json") ||
     (s.includes("dropbox.com") && s.includes("raw=1")) ||
     s.includes("dropboxusercontent.com")
   );

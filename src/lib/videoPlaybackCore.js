@@ -22,7 +22,8 @@ import {
   getOfflineVideoBlobUrl,
 } from "./offlineDB.js";
 import { getCurrentT } from "./i18n.js";
-import { normalizeCloudAssetUrl } from "./cloudLinks.js";
+import { normalizeCloudAssetUrl, isMultipartManifestUrl } from "./cloudLinks.js";
+import { apiUrl } from "./apiBase.js";
 
 // ─── Explicit Playback State Machine ─────────────────────────────────────────
 export const PLAYBACK_STATES = Object.freeze({
@@ -254,11 +255,14 @@ export function validateVideoSource(video) {
   if (!rawInput) {
     return { valid: false, reason: PLAYBACK_STATES.ERROR_INVALID_URL };
   }
-  const rawUrl = /^https?:\/\//i.test(rawInput)
+  let rawUrl = /^https?:\/\//i.test(rawInput)
     ? normalizeCloudAssetUrl(rawInput, "video")
     : rawInput;
+  if (isMultipartManifestUrl(rawUrl)) {
+    rawUrl = apiUrl(`/api/multipart-media?m=${encodeURIComponent(rawUrl)}`);
+  }
   const ytId = extractVideoId(rawUrl);
-  const isDirect = isDirectVideoUrl(rawUrl);
+  const isDirect = isDirectVideoUrl(rawUrl) || isMultipartManifestUrl(rawInput);
   if (!ytId && !isDirect && !rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && !rawUrl.startsWith("/")) {
     return { valid: false, reason: PLAYBACK_STATES.ERROR_INVALID_URL };
   }

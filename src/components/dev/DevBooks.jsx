@@ -238,6 +238,8 @@ export default function DevBooks() {
         setPdfSpeed("");
         if (uploadRes?.warning) {
           toast.warning(uploadRes.warning);
+        } else if (uploadRes?.storage === "supabase_multipart") {
+          toast.success(`تم تقسيم ورفع الكتاب الضخم (${uploadRes.partsCount || ""} أجزاء) إلى Supabase بنجاح ✓`);
         } else if (uploadRes?.storage === "supabase") {
           toast.success("تم رفع ملف PDF إلى Supabase Storage السحابي المجاني ✓");
         } else if (uploadRes?.storage === "github_releases") {
@@ -537,10 +539,16 @@ export default function DevBooks() {
                   ✓ الملف محفوظ في Firebase Storage — Firestore يحفظ بيانات الكتاب ورابط الملف فقط.
                 </p>
               )}
-              {(String(form.pdf_url || "").includes(".supabase.co/storage/") ||
+              {(String(form.pdf_url || "").includes(".darmanifest.json")) && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  ✓ الكتاب الضخم (&gt; 50 ميجا) محفوظ بتقسيم سحابي تلقائي ومفعّل للقراءة الفورية المتدرجة في كل الأجهزة ✓
+                </p>
+              )}
+              {(!String(form.pdf_url || "").includes(".darmanifest.json") &&
+                (String(form.pdf_url || "").includes(".supabase.co/storage/") ||
                 String(form.pdf_url || "").includes(".supabase.in/storage/") ||
                 String(form.pdf_url || "").includes("github.com/") ||
-                String(form.pdf_url || "").includes("objects.githubusercontent.com")) && (
+                String(form.pdf_url || "").includes("objects.githubusercontent.com"))) && (
                 <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
                   ✓ الكتاب الضخم محفوظ في التخزين السحابي المجاني الدائم ويعمل في كل الأجهزة ✓
                 </p>

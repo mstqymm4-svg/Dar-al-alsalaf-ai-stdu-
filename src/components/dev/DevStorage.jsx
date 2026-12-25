@@ -123,10 +123,10 @@ export default function DevStorage() {
               ) : (
                 <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
               )}
-              <span className="font-semibold">Supabase Storage (1 جيجا مجاني للفيديوهات والكتب الكبيرة)</span>
+              <span className="font-semibold">Supabase Storage (1 جيجا مجاني · تقسيم تلقائي للكتب حتى 500 ميجا)</span>
             </div>
             <span className={`text-[11px] font-bold ${cloudStatus?.providers?.supabase ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
-              {cloudStatus?.providers?.supabase ? `مفعّل ✓ (حتى ${Math.round((cloudStatus?.limits?.supabaseMaxBytes || 52428800) / (1024 * 1024))} ميجا)` : "بانتظار الربط المجاني"}
+              {cloudStatus?.providers?.supabase ? `مفعّل ✓ (حتى ${Math.round((cloudStatus?.limits?.supabaseMultipartMaxBytes || 524288000) / (1024 * 1024))} ميجا بتقسيم تلقائي)` : "بانتظار الربط المجاني"}
             </span>
           </div>
 

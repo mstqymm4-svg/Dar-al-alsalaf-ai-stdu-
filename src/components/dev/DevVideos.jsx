@@ -661,7 +661,9 @@ function ShortsTab() {
         youtube_url: fileUrl,
         title: prev.title || cleanName || "مقطع قصير",
       }));
-      if (res?.storage === "supabase") {
+      if (res?.storage === "supabase_multipart") {
+        toast.success(`تم تقسيم ورفع الشورت الكبير (${res.partsCount || ""} أجزاء) إلى Supabase ✓`);
+      } else if (res?.storage === "supabase") {
         toast.success("تم رفع الشورت إلى Supabase Storage بنجاح ✓");
       } else if (res?.storage === "github_releases") {
         toast.success("تم رفع الشورت إلى GitHub Releases بنجاح ✓");
@@ -1480,7 +1482,9 @@ function VideosTab() {
         youtube_url: fileUrl,
         title: prev.title || cleanName || "درس ومحاضرة علمية",
       }));
-      if (res?.storage === "supabase") {
+      if (res?.storage === "supabase_multipart") {
+        toast.success(`تم تقسيم ورفع الفيديو الكبير (${res.partsCount || ""} أجزاء) إلى Supabase ✓`);
+      } else if (res?.storage === "supabase") {
         toast.success("تم رفع الفيديو إلى Supabase Storage المجاني بنجاح ✓");
       } else if (res?.storage === "github_releases") {
         toast.success("تم رفع الفيديو إلى GitHub Releases بنجاح ✓");
