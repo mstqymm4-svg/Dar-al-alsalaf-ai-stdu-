@@ -5,7 +5,7 @@ import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/appClie
 import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { getCurrentT } from "./i18n";
-import { normalizeCloudAssetUrl, isMultipartManifestUrl } from "./cloudLinks";
+import { normalizeCloudAssetUrl, isMultipartManifestUrl, shouldPreferPdfProxy } from "./cloudLinks";
 
 // Use Vite-bundled workerSrc (never lock a single GlobalWorkerOptions.workerPort,
 // which fails asynchronously in Android WebViews / Capacitor and breaks all subsequent opens)
@@ -121,8 +121,8 @@ function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
     : Promise.resolve({ length: 0 });
   checkSize
     .then(({ length }) => {
-      // Avoid silent OOM spikes on mobile WebViews for huge >50MB books (users can still download explicitly)
-      if (length && length > 50 * 1024 * 1024) return null;
+      // Avoid forcing full-book download or OOM spikes on huge/unknown-size streamed PDFs
+      if (!length || length > 35 * 1024 * 1024) return null;
       return pdfDocument.getData();
     })
     .then((uint8) => {
@@ -327,10 +327,19 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
   }
 
   // 4. Network Load with Progressive Streaming & Range Requests
+  const preferProxyFirst = Boolean(url && !isMultipartManifestUrl(url) && shouldPreferPdfProxy(url));
+  const proxyCandidates =
+    url && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)
+      ? getApiCandidateUrls(`/api/proxy-pdf?url=${encodeURIComponent(url)}`)
+      : [];
+
   if (!loadingTask) {
     const streamTargetUrl = isMultipartManifestUrl(url)
       ? apiUrl(`/api/multipart-media?m=${encodeURIComponent(url)}`)
+      : preferProxyFirst && proxyCandidates.length > 0
+      ? proxyCandidates[0]
       : url;
+    if (preferProxyFirst) source = "remote-proxy";
     loadingTask = pdfjsLib.getDocument({
       url: streamTargetUrl,
       ...fontOpts,
@@ -390,36 +399,80 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
       }
     }
 
-    // Fallback for Android APK/AAB WebViews where Range headers or CORS may block direct streaming
-    if (source === "remote" && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)) {
-      try {
-        const fallbackTask = pdfjsLib.getDocument({
-          url: url,
-          ...fontOpts,
+    // Progressive Range + Non-Range Fallbacks for any external URL & Android APK/AAB WebViews
+    if ((source === "remote" || source === "remote-proxy") && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)) {
+      const attemptPlans = [];
+      if (source === "remote") {
+        // First try progressive Range streaming through each /api/proxy-pdf candidate (crucial for >50MB CORS-blocked PDFs)
+        for (const candidateProxy of proxyCandidates) {
+          attemptPlans.push({
+            url: candidateProxy,
+            disableAutoFetch: false,
+            disableStream: false,
+            disableRange: false,
+            rangeChunkSize: 65536 * 4,
+            withFonts: true,
+          });
+        }
+      } else if (proxyCandidates.length > 1) {
+        for (let i = 1; i < proxyCandidates.length; i++) {
+          attemptPlans.push({
+            url: proxyCandidates[i],
+            disableAutoFetch: false,
+            disableStream: false,
+            disableRange: false,
+            rangeChunkSize: 65536 * 4,
+            withFonts: true,
+          });
+        }
+      }
+
+      // Then try direct URL without Range/Stream (in case server rejects Range headers)
+      if (!preferProxyFirst) {
+        attemptPlans.push({
+          url,
           disableAutoFetch: true,
           disableStream: true,
           disableRange: true,
+          withFonts: true,
         });
-        const pdfDocument = await fallbackTask.promise;
-        persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
-        cacheActiveDocument(url, pdfDocument);
-        return pdfDocument;
-      } catch {
+      }
+
+      // Finally try proxied URL with non-Range fallback and without external CDN fontOpts
+      for (const candidateProxy of proxyCandidates) {
+        attemptPlans.push({
+          url: candidateProxy,
+          disableAutoFetch: true,
+          disableStream: true,
+          disableRange: true,
+          withFonts: true,
+        });
+        attemptPlans.push({
+          url: candidateProxy,
+          disableAutoFetch: true,
+          disableStream: true,
+          disableRange: true,
+          withFonts: false,
+        });
+      }
+
+      for (const plan of attemptPlans) {
         try {
-          const proxiedUrl = apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(url)}`);
-          const proxyTask = pdfjsLib.getDocument({
-            url: proxiedUrl,
-            ...fontOpts,
-            disableAutoFetch: true,
-            disableStream: true,
-            disableRange: true,
+          configurePdfWorker();
+          const retryTask = pdfjsLib.getDocument({
+            url: plan.url,
+            ...(plan.withFonts ? fontOpts : {}),
+            disableAutoFetch: plan.disableAutoFetch,
+            disableStream: plan.disableStream,
+            disableRange: plan.disableRange,
+            ...(plan.rangeChunkSize ? { rangeChunkSize: plan.rangeChunkSize } : {}),
           });
-          const pdfDocument = await proxyTask.promise;
+          const pdfDocument = await retryTask.promise;
           persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
           cacheActiveDocument(url, pdfDocument);
           return pdfDocument;
         } catch {
-          // Proceed to error handler below
+          // Try next fallback strategy
         }
       }
     }

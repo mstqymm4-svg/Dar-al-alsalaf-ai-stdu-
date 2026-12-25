@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { getSetting } from "@/lib/settingsStore";
 import { deleteCachedBook, deleteCachedPdf } from "@/lib/offlineDB";
 import { inspectPdfFileForBook } from "@/lib/pdfLoader";
-import { normalizeCloudAssetUrl } from "@/lib/cloudLinks";
+import { normalizeCloudAssetUrl, shouldPreferPdfProxy } from "@/lib/cloudLinks";
 import { apiUrl } from "@/lib/apiBase";
 
 
@@ -300,13 +300,19 @@ export default function DevBooks() {
     setPdfUploading(true);
     setPdfProgressInfo("جاري جلب وتخزين نسخة من الرابط...");
     try {
-      let res;
-      try {
-        res = await fetch(url);
-      } catch {
-        res = null;
+      let res = null;
+      if (!shouldPreferPdfProxy(url)) {
+        try {
+          res = await fetch(url);
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (!res.ok || ct.includes("text/html")) {
+            res = null;
+          }
+        } catch {
+          res = null;
+        }
       }
-      if (!res || !res.ok) {
+      if (!res) {
         res = await fetch(apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(url)}`));
       }
       if (!res.ok) throw new Error("Failed to fetch");

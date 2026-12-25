@@ -71,7 +71,8 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token, X-Firebase-Id-Token, X-Device-Session-Id');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-Range, X-Session-Token, X-Firebase-Id-Token, X-Device-Session-Id');
+      res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type, Content-Disposition');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
@@ -2946,62 +2947,359 @@ async function startServer() {
     }
   });
 
-  // Streaming PDF proxy for Google Drive / Archive.org / Dropbox / Supabase / GitHub URLs that lack CORS headers
+  // Streaming PDF proxy for Google Drive / Archive.org / Dropbox / OneDrive / any safe external PDF URL
   const MAX_PROXY_PDF_BYTES = 500 * 1024 * 1024;
+  const resolvedDrivePdfCache = new Map<string, { url: string; cookie?: string; expiresAt: number }>();
+
+  function isGoogleDriveUrl(rawUrl: string): boolean {
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      return (
+        host === 'drive.google.com' ||
+        host === 'docs.google.com' ||
+        host === 'drive.usercontent.google.com' ||
+        host.endsWith('.googleusercontent.com')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function extractGoogleDriveFileId(rawUrl: string): string {
+    try {
+      const parsed = new URL(rawUrl);
+      const pathMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})|\/d\/([a-zA-Z0-9_-]{10,})/);
+      const id = (pathMatch && (pathMatch[1] || pathMatch[2])) || parsed.searchParams.get('id') || '';
+      return /^[a-zA-Z0-9_-]{10,}$/.test(id) ? id : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function extractGoogleDriveConfirmUrlFromHtml(html: string, baseUrl: string): string {
+    const formMatch = html.match(/<form[^>]*action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i);
+    if (formMatch) {
+      try {
+        const target = new URL(formMatch[1].replace(/&amp;/g, '&'), baseUrl);
+        const inputTags = formMatch[2].match(/<input\b[^>]*>/gi) || [];
+        for (const tag of inputTags) {
+          const nameM = tag.match(/\bname=["']([^"']+)["']/i);
+          const valueM = tag.match(/\bvalue=["']([^"']*)["']/i);
+          if (nameM?.[1]) {
+            target.searchParams.set(nameM[1], (valueM?.[1] || '').replace(/&amp;/g, '&'));
+          }
+        }
+        if (target.searchParams.has('id')) {
+          if (!target.searchParams.has('confirm')) target.searchParams.set('confirm', 't');
+          return target.toString();
+        }
+      } catch {}
+    }
+    const hrefMatch = html.match(/href=["']([^"']*(?:confirm=|export=download)[^"']+)["']/i);
+    if (hrefMatch) {
+      try {
+        return new URL(hrefMatch[1].replace(/&amp;/g, '&'), baseUrl).toString();
+      } catch {}
+    }
+    const uuidMatch = html.match(/\bname=["']uuid["'][^>]*\bvalue=["']([^"']+)["']/i)
+      || html.match(/\bvalue=["']([^"']+)["'][^>]*\bname=["']uuid["']/i)
+      || html.match(/[?&]uuid=([a-zA-Z0-9_-]+)/i);
+    const fileId = extractGoogleDriveFileId(baseUrl);
+    if (fileId && uuidMatch?.[1]) {
+      return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t&uuid=${encodeURIComponent(uuidMatch[1])}`;
+    }
+    return '';
+  }
+
+  async function fetchExternalWithHeaderTimeout(
+    rawUrl: string,
+    method: 'GET' | 'HEAD',
+    baseHeaders: Record<string, string>,
+    maxRedirects = 6,
+    headerTimeoutMs = 25000
+  ): Promise<{ response: Response; finalUrl: string; cookieHeader: string }> {
+    let currentUrl = rawUrl;
+    const cookieJar = new Map<string, string>();
+    const absorbSetCookies = (res: Response) => {
+      const headersAny = res.headers as any;
+      const list: string[] =
+        typeof headersAny.getSetCookie === 'function'
+          ? headersAny.getSetCookie()
+          : res.headers.get('set-cookie')
+          ? [String(res.headers.get('set-cookie'))]
+          : [];
+      for (const rawCookie of list) {
+        const pair = rawCookie.split(';')[0]?.trim();
+        const eqIdx = pair ? pair.indexOf('=') : -1;
+        if (eqIdx > 0) {
+          cookieJar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+        }
+      }
+    };
+    const buildCookieHeader = () =>
+      Array.from(cookieJar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const safe = await resolveAndValidateExternalUrl(currentUrl);
+      if (!safe) {
+        throw new Error('Blocked unsafe external URL or private network address');
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), headerTimeoutMs);
+      const reqHeaders: Record<string, string> = { ...baseHeaders };
+      const cookieStr = buildCookieHeader();
+      if (cookieStr && !reqHeaders.Cookie) {
+        reqHeaders.Cookie = cookieStr;
+      }
+      let res: Response;
+      try {
+        res = await fetch(currentUrl, {
+          method,
+          headers: reqHeaders,
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      absorbSetCookies(res);
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        try {
+          await res.body?.cancel();
+        } catch {}
+        if (!loc || hop === maxRedirects) {
+          throw new Error('Too many or invalid redirects');
+        }
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      return { response: res, finalUrl: currentUrl, cookieHeader: buildCookieHeader() };
+    }
+    throw new Error('Redirect limit exceeded');
+  }
+
+  async function openExternalPdfStream(
+    rawUrl: string,
+    method: 'GET' | 'HEAD',
+    clientRange?: string
+  ): Promise<{ upstream: Response; finalUrl: string }> {
+    let normalizedInput = rawUrl;
+    if (isGoogleDriveUrl(rawUrl)) {
+      const fileId = extractGoogleDriveFileId(rawUrl);
+      if (fileId && !rawUrl.includes('/export?format=pdf') && !rawUrl.includes('drive.usercontent.google.com/download')) {
+        normalizedInput = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+      }
+    }
+    const cachedDrive = isGoogleDriveUrl(normalizedInput) ? resolvedDrivePdfCache.get(normalizedInput) : undefined;
+    let targetUrl = cachedDrive && cachedDrive.expiresAt > Date.now() ? cachedDrive.url : normalizedInput;
+    const baseHeaders: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      Accept: 'application/pdf,application/octet-stream,*/*;q=0.8',
+    };
+    if (cachedDrive?.cookie) {
+      baseHeaders.Cookie = cachedDrive.cookie;
+    }
+    if (clientRange) {
+      baseHeaders.Range = clientRange;
+    }
+
+    let attempt = await fetchExternalWithHeaderTimeout(targetUrl, method, baseHeaders, 6, 25000);
+    let upstream = attempt.response;
+    const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+
+    // Google Drive large files (>100MB) may return an HTML virus-scan confirmation form with dynamic uuid/confirm tokens
+    if (ct.includes('text/html') && isGoogleDriveUrl(attempt.finalUrl || targetUrl)) {
+      let html = '';
+      if (method === 'HEAD') {
+        try { await upstream.body?.cancel(); } catch {}
+        const htmlAttempt = await fetchExternalWithHeaderTimeout(
+          attempt.finalUrl || targetUrl,
+          'GET',
+          { ...baseHeaders, Range: 'bytes=0-131071' },
+          6,
+          25000
+        );
+        html = await htmlAttempt.response.text();
+        attempt = { ...htmlAttempt, finalUrl: htmlAttempt.finalUrl };
+      } else {
+        html = await upstream.text();
+      }
+      const confirmUrl = extractGoogleDriveConfirmUrlFromHtml(html.slice(0, 524288), attempt.finalUrl || targetUrl);
+      if (confirmUrl && isSafeExternalUrl(confirmUrl)) {
+        const retryHeaders = { ...baseHeaders };
+        if (attempt.cookieHeader) retryHeaders.Cookie = attempt.cookieHeader;
+        if (clientRange) retryHeaders.Range = clientRange;
+        else delete retryHeaders.Range;
+        const confirmed = await fetchExternalWithHeaderTimeout(confirmUrl, method, retryHeaders, 6, 25000);
+        if (resolvedDrivePdfCache.size >= 100) {
+          const oldest = resolvedDrivePdfCache.keys().next().value;
+          if (oldest) resolvedDrivePdfCache.delete(oldest);
+        }
+        resolvedDrivePdfCache.set(normalizedInput, {
+          url: confirmed.finalUrl || confirmUrl,
+          cookie: confirmed.cookieHeader || attempt.cookieHeader || undefined,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        return { upstream: confirmed.response, finalUrl: confirmed.finalUrl || confirmUrl };
+      }
+    }
+
+    return { upstream, finalUrl: attempt.finalUrl };
+  }
+
+  function isDisallowedNonPdfContentType(ct: string): boolean {
+    const clean = ct.toLowerCase();
+    return (
+      clean.includes('text/html') ||
+      clean.includes('application/xhtml+xml') ||
+      clean.includes('application/json') ||
+      clean.includes('text/javascript') ||
+      clean.includes('application/javascript')
+    );
+  }
+
+  function hasPdfSignature(buf: Buffer): boolean {
+    const slice = buf.subarray(0, Math.min(buf.length, 1024));
+    return slice.includes(Buffer.from('%PDF-'));
+  }
+
+  app.head('/api/proxy-pdf', async (req, res) => {
+    if (!checkProxyRateLimit(getClientIp(req), 400)) {
+      return res.status(429).end();
+    }
+    const pdfUrl = (req.query.url as string || '').trim();
+    if (!pdfUrl || !isSafeExternalUrl(pdfUrl)) {
+      return res.status(400).end();
+    }
+    try {
+      let { upstream } = await openExternalPdfStream(pdfUrl, 'HEAD');
+      if (upstream.status === 405 || upstream.status === 501) {
+        try { await upstream.body?.cancel(); } catch {}
+        ({ upstream } = await openExternalPdfStream(pdfUrl, 'GET', 'bytes=0-0'));
+      }
+      try { await upstream.body?.cancel(); } catch {}
+      if (!upstream.ok && upstream.status !== 206) {
+        return res.status(upstream.status).end();
+      }
+      const ct = (upstream.headers.get('content-type') || 'application/pdf').toLowerCase();
+      if (isDisallowedNonPdfContentType(ct)) {
+        return res.status(422).end();
+      }
+      const contentRange = upstream.headers.get('content-range') || '';
+      const rangeTotalMatch = contentRange.match(/\/(\d+)$/);
+      const cl = rangeTotalMatch ? Number(rangeTotalMatch[1]) : Number(upstream.headers.get('content-length') || '0');
+      if (cl > MAX_PROXY_PDF_BYTES) {
+        return res.status(413).end();
+      }
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      const acceptRanges = upstream.headers.get('accept-ranges') || (upstream.status === 206 ? 'bytes' : '');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (cl > 0) res.setHeader('Content-Length', String(cl));
+      return res.status(200).end();
+    } catch {
+      return res.status(502).end();
+    }
+  });
+
   app.get('/api/proxy-pdf', async (req, res) => {
-    if (!checkProxyRateLimit(getClientIp(req), 40)) {
+    if (!checkProxyRateLimit(getClientIp(req), 400)) {
       return res.status(429).send('Too many PDF proxy requests');
     }
     const pdfUrl = (req.query.url as string || '').trim();
     if (!pdfUrl || !isSafeExternalUrl(pdfUrl)) {
       return res.status(400).send('Valid external PDF URL is required');
     }
-    if (!isAllowedVideoStreamUrl(pdfUrl) && !isAllowedImageProxyHost(pdfUrl) && !isAdminRequest(req)) {
-      return res.status(403).send('PDF proxy host is not in the allowed media domain list');
-    }
     try {
-      const forwardHeaders: Record<string, string> = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      };
-      if (req.headers.range) {
-        forwardHeaders.Range = String(req.headers.range);
-      }
-      const upstream = await fetchSafeExternal(pdfUrl, { headers: forwardHeaders }, 4, 30000);
+      const rangeReq = req.headers.range ? String(req.headers.range) : undefined;
+      const { upstream } = await openExternalPdfStream(pdfUrl, 'GET', rangeReq);
       if (!upstream.ok && upstream.status !== 206) {
+        try { await upstream.body?.cancel(); } catch {}
         return res.status(upstream.status).send('Failed to fetch external PDF');
       }
       const ct = (upstream.headers.get('content-type') || 'application/pdf').toLowerCase();
-      if (ct.includes('text/html')) {
-        return res.status(422).send('External URL returned an HTML confirmation page instead of a direct PDF file');
+      if (isDisallowedNonPdfContentType(ct)) {
+        try { await upstream.body?.cancel(); } catch {}
+        return res.status(422).send('External URL returned an HTML confirmation or non-PDF page instead of a direct PDF file');
       }
       const cl = Number(upstream.headers.get('content-length') || '0');
       if (cl > MAX_PROXY_PDF_BYTES) {
+        try { await upstream.body?.cancel(); } catch {}
         return res.status(413).send('PDF exceeds 500 MB proxy limit');
       }
-      res.status(upstream.status === 206 ? 206 : 200);
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      const acceptRanges = upstream.headers.get('accept-ranges');
-      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+
       const contentRange = upstream.headers.get('content-range');
-      if (contentRange) res.setHeader('Content-Range', contentRange);
-      if (cl > 0) res.setHeader('Content-Length', String(cl));
+      const acceptRanges = upstream.headers.get('accept-ranges') || (upstream.status === 206 ? 'bytes' : '');
+      const startsAtZero = !rangeReq || /^bytes=0-/i.test(rangeReq.trim());
 
       if (!upstream.body) {
         const buf = Buffer.from(await upstream.arrayBuffer());
         if (buf.length > MAX_PROXY_PDF_BYTES) return res.status(413).end();
+        if (startsAtZero && !hasPdfSignature(buf) && !ct.includes('application/pdf')) {
+          return res.status(422).send('External URL did not return a valid PDF document');
+        }
+        res.status(upstream.status === 206 ? 206 : 200);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+        if (contentRange) res.setHeader('Content-Range', contentRange);
+        res.setHeader('Content-Length', String(buf.length));
         return res.end(buf);
       }
+
       const reader = upstream.body.getReader();
-      let streamedBytes = 0;
+      let aborted = false;
       req.on('close', () => {
+        aborted = true;
         try { reader.cancel(); } catch {}
       });
-      while (true) {
+
+      let firstChunk: Buffer | null = null;
+      if (startsAtZero && !ct.includes('application/pdf')) {
+        // Peek first bytes to guarantee non-PDF payloads (HTML/JSON/text) are blocked cleanly before streaming
+        const peekChunks: Buffer[] = [];
+        let peekLen = 0;
+        while (peekLen < 512 && !aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            const b = Buffer.from(value);
+            peekChunks.push(b);
+            peekLen += b.length;
+          }
+        }
+        firstChunk = peekChunks.length > 0 ? Buffer.concat(peekChunks) : Buffer.alloc(0);
+        if (firstChunk.length > 0 && !hasPdfSignature(firstChunk)) {
+          try { await reader.cancel(); } catch {}
+          return res.status(422).send('External URL did not return a valid PDF document');
+        }
+      }
+
+      if (aborted) return res.end();
+
+      res.status(upstream.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (cl > 0) res.setHeader('Content-Length', String(cl));
+
+      let streamedBytes = 0;
+      if (firstChunk && firstChunk.length > 0) {
+        streamedBytes += firstChunk.length;
+        res.write(firstChunk);
+      }
+
+      while (!aborted) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (value) {
+        if (value && value.byteLength > 0) {
           streamedBytes += value.byteLength;
           if (streamedBytes > MAX_PROXY_PDF_BYTES) {
             try { await reader.cancel(); } catch {}
@@ -3013,7 +3311,7 @@ async function startServer() {
       return res.end();
     } catch (err: any) {
       if (!res.headersSent) {
-        return res.status(500).send(err?.message || 'Error proxying PDF');
+        return res.status(502).send(err?.message || 'Error proxying PDF');
       }
       return res.end();
     }

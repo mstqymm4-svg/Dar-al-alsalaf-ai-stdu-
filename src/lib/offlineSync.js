@@ -15,7 +15,7 @@ import * as db from "@/lib/offlineDB";
 import { getSetting } from "@/lib/settingsStore";
 import { getAccountEmail } from "@/lib/activeUser";
 import { getCurrentT } from "@/lib/i18n";
-import { normalizeCloudAssetUrl, isMultipartManifestUrl } from "@/lib/cloudLinks";
+import { normalizeCloudAssetUrl, isMultipartManifestUrl, shouldPreferPdfProxy } from "@/lib/cloudLinks";
 import { apiUrl } from "@/lib/apiBase";
 
 // ─── Online status ────────────────────────────────────────────────────────────
@@ -146,13 +146,19 @@ export async function downloadBookPdf(book, onProgress) {
     ? normalizeCloudAssetUrl(book.pdf_url, "pdf")
     : book.pdf_url;
 
-  let res;
-  try {
-    res = await fetch(targetUrl);
-  } catch {
-    res = null;
+  let res = null;
+  if (!shouldPreferPdfProxy(targetUrl)) {
+    try {
+      res = await fetch(targetUrl);
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (!res.ok || ct.includes("text/html")) {
+        res = null;
+      }
+    } catch {
+      res = null;
+    }
   }
-  if ((!res || !res.ok) && /^https?:\/\//i.test(targetUrl)) {
+  if (!res && /^https?:\/\//i.test(targetUrl)) {
     res = await fetch(apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(targetUrl)}`));
   }
   if (!res || !res.ok) throw new Error(getCurrentT().offlineErrDownloadFailed);
