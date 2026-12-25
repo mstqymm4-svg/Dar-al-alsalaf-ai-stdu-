@@ -327,15 +327,27 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
   }
 
   // 4. Network Load with Progressive Streaming & Range Requests
+  const toAbsoluteUrl = (candidate) => {
+    const s = String(candidate || "").trim();
+    if (!s) return s;
+    if (/^https?:\/\//i.test(s)) return s;
+    try {
+      if (typeof window !== "undefined" && window.location?.origin) {
+        return new URL(s, window.location.origin).href;
+      }
+    } catch {}
+    return s;
+  };
   const preferProxyFirst = Boolean(url && !isMultipartManifestUrl(url) && shouldPreferPdfProxy(url));
   const proxyCandidates =
     url && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)
-      ? getApiCandidateUrls(`/api/proxy-pdf?url=${encodeURIComponent(url)}`)
+      ? getApiCandidateUrls(`/api/proxy-pdf?url=${encodeURIComponent(url)}`).map(toAbsoluteUrl)
       : [];
+  const chunkBytes = preferProxyFirst ? 1024 * 1024 : 65536 * 4;
 
   if (!loadingTask) {
     const streamTargetUrl = isMultipartManifestUrl(url)
-      ? apiUrl(`/api/multipart-media?m=${encodeURIComponent(url)}`)
+      ? toAbsoluteUrl(apiUrl(`/api/multipart-media?m=${encodeURIComponent(url)}`))
       : preferProxyFirst && proxyCandidates.length > 0
       ? proxyCandidates[0]
       : url;
@@ -346,7 +358,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
       disableAutoFetch: false,
       disableStream: false,
       disableRange: false,
-      rangeChunkSize: 65536 * 4, // 256KB chunks for fast initial page render
+      rangeChunkSize: chunkBytes, // 1MB for Drive proxy (4x fewer round trips), 256KB for direct hosts
     });
   }
 
@@ -404,7 +416,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
       if (proxyCandidates.length > 0 && /drive\.google\.com|googleusercontent\.com/i.test(url)) {
         try {
           const diag = await fetch(proxyCandidates[0], { method: "HEAD" });
-          if (diag.headers.get("x-proxy-error-code") === "DRIVE_NOT_PUBLIC" || diag.status === 403) {
+          if (diag.status === 403 && diag.headers.get("x-proxy-error-code") === "DRIVE_NOT_PUBLIC") {
             throw Object.assign(new Error("DRIVE_NOT_PUBLIC"), { code: "DRIVE_NOT_PUBLIC" });
           }
         } catch (diagErr) {
@@ -422,7 +434,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
             disableAutoFetch: false,
             disableStream: false,
             disableRange: false,
-            rangeChunkSize: 65536 * 4,
+            rangeChunkSize: 1024 * 1024,
             withFonts: true,
           });
         }
@@ -433,22 +445,20 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
             disableAutoFetch: false,
             disableStream: false,
             disableRange: false,
-            rangeChunkSize: 65536 * 4,
+            rangeChunkSize: 1024 * 1024,
             withFonts: true,
           });
         }
       }
 
-      // Then try direct URL without Range/Stream (in case server rejects Range headers)
-      if (!preferProxyFirst) {
-        attemptPlans.push({
-          url,
-          disableAutoFetch: true,
-          disableStream: true,
-          disableRange: true,
-          withFonts: true,
-        });
-      }
+      // Direct non-Range fallback (works directly for drive.usercontent.google.com which sends Access-Control-Allow-Origin: *)
+      attemptPlans.push({
+        url,
+        disableAutoFetch: true,
+        disableStream: true,
+        disableRange: true,
+        withFonts: true,
+      });
 
       // Finally try proxied URL with non-Range fallback and without external CDN fontOpts
       for (const candidateProxy of proxyCandidates) {
@@ -483,12 +493,12 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
           persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
           cacheActiveDocument(url, pdfDocument);
           return pdfDocument;
-        } catch {
-          // Try next fallback strategy
+        } catch (retryErr) {
+          console.warn("PDF fallback attempt failed:", plan.url.slice(0, 60), retryErr?.name, retryErr?.message);
         }
       }
     }
-    console.warn("PDF Load Warning:", error?.message || error);
+    console.warn("PDF Load Warning:", error?.name, error?.message || error);
     throw new Error(getArabicPdfErrorMessage(error));
   }
 }
@@ -723,16 +733,24 @@ function getArabicPdfErrorMessage(error) {
   const msg = (error.message || "").toLowerCase();
   const name = (error.name || "").toLowerCase();
 
-  if (name === "invalidpdferror" || msg.includes("invalid pdf")) {
+  if (name === "invalidpdferror" || name === "invalidpdfexception" || msg.includes("invalid pdf")) {
     return t.pdfErrInvalid;
   }
-  if (name === "missingpdferror" || msg.includes("missing pdf") || msg.includes("404")) {
+  if (name === "missingpdferror" || name === "missingpdfexception" || msg.includes("missing pdf") || msg.includes("404") || error.status === 404) {
     return t.pdfErrMissing;
   }
   if (error.status === 403 || msg.includes("403")) {
     return "لا يمكن الوصول إلى ملف الكتاب (403). تأكد من أن رابط Google Drive مشارك بصلاحية «أي شخص لديه الرابط».";
   }
-  if (name === "unexpectedresponseexception" || msg.includes("network") || msg.includes("failed to fetch") || msg.includes("cors")) {
+  if (
+    name === "unexpectedresponseexception" ||
+    name === "responseexception" ||
+    msg.includes("network") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("load failed") ||
+    msg.includes("cors") ||
+    msg.includes("timeout")
+  ) {
     return t.pdfErrNetwork;
   }
   if (name === "passwordexception" || msg.includes("password")) {

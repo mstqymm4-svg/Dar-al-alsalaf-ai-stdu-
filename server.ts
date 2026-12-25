@@ -1957,6 +1957,7 @@ async function startServer() {
     }
   }
 
+  const safeDnsCache = new Map<string, { safe: boolean; expiresAt: number }>();
   async function resolveAndValidateExternalUrl(rawUrl: string): Promise<boolean> {
     if (!isSafeExternalUrl(rawUrl)) return false;
     try {
@@ -1965,9 +1966,18 @@ async function startServer() {
       if (net.isIP(host)) {
         return !isPrivateOrBlockedIp(host);
       }
+      const cached = safeDnsCache.get(host);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.safe;
+      }
       const records = await dns.promises.lookup(host, { all: true });
-      if (!Array.isArray(records) || records.length === 0) return false;
-      return records.every((rec) => !isPrivateOrBlockedIp(rec.address));
+      const safe = Array.isArray(records) && records.length > 0 && records.every((rec) => !isPrivateOrBlockedIp(rec.address));
+      if (safeDnsCache.size > 200) {
+        const oldest = safeDnsCache.keys().next().value;
+        if (oldest) safeDnsCache.delete(oldest);
+      }
+      safeDnsCache.set(host, { safe, expiresAt: Date.now() + 60 * 1000 });
+      return safe;
     } catch {
       return false;
     }
@@ -2612,8 +2622,10 @@ async function startServer() {
       }
 
       let aborted = false;
-      req.on('close', () => {
-        aborted = true;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          aborted = true;
+        }
       });
 
       const overlappingParts = manifest.parts.filter((p) => p.end >= start && p.start <= end);
@@ -2853,10 +2865,12 @@ async function startServer() {
 
       const reader = upstream.body.getReader();
       let streamedBytes = 0;
-      req.on('close', () => {
-        try {
-          reader.cancel();
-        } catch {}
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          try {
+            reader.cancel();
+          } catch {}
+        }
       });
 
       while (true) {
@@ -3291,9 +3305,11 @@ async function startServer() {
 
       const reader = upstream.body.getReader();
       let aborted = false;
-      req.on('close', () => {
-        aborted = true;
-        try { reader.cancel(); } catch {}
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          aborted = true;
+          try { reader.cancel(); } catch {}
+        }
       });
 
       let firstChunk: Buffer | null = null;
@@ -3326,6 +3342,7 @@ async function startServer() {
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       if (contentRange) res.setHeader('Content-Range', contentRange);
       if (cl > 0) res.setHeader('Content-Length', String(cl));
+      res.flushHeaders?.();
 
       let streamedBytes = 0;
       if (firstChunk && firstChunk.length > 0) {
