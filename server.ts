@@ -3532,6 +3532,9 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
       createViteServer({
+        optimizeDeps: {
+          entries: ['index.html'],
+        },
         server: {
           middlewareMode: true,
           hmr: false,
@@ -3539,8 +3542,10 @@ async function startServer() {
           watch: {
             ignored: [
               '**/runtime-data/**',
-              '**/data-export/live_catalog_store.json',
-              '**/data-export/books_storage/**',
+              '**/data-export/**',
+              '**/android/**',
+              '**/dist/**',
+              '**/artifacts/**',
             ],
           },
         },
@@ -3602,6 +3607,15 @@ async function startServer() {
   server.on('error', (err: any) => {
     console.error('Server listen error:', err);
   });
+
+  const gracefulShutdown = () => {
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2500).unref();
+  };
+  process.once('SIGTERM', gracefulShutdown);
+  process.once('SIGINT', gracefulShutdown);
 }
 
 process.on('uncaughtException', (err) => {

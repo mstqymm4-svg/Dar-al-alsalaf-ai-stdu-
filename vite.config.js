@@ -15,6 +15,7 @@ export default defineConfig({
     dedupe: ["react", "react-dom", "react/jsx-runtime"],
   },
   optimizeDeps: {
+    entries: ["index.html"],
     include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"],
   },
   server: {
@@ -23,6 +24,15 @@ export default defineConfig({
     allowedHosts: true,
     hmr: false,
     ws: false,
+    watch: {
+      ignored: [
+        "**/runtime-data/**",
+        "**/data-export/**",
+        "**/android/**",
+        "**/dist/**",
+        "**/artifacts/**",
+      ],
+    },
   },
   build: {
     target: "es2020",
