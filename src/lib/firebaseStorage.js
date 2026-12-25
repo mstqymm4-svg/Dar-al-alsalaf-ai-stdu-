@@ -9,8 +9,10 @@ import { firebaseApp } from "@/lib/firebaseApp";
 import firebaseConfig from "../../firebase-applet-config.json";
 
 const MAX_STORAGE_PDF_BYTES = 150 * 1024 * 1024; // Matches storage.rules (150 MB)
+const BUCKET_MISSING_CACHE_MS = 10 * 60 * 1000;
 
 let storageInstance = null;
+let _bucketMissingUntil = 0;
 
 function getFirebaseStorage() {
   if (storageInstance) return storageInstance;
@@ -55,10 +57,13 @@ export function isStorageBucketMissingError(err) {
   return (
     code === "storage/bucket-not-found" ||
     code === "storage/project-not-found" ||
+    code === "storage/bucket-unavailable" ||
+    code === "storage/retry-limit-exceeded" ||
     httpStatus === 404 ||
     msg.includes("bucket-not-found") ||
+    msg.includes("not found") ||
     msg.includes("404") ||
-    (code === "storage/unknown" && msg.includes("not found"))
+    (code === "storage/unknown" && !isStorageAuthError(err))
   );
 }
 
@@ -87,6 +92,12 @@ export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgre
     throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
   }
 
+  if (_bucketMissingUntil > Date.now()) {
+    const cachedErr = new Error("Firebase Storage bucket is not enabled (cached).");
+    cachedErr.code = "storage/bucket-unavailable";
+    throw cachedErr;
+  }
+
   const cleanId = String(fileId || `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
     .replace(/[^a-zA-Z0-9_-]/g, "_")
     .replace(/\.pdf$/i, "");
@@ -100,9 +111,29 @@ export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgre
   });
 
   await new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      if (isStorageBucketMissingError(err)) {
+        _bucketMissingUntil = Date.now() + BUCKET_MISSING_CACHE_MS;
+      }
+      reject(err);
+    };
+    const timeoutId = setTimeout(() => {
+      try { task.cancel(); } catch {}
+      const timeoutErr = new Error("Firebase Storage upload timed out or bucket unavailable.");
+      timeoutErr.code = "storage/bucket-unavailable";
+      finishErr(timeoutErr);
+    }, 10000);
+
     task.on(
       "state_changed",
       (snapshot) => {
+        if (snapshot.bytesTransferred > 0) {
+          clearTimeout(timeoutId);
+        }
         if (onProgress && snapshot.totalBytes > 0) {
           const percent = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
           onProgress({
@@ -113,8 +144,13 @@ export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgre
           });
         }
       },
-      (err) => reject(err),
-      () => resolve()
+      (err) => finishErr(err),
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        resolve();
+      }
     );
   });
 

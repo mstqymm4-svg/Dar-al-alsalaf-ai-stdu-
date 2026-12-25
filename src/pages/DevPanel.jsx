@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import {
-  Shield, Lock, Eye, EyeOff,
+  Shield, Lock,
   LayoutDashboard, BookOpen, Type, Palette, Layers, Sliders,
   Navigation, Image, Users, HardDrive, Archive, Activity, Zap, Settings, ChevronRight, Moon, Sun, Menu, X,
   ImagePlay, GalleryHorizontal, Paintbrush, Share2, Video, WifiOff, Wrench, FlaskConical, MessageCircle, Search,
@@ -14,7 +14,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { subscribeToSettings, flushAllPendingSettings, getSaveStatus, onSaveStatus } from "@/lib/settingsStore";
 import { setThemeMode, getThemeState } from "@/lib/themeEngine";
 import { auth, appClient } from "@/api/appClient";
-import { onAuthStateChanged } from "firebase/auth";
+import { onAuthStateChanged, signOut } from "firebase/auth";
 import { forceSyncNow } from "@/lib/contentSyncEngine";
 import { apiUrl, getAuthHeaders } from "@/lib/apiBase";
 import { useDevT } from "@/lib/i18n-dev";
@@ -49,7 +49,10 @@ import DevTesting from "@/components/dev/DevTesting";
 // ─── Font / Color exports (used by settingsStore) ─────────────────────────────
 export { FONT_PRESETS, FONT_ROLES } from "@/lib/fontConstants";
 
-// Developer authentication is strictly verified server-side via /api/dev/unlock.
+// Developer Panel entry requires a verified Firebase Admin account so all Firestore & server edits work seamlessly.
+const DEV_ADMIN_EMAILS = new Set(["daraltawhid25@gmail.com", "mstqymm4@gmail.com"]);
+const isVerifiedFirebaseAdmin = (user) =>
+  Boolean(user && user.emailVerified && DEV_ADMIN_EMAILS.has(String(user.email || "").toLowerCase().trim()));
 
 // ─── Tab Definitions ──────────────────────────────────────────────────────────
 const TAB_DEFS = [
@@ -87,9 +90,7 @@ const TAB_GROUP_DEFS = [
 
 export default function DevPanel() {
   const dt = useDevT();
-  const [unlocked, setUnlocked]           = useState(false);
-  const [passwordInput, setPasswordInput] = useState("");
-  const [showPwd, setShowPwd]             = useState(false);
+  const [unlocked, setUnlocked]           = useState(() => isVerifiedFirebaseAdmin(auth.currentUser));
   const [activeTab, setActiveTab]         = useState("dashboard");
   const [sidebarOpen, setSidebarOpen]     = useState(() => typeof window !== "undefined" && window.innerWidth >= 768);
   const [tabSearch, setTabSearch]         = useState("");
@@ -170,19 +171,43 @@ export default function DevPanel() {
 
   useEffect(() => {
     let active = true;
-    (async () => {
+    const ensureServerSession = async (user) => {
       try {
-        const res = await fetch(apiUrl("/api/dev/session"), {
-          cache: "no-store",
-          headers: getAuthHeaders(),
+        if (!user || typeof user.getIdToken !== "function") return;
+        const idToken = await user.getIdToken();
+        if (!idToken) return;
+        const res = await fetch(apiUrl("/api/auth/exchange-firebase-token"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ idToken }),
         });
         const data = await res.json().catch(() => ({}));
-        if (active && res.ok && data?.isAdmin) {
-          setUnlocked(true);
+        if (active && res.ok && data?.ok && data?.sessionToken) {
+          try {
+            localStorage.setItem("dau_session_token", data.sessionToken);
+          } catch {}
         }
       } catch {}
-    })();
-    return () => { active = false; };
+    };
+
+    const unsub = onAuthStateChanged(auth, (u) => {
+      if (!active) return;
+      setFbUser(u);
+      if (isVerifiedFirebaseAdmin(u)) {
+        setUnlocked(true);
+        setCloudSaveWarning("");
+        ensureServerSession(u);
+      } else {
+        setUnlocked(false);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -195,10 +220,6 @@ export default function DevPanel() {
     const unsub = subscribeToSettings(() => setDarkMode(getThemeState().isDark));
     const unsubStatus = onSaveStatus((s) => setSaveStatus(s));
     return () => { unsub(); unsubStatus(); };
-  }, []);
-
-  useEffect(() => {
-    return onAuthStateChanged(auth, (u) => setFbUser(u));
   }, []);
 
   useEffect(() => {
@@ -228,11 +249,16 @@ export default function DevPanel() {
       await appClient.auth.signInWithGoogle();
       const signed = auth.currentUser;
       setFbUser(signed);
-      if (signed?.emailVerified) {
+      if (isVerifiedFirebaseAdmin(signed)) {
         setCloudSaveWarning("");
-        toast.success("تم تسجيل الدخول في Firebase بنجاح — الحفظ الدائم في Firestore مفعّل الآن ✓");
+        setUnlocked(true);
+        toast.success("تم تسجيل الدخول بحساب المشرف بنجاح — كل التعديلات تُحفظ تلقائياً في Firestore ✓");
+      } else if (signed && !signed.emailVerified) {
+        setUnlocked(false);
+        toast.warning("بريد الحساب غير موثّق بعد. يرجى استخدام حساب مشرف موثّق.");
       } else if (signed) {
-        toast.warning("تم تسجيل الدخول، لكن البريد غير موثّق بعد.");
+        setUnlocked(false);
+        toast.error(`الحساب (${signed.email}) لا يملك صلاحية دخول لوحة المطور.`);
       }
     } catch (err) {
       toast.error(err?.message || "تعذر تسجيل الدخول بحساب Google حالياً.");
@@ -266,30 +292,6 @@ export default function DevPanel() {
 
 
 
-  const handleUnlock = async () => {
-    if (!passwordInput.trim()) {
-      toast.error(dt.devWrongPassword);
-      return;
-    }
-    try {
-      const res = await fetch(apiUrl("/api/dev/unlock"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.ok && data?.sessionToken) {
-        try {
-          localStorage.setItem("dau_session_token", data.sessionToken);
-        } catch {}
-        setUnlocked(true);
-        return;
-      }
-      toast.error(data?.error || dt.devWrongPassword);
-    } catch {
-      toast.error("تعذر الاتصال بالخادم للتحقق من كلمة المرور. يرجى التحقق من الاتصال.");
-    }
-  };
 
   const handleToggleDark = () => {
     setThemeMode(getThemeState().isDark ? "light" : "dark");
@@ -421,32 +423,49 @@ export default function DevPanel() {
     }
   };
 
-  // ── Lock screen ──
+  // ── Lock screen (Firestore / Firebase Admin required on entry) ──
   if (!unlocked) return (
     <div className="min-h-[80vh] flex items-center justify-center px-4" dir="rtl">
       <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}
         className="bg-card border border-border rounded-2xl p-8 w-full max-w-sm shadow-2xl">
-        <div className="flex flex-col items-center mb-8">
+        <div className="flex flex-col items-center mb-6">
           <div className="bg-primary/10 mb-4 rounded-2xl w-20 h-20 flex items-center justify-center ring-4 ring-primary/20">
             <Shield className="w-10 h-10 text-primary" />
           </div>
           <h1 className="text-2xl font-black">{dt.devCenterTitle}</h1>
-          <p className="text-sm text-muted-foreground mt-1 text-center">{dt.devCenterSub}</p>
+          <p className="text-sm text-muted-foreground mt-1.5 text-center leading-relaxed">
+            يتطلب دخول لوحة المطور تسجيل الدخول بحساب المشرف الموثّق في Firebase (Firestore)، وبعدها تُحفظ جميع تعديلاتك تلقائياً.
+          </p>
         </div>
-        <div className="space-y-4">
-          <div className="relative">
-            <Input type={showPwd ? "text" : "password"} value={passwordInput}
-              onChange={e => setPasswordInput(e.target.value)}
-              onKeyDown={e => e.key === "Enter" && handleUnlock()}
-              placeholder={dt.devPasswordPlaceholder} className="h-12 rounded-xl pl-10 text-center text-lg tracking-widest" />
-            <button onClick={() => setShowPwd(!showPwd)}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-              {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
-          </div>
-          <Button onClick={handleUnlock} className="w-full h-12 rounded-xl font-bold text-base gap-2">
-            <Shield className="w-4 h-4" /> {dt.devUnlockBtn}
+        <div className="space-y-3">
+          {fbUser && !isVerifiedFirebaseAdmin(fbUser) && (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs text-destructive text-center leading-relaxed">
+              الحساب الحالي (<strong>{fbUser.email}</strong>) لا يملك صلاحية دخول لوحة المطور. سجّل بحساب المشرف (mstqymm4@gmail.com أو daraltawhid25@gmail.com).
+            </div>
+          )}
+          <Button
+            onClick={handleFirebaseSignIn}
+            disabled={firebaseSigningIn}
+            className="w-full h-12 rounded-xl font-bold text-sm gap-2"
+          >
+            {firebaseSigningIn ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <Cloud className="w-4 h-4" />
+            )}
+            تسجيل الدخول بحساب المشرف (Google)
           </Button>
+          {fbUser && !isVerifiedFirebaseAdmin(fbUser) && (
+            <Button
+              variant="outline"
+              onClick={async () => {
+                try { await signOut(auth); } catch {}
+              }}
+              className="w-full h-10 rounded-xl text-xs"
+            >
+              تسجيل الخروج من الحساب الحالي
+            </Button>
+          )}
         </div>
       </motion.div>
     </div>
@@ -581,8 +600,10 @@ export default function DevPanel() {
                   try {
                     localStorage.removeItem("dau_session_token");
                   } catch {}
+                  try {
+                    await signOut(auth);
+                  } catch {}
                   setUnlocked(false);
-                  setPasswordInput("");
                 }}
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
                 <Lock className="w-4 h-4" />

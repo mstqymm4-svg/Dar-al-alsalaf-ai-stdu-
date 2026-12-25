@@ -510,8 +510,8 @@ export default function DevBooks() {
                 </p>
               )}
               {String(form.pdf_url || "").startsWith("firestore://book_files/") && (
-                <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                  تنبيه: هذا الرابط بنمط التخزين القديم — يُفضّل إعادة رفع ملف PDF بعد تفعيل Firebase Storage.
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  ✓ الملف محفوظ عبر التخزين المجاني (حتى 5 ميجا دائماً في السحابة، أو عبر رابط Archive.org مباشر للكتب الأكبر).
                 </p>
               )}
               {String(form.pdf_url || "").startsWith("https://local.daraluloom.app/") && (

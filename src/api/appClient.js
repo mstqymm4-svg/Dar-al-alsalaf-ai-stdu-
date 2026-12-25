@@ -209,8 +209,8 @@ export function isWriteQuotaExceededError(err) {
 
 export function markReadQuotaExhausted() {
   try {
-    // Pause Firestore reads for 30 minutes (server store + IndexedDB + writes continue working)
-    localStorage.setItem(READ_QUOTA_UNTIL_KEY, String(Date.now() + 30 * 60 * 1000));
+    // Pause Firestore reads briefly (5 minutes) so transient spikes never lock out sync for half an hour
+    localStorage.setItem(READ_QUOTA_UNTIL_KEY, String(Date.now() + 5 * 60 * 1000));
   } catch {}
 }
 
@@ -235,8 +235,8 @@ function canAttemptFirestoreRead() {
 
 export function markWriteQuotaExhausted() {
   try {
-    // Pause Firestore writes for 30 minutes (server store + localStorage + IndexedDB keep all edits)
-    localStorage.setItem(WRITE_QUOTA_UNTIL_KEY, String(Date.now() + 30 * 60 * 1000));
+    // Pause Firestore writes briefly (2 minutes) so DevPanel saves retry quickly once quota resets
+    localStorage.setItem(WRITE_QUOTA_UNTIL_KEY, String(Date.now() + 2 * 60 * 1000));
   } catch {}
 }
 
@@ -3150,6 +3150,50 @@ function base64ToUint8(b64) {
   return out;
 }
 
+function uint8ToBase64(bytes) {
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+const MAX_FREE_FIRESTORE_PDF_BYTES = 5 * 1024 * 1024; // 5 MB (~10 Firestore docs)
+const FIRESTORE_PDF_RAW_CHUNK_BYTES = 500 * 1024; // 500 KB raw -> ~667 KB base64 (< 750 KB rule limit)
+
+async function uploadPdfToFirestoreChunks(fileId, bytes, safeFileName, onProgress) {
+  const totalChunks = Math.ceil(bytes.length / FIRESTORE_PDF_RAW_CHUNK_BYTES);
+  if (totalChunks < 1 || totalChunks > 1000) {
+    throw new Error("حجم ملف PDF غير صالح للتخزين المجاني.");
+  }
+  const nowIso = new Date().toISOString();
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * FIRESTORE_PDF_RAW_CHUNK_BYTES;
+    const end = Math.min(start + FIRESTORE_PDF_RAW_CHUNK_BYTES, bytes.length);
+    const slice = bytes.subarray(start, end);
+    const chunkDocId = sanitizeId(`${fileId}_c${i}`, "chunk");
+    await setDoc(doc(db, "book_files", chunkDocId), {
+      id: chunkDocId,
+      file_id: fileId,
+      chunk_index: i,
+      total_chunks: totalChunks,
+      file_name: safeFileName,
+      mime_type: "application/pdf",
+      size_bytes: bytes.length,
+      chunk_data: uint8ToBase64(slice),
+      created_date: nowIso,
+    });
+    const pct = Math.round(25 + ((i + 1) / totalChunks) * 65);
+    onProgress?.({
+      percent: Math.min(95, pct),
+      loaded: end,
+      total: bytes.length,
+      speedText: `حفظ سحابي مجاني (${i + 1}/${totalChunks})...`,
+    });
+  }
+}
+
 const FIRESTORE_PDF_PREFIX = "firestore://book_files/";
 
 export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {}) {
@@ -3785,22 +3829,75 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
       }
 
-      // 2. Free Spark-tier fallback: store validated PDF on server disk via /api/upload-pdf (0 Firestore quota!)
-      onProgress?.({ percent: 35, loaded: 0, total: bytes.length, speedText: "جاري الحفظ على الخادم المجاني..." });
-      const uploadUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
-      const res = await fetch(uploadUrl, {
-        method: "POST",
-        headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
-        body: bytes,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        throw new Error("يلزم تسجيل الدخول كمشرف في لوحة المطور لرفع ملف PDF على الخادم.");
-      }
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `تعذر رفع ملف PDF إلى الخادم (HTTP ${res.status}).`);
-      }
+      // 2. Free Spark-tier fallback (permanent & zero cost):
+      //    (a) PDFs <= 5 MB when signed in as verified Firebase Admin -> Firestore `book_files` chunks (permanent across redeploys!)
+      //    (b) Also upload/mirror to server disk via /api/upload-pdf (with automatic Firebase->server token exchange on 401)
       const refUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
+      let savedInFirestore = false;
+      let savedOnServer = false;
+      let serverErrorMsg = "";
+      let firestoreErrorMsg = "";
+
+      if (
+        bytes.length <= MAX_FREE_FIRESTORE_PDF_BYTES &&
+        canWriteAdminFirestore() &&
+        canAttemptFirestoreWrite()
+      ) {
+        try {
+          onProgress?.({ percent: 25, loaded: 0, total: bytes.length, speedText: "جاري الحفظ السحابي المجاني..." });
+          await uploadPdfToFirestoreChunks(fileId, bytes, safeFileName, onProgress);
+          savedInFirestore = true;
+        } catch (fsErr) {
+          firestoreErrorMsg = String(fsErr?.message || "");
+          if (isQuotaExceededError(fsErr)) {
+            markWriteQuotaExhausted();
+          }
+        }
+      }
+
+      const attemptServerUpload = async (forceRefreshSession = false) => {
+        if (forceRefreshSession && auth.currentUser?.emailVerified) {
+          await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => "");
+        } else if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
+          await exchangeFirebaseTokenForServerSession(auth.currentUser, false).catch(() => "");
+        }
+        const uploadUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
+        const res = await fetch(uploadUrl, {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
+          body: bytes,
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+
+      if (!savedInFirestore) {
+        onProgress?.({ percent: 45, loaded: 0, total: bytes.length, speedText: "جاري الحفظ على الخادم المجاني..." });
+      }
+      try {
+        let { res, data } = await attemptServerUpload(false);
+        if (res.status === 401 && auth.currentUser?.emailVerified) {
+          ({ res, data } = await attemptServerUpload(true));
+        }
+        if (res.ok && data?.ok) {
+          savedOnServer = true;
+        } else if (res.status === 401) {
+          serverErrorMsg = "يلزم تسجيل الدخول بحساب المشرف (Google أو كلمة مرور لوحة المطور) لرفع ملف PDF.";
+        } else {
+          serverErrorMsg = data?.error || `تعذر رفع ملف PDF إلى الخادم (HTTP ${res.status}).`;
+        }
+      } catch {
+        serverErrorMsg = "تعذر الاتصال بالخادم لرفع ملف PDF — تحقق من الإنترنت.";
+      }
+
+      if (!savedInFirestore && !savedOnServer) {
+        const sizeHint =
+          bytes.length > MAX_FREE_FIRESTORE_PDF_BYTES
+            ? " للكتب الكبيرة مجاناً، ارفع الملف على Archive.org والصق رابطه المباشر."
+            : "";
+        throw new Error((serverErrorMsg || firestoreErrorMsg || "تعذر رفع ملف PDF.") + sizeHint);
+      }
+
       await offlineDB.cachePdf(refUrl, buffer, refUrl, safeFileName).catch(() => {});
       onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
       return {
@@ -3808,10 +3905,11 @@ async function handleLocalOrCloudUpload({ file, onProgress }) {
         url: refUrl,
         status: "uploaded",
         verified: true,
-        storage: "server_disk",
+        storage: savedInFirestore ? "firestore_chunks" : "server_disk",
         size: bytes.length,
-        warning:
-          "تم حفظ PDF على قرص الخادم المجاني (لأن Firebase Storage غير مفعّل). تنبيه: قد يُمسح الملف عند إعادة تشغيل أو إعادة نشر الخادم المجاني، ولا يعمل في نسخة Google Play إلا إذا رُفع على خادم Render نفسه.",
+        warning: savedInFirestore
+          ? undefined
+          : "تم حفظ PDF على الخادم المجاني مؤقتاً. للكتب الكبيرة الدائمة مجاناً يُنصح برفع الملف على Archive.org ولصق رابطه المباشر.",
       };
     }
   }
