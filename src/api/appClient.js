@@ -3864,12 +3864,40 @@ export async function deleteFirestorePdfChunks(pdfUrl) {
   }
 }
 
+let _lastVerifiedAdminAt = 0;
 async function ensureAdminServerSession(forceRefresh = false) {
-  if (forceRefresh && auth.currentUser?.emailVerified) {
-    await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => "");
+  if (forceRefresh) {
+    _lastVerifiedAdminAt = 0;
+    if (auth.currentUser?.emailVerified) {
+      await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => "");
+    }
   } else if (!getAuthHeaders()["X-Session-Token"] && auth.currentUser?.emailVerified) {
     await exchangeFirebaseTokenForServerSession(auth.currentUser, false).catch(() => "");
   }
+
+  // Verify token is accepted by current server instance (Render restarts rotate ephemeral secret)
+  if (!forceRefresh && Date.now() - _lastVerifiedAdminAt < 45000 && getAuthHeaders()["X-Session-Token"]) {
+    return true;
+  }
+  try {
+    const res = await fetch(apiUrl("/api/dev/session"), {
+      cache: "no-store",
+      headers: getAuthHeaders(),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok && data?.isAdmin) {
+      _lastVerifiedAdminAt = Date.now();
+      return true;
+    }
+    if (auth.currentUser?.emailVerified) {
+      const refreshed = await exchangeFirebaseTokenForServerSession(auth.currentUser, true).catch(() => "");
+      if (refreshed) {
+        _lastVerifiedAdminAt = Date.now();
+        return true;
+      }
+    }
+  } catch {}
+  return Boolean(getAuthHeaders()["X-Session-Token"]);
 }
 
 async function requestSupabaseSignedUploadUrl(folder, fileName, contentType) {
@@ -3889,7 +3917,8 @@ async function requestSupabaseSignedUploadUrl(folder, fileName, contentType) {
     signRes = await requestSignedUrl();
   }
   if (!signRes.ok) {
-    const err = new Error(`Signed URL failed (HTTP ${signRes.status})`);
+    const errBody = await signRes.json().catch(() => null);
+    const err = new Error(errBody?.error || `Signed URL failed (HTTP ${signRes.status})`);
     err.status = signRes.status;
     throw err;
   }
@@ -3905,15 +3934,22 @@ function putBlobWithXhr(signedUrl, blob, contentType, onXhrProgress) {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", signedUrl, true);
     xhr.setRequestHeader("Content-Type", contentType);
-    xhr.setRequestHeader("x-upsert", "true");
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && ev.total > 0) {
         onXhrProgress?.(ev.loaded, ev.total);
       }
     };
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(`Supabase upload failed (HTTP ${xhr.status})`));
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        let detail = "";
+        try {
+          const parsed = JSON.parse(xhr.responseText || "{}");
+          detail = parsed?.message || parsed?.error || "";
+        } catch {}
+        reject(new Error(detail ? `Supabase upload failed (${xhr.status}): ${detail}` : `Supabase upload failed (HTTP ${xhr.status})`));
+      }
     };
     xhr.onerror = () => reject(new Error("تعذر الاتصال بـ Supabase Storage"));
     xhr.ontimeout = () => reject(new Error("انتهت مهلة الرفع إلى Supabase Storage"));
@@ -3953,8 +3989,8 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
   await ensureAdminServerSession(false);
   const contentType = file.type || "application/octet-stream";
   const providerKey = String(preferredProvider || "auto").trim().toLowerCase() || "auto";
-  const SINGLE_SUPA_MAX = 45 * 1024 * 1024;
-  const MULTIPART_SLICE_SIZE = 40 * 1024 * 1024;
+  const SINGLE_SUPA_MAX = 25 * 1024 * 1024;
+  const MULTIPART_SLICE_SIZE = 20 * 1024 * 1024;
 
   const status = await getCloudStorageStatus(false);
   const activeProviders = status?.providers || {};
@@ -4025,8 +4061,11 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
       };
     }
 
-    // Buffered fallback for <= 90 MB if streaming endpoint returned an error other than explicit 503
-    if (file.size <= 90 * 1024 * 1024 && streamRes.status !== 503) {
+    // Buffered fallback ONLY for small assets (<= 8 MB) when streaming endpoint is unavailable (404/405/501)
+    if (
+      file.size <= 8 * 1024 * 1024 &&
+      (streamRes.status === 404 || streamRes.status === 405 || streamRes.status === 501)
+    ) {
       const proxyUrl = apiUrl(
         `/api/upload-media?folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}&provider=${encodeURIComponent(targetProvider)}`
       );
@@ -4060,7 +4099,7 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
   };
 
   const uploadViaSupabaseDirect = async () => {
-    // Direct browser -> Supabase signed URL (<= 45 MB) OR automatic 40 MB Multipart split (<= 500 MB)
+    // Direct browser -> Supabase signed URL (<= 25 MB) OR automatic 20 MB Multipart split (<= 500 MB)
     if (file.size <= SINGLE_SUPA_MAX) {
       const signData = await requestSupabaseSignedUploadUrl(
         folder,
@@ -4151,13 +4190,18 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
     return await uploadViaServerPool(providerKey);
   }
 
-  // Auto mode: prioritize roomy free cloud providers first (Archive.org / GitHub Releases / Appwrite / Mega)
+  const cloudErrors = [];
+
+  // Auto mode: for <= 500 MB when Supabase is enabled and file > 45 MB (or fast direct path),
+  // try server cloud pool first if configured, then always fall back to Supabase direct multipart (0 Render RAM)
   if (hasLargeFreePool || !status) {
     try {
       const serverRes = await uploadViaServerPool("auto");
       if (serverRes?.file_url) return serverRes;
     } catch (poolErr) {
-      console.warn("Server cloud pool skipped/failed:", poolErr?.message || poolErr);
+      const msg = String(poolErr?.message || poolErr || "");
+      if (msg) cloudErrors.push(msg);
+      console.warn("Server cloud pool skipped/failed:", msg);
     }
   }
 
@@ -4167,11 +4211,13 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
       const supaRes = await uploadViaSupabaseDirect();
       if (supaRes?.file_url) return supaRes;
     } catch (supaErr) {
-      console.warn("Supabase direct upload skipped/failed:", supaErr?.message || supaErr);
+      const msg = String(supaErr?.message || supaErr || "");
+      if (msg) cloudErrors.push(msg);
+      console.warn("Supabase direct upload skipped/failed:", msg);
     }
   }
 
-  return null;
+  return cloudErrors.length > 0 ? { file_url: "", errorMessage: cloudErrors.join(" | ") } : null;
 }
 
 async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" }) {
@@ -4179,7 +4225,7 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
 
   const requestedProvider = String(provider || "auto").trim().toLowerCase() || "auto";
 
-  // PDF files: Explicit provider OR Firebase Storage -> Free Cloud Pool (Archive.org, GitHub Releases, Appwrite, Mega, Supabase) -> Firestore chunks (<=15MB) -> server disk
+  // PDF files: Explicit provider OR Free Cloud Pool (when configured) -> Firebase Storage -> Firestore chunks (<=15MB) -> Chunked server disk (<=150MB)
   if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
     const fileSize = Number(file.size || 0);
     if (fileSize < 64) {
@@ -4203,7 +4249,7 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
     if (requestedProvider !== "auto") {
       const explicitCloudRes = await uploadFileViaFreeCloudProvider(file, "books", onProgress, requestedProvider);
       if (explicitCloudRes?.file_url) {
-        if (fileSize <= 45 * 1024 * 1024) {
+        if (fileSize <= 30 * 1024 * 1024) {
           const buf = await file.arrayBuffer().catch(() => null);
           if (buf) await offlineDB.cachePdf(explicitCloudRes.file_url, buf, explicitCloudRes.file_url, safeFileName).catch(() => {});
         }
@@ -4218,45 +4264,27 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
           size: fileSize,
         };
       }
+      throw new Error(explicitCloudRes?.errorMessage || "تعذر رفع الملف إلى المزود السحابي المحدد");
     }
 
-    // 1. Primary path in Auto mode: Firebase Storage (used automatically if Storage is enabled, <= 150 MB)
-    try {
-      if (fileSize > 150 * 1024 * 1024) {
-        const sizeErr = new Error("Skip Firebase Storage above 150MB");
-        sizeErr.code = "storage/bucket-unavailable";
-        throw sizeErr;
-      }
-      const storageRes = await uploadPdfToFirebaseStorage(file, {
-        fileId,
-        onProgress,
-      });
-      if (fileSize <= 45 * 1024 * 1024) {
-        const buf = await file.arrayBuffer().catch(() => null);
-        if (buf) await offlineDB.cachePdf(storageRes.downloadUrl, buf, storageRes.downloadUrl, safeFileName).catch(() => {});
-      }
-      onProgress?.({ percent: 100, loaded: fileSize, total: fileSize, speedText: "جاهز ✓" });
-      return {
-        file_url: storageRes.downloadUrl,
-        url: storageRes.downloadUrl,
-        storage_path: storageRes.storagePath,
-        status: "uploaded",
-        verified: true,
-        storage: "firebase_storage",
-        size: fileSize,
-      };
-    } catch (storageErr) {
-      if (isStorageAuthError(storageErr)) {
-        throw new Error("ليس لديك صلاحية رفع الملفات إلى Firebase Storage. تأكد من تسجيل الدخول بحساب مشرف موثّق ونشر ملف storage.rules.");
-      }
-      if (!isStorageBucketMissingError(storageErr)) {
-        throw new Error(storageErr?.message || "تعذر رفع ملف PDF إلى Firebase Storage.");
-      }
+    let cloudErrorMsg = "";
+    let firebaseErrorMsg = "";
 
-      // 2. Free Cloud Media Storage Pool (Archive.org / GitHub Releases / Appwrite / Supabase / Mega — up to 1.9 GB!)
+    const storageStatus = await getCloudStorageStatus(false);
+    const activeProviders = storageStatus?.providers || {};
+    const hasAnyCloudPool = Boolean(
+      activeProviders.archiveOrg ||
+        activeProviders.githubReleases ||
+        activeProviders.appwrite ||
+        activeProviders.mega ||
+        activeProviders.supabase
+    );
+
+    // 1. In Auto mode, prioritize configured Free Cloud Pool immediately (avoids 10s Firebase 404 timeout)
+    if (hasAnyCloudPool) {
       const cloudRes = await uploadFileViaFreeCloudProvider(file, "books", onProgress, "auto");
       if (cloudRes?.file_url) {
-        if (fileSize <= 45 * 1024 * 1024) {
+        if (fileSize <= 30 * 1024 * 1024) {
           const buf = await file.arrayBuffer().catch(() => null);
           if (buf) await offlineDB.cachePdf(cloudRes.file_url, buf, cloudRes.file_url, safeFileName).catch(() => {});
         }
@@ -4271,92 +4299,176 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
           size: fileSize,
         };
       }
-
-      // 3. Free Spark-tier Firestore fallback (up to 15 MB permanently in book_files chunks!)
-      if (fileSize > MAX_FREE_FIRESTORE_PDF_BYTES && fileSize > 80 * 1024 * 1024) {
-        throw new Error(
-          "لرفع كتب ضخمة (أكبر من 80 ميجابايت حتى 1.9 جيجا) مجاناً: فعّل Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase في إعدادات Render — أو الصق الرابط المباشر."
-        );
+      if (cloudRes?.errorMessage) {
+        cloudErrorMsg = cloudRes.errorMessage;
       }
+    }
 
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      const refUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
-      let savedInFirestore = false;
-      let savedOnServer = false;
-      let serverErrorMsg = "";
-      let firestoreErrorMsg = "";
-
-      if (
-        bytes.length <= MAX_FREE_FIRESTORE_PDF_BYTES &&
-        canWriteAdminFirestore() &&
-        canAttemptFirestoreWrite()
-      ) {
-        try {
-          onProgress?.({ percent: 25, loaded: 0, total: bytes.length, speedText: "جاري الحفظ السحابي المجاني..." });
-          await uploadPdfToFirestoreChunks(fileId, bytes, safeFileName, onProgress);
-          savedInFirestore = true;
-        } catch (fsErr) {
-          firestoreErrorMsg = String(fsErr?.message || "");
-          if (isQuotaExceededError(fsErr)) {
-            markWriteQuotaExhausted();
-          }
+    // 2. Try Firebase Storage (<= 150 MB) only when cloud pool isn't available or didn't handle it; never block fallbacks on error
+    if (fileSize <= 150 * 1024 * 1024) {
+      try {
+        const storageRes = await uploadPdfToFirebaseStorage(file, {
+          fileId,
+          onProgress,
+        });
+        if (fileSize <= 30 * 1024 * 1024) {
+          const buf = await file.arrayBuffer().catch(() => null);
+          if (buf) await offlineDB.cachePdf(storageRes.downloadUrl, buf, storageRes.downloadUrl, safeFileName).catch(() => {});
+        }
+        onProgress?.({ percent: 100, loaded: fileSize, total: fileSize, speedText: "جاهز ✓" });
+        return {
+          file_url: storageRes.downloadUrl,
+          url: storageRes.downloadUrl,
+          storage_path: storageRes.storagePath,
+          status: "uploaded",
+          verified: true,
+          storage: "firebase_storage",
+          size: fileSize,
+        };
+      } catch (storageErr) {
+        if (isStorageAuthError(storageErr)) {
+          firebaseErrorMsg = "ليس لديك صلاحية رفع الملفات إلى Firebase Storage.";
+        } else if (!isStorageBucketMissingError(storageErr)) {
+          firebaseErrorMsg = String(storageErr?.message || "تعذر الرفع إلى Firebase Storage.");
         }
       }
+    }
 
-      const attemptServerUpload = async (forceRefreshSession = false) => {
-        await ensureAdminServerSession(forceRefreshSession);
-        const uploadUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
-        const res = await fetch(uploadUrl, {
-          method: "POST",
-          headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
-          body: bytes,
-        });
+    // 3. Free Spark-tier Firestore chunks (<= 15 MB) + Chunked Server Disk Upload (<= 150 MB, 8 MB chunks bypass 32 MB proxies)
+    if (fileSize > 150 * 1024 * 1024) {
+      throw new Error(
+        cloudErrorMsg ||
+          "لرفع كتب ضخمة (أكبر من 150 ميجابايت حتى 1.9 جيجا) مجاناً: فعّل Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase في إعدادات Render — أو الصق الرابط المباشر."
+      );
+    }
+
+    const refUrl = `${FIRESTORE_PDF_PREFIX}${fileId}`;
+    let savedInFirestore = false;
+    let savedOnServer = false;
+    let serverErrorMsg = "";
+    let firestoreErrorMsg = "";
+    let smallFileBuffer = null;
+
+    if (
+      fileSize <= MAX_FREE_FIRESTORE_PDF_BYTES &&
+      canWriteAdminFirestore() &&
+      canAttemptFirestoreWrite()
+    ) {
+      try {
+        smallFileBuffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(smallFileBuffer);
+        onProgress?.({ percent: 25, loaded: 0, total: fileSize, speedText: "جاري الحفظ السحابي المجاني..." });
+        await uploadPdfToFirestoreChunks(fileId, bytes, safeFileName, onProgress);
+        savedInFirestore = true;
+      } catch (fsErr) {
+        firestoreErrorMsg = String(fsErr?.message || "");
+        if (isQuotaExceededError(fsErr)) {
+          markWriteQuotaExhausted();
+        }
+      }
+    }
+
+    const attemptChunkedServerUpload = async () => {
+      const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks stay well under 32 MB proxy limits & 512 MB RAM
+      const totalChunks = Math.max(1, Math.ceil(fileSize / CHUNK_SIZE));
+      await ensureAdminServerSession(false);
+
+      if (totalChunks === 1) {
+        const singleUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
+        const sendOnce = () =>
+          fetch(singleUrl, {
+            method: "POST",
+            headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
+            body: file,
+          });
+        let res = await sendOnce();
+        if (res.status === 401 && auth.currentUser?.emailVerified) {
+          await ensureAdminServerSession(true);
+          res = await sendOnce();
+        }
         const data = await res.json().catch(() => ({}));
         return { res, data };
-      };
-
-      if (!savedInFirestore) {
-        onProgress?.({ percent: 45, loaded: 0, total: bytes.length, speedText: "جاري الحفظ على الخادم المجاني..." });
       }
-      try {
-        let { res, data } = await attemptServerUpload(false);
+
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        const start = chunkIndex * CHUNK_SIZE;
+        const end = Math.min(fileSize, start + CHUNK_SIZE);
+        const chunkBlob = file.slice(start, end);
+        const chunkUrl = apiUrl(
+          `/api/upload-pdf-chunk?fileId=${encodeURIComponent(fileId)}&chunkIndex=${chunkIndex}&totalChunks=${totalChunks}&totalSize=${fileSize}`
+        );
+        const sendChunk = () =>
+          fetch(chunkUrl, {
+            method: "POST",
+            headers: getAuthHeaders({ "Content-Type": "application/octet-stream" }),
+            body: chunkBlob,
+          });
+        let res = await sendChunk();
         if (res.status === 401 && auth.currentUser?.emailVerified) {
-          ({ res, data } = await attemptServerUpload(true));
+          await ensureAdminServerSession(true);
+          res = await sendChunk();
         }
-        if (res.ok && data?.ok) {
-          savedOnServer = true;
-        } else if (res.status === 401) {
-          serverErrorMsg = "يلزم تسجيل الدخول بحساب المشرف لرفع ملف PDF.";
-        } else {
-          serverErrorMsg = data?.error || `تعذر رفع ملف PDF إلى الخادم (HTTP ${res.status}).`;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) {
+          return { res, data };
         }
-      } catch {
-        serverErrorMsg = "تعذر الاتصال بالخادم لرفع ملف PDF — تحقق من الإنترنت.";
+        const pct = Math.min(96, Math.max(15, Math.round(15 + ((chunkIndex + 1) / totalChunks) * 80)));
+        onProgress?.({
+          percent: pct,
+          loaded: end,
+          total: fileSize,
+          speedText: `جاري رفع الجزء ${chunkIndex + 1} من ${totalChunks} إلى الخادم...`,
+        });
+        if (chunkIndex === totalChunks - 1) {
+          return { res, data };
+        }
       }
+      return { res: { ok: false, status: 500 }, data: {} };
+    };
 
-      if (!savedInFirestore && !savedOnServer) {
-        const sizeHint =
-          bytes.length > MAX_FREE_FIRESTORE_PDF_BYTES
-            ? " للكتب الكبيرة (أكبر من 15 ميجابايت)، اربط Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase في Render — أو الصق الرابط المباشر."
-            : "";
-        throw new Error((serverErrorMsg || firestoreErrorMsg || "تعذر رفع ملف PDF.") + sizeHint);
-      }
-
-      await offlineDB.cachePdf(refUrl, buffer, refUrl, safeFileName).catch(() => {});
-      onProgress?.({ percent: 100, loaded: bytes.length, total: bytes.length, speedText: "جاهز ✓" });
-      return {
-        file_url: refUrl,
-        url: refUrl,
-        status: "uploaded",
-        verified: true,
-        storage: savedInFirestore ? "firestore_chunks" : "server_disk",
-        size: bytes.length,
-        warning: savedInFirestore
-          ? undefined
-          : "تم حفظ PDF على الخادم المجاني مؤقتاً. للكتب الدائمة الكبيرة مجاناً فعّل Archive.org أو GitHub Releases أو Appwrite أو Mega في Render أو الصق رابطاً مباشراً.",
-      };
+    if (!savedInFirestore) {
+      onProgress?.({ percent: 15, loaded: 0, total: fileSize, speedText: "جاري الحفظ على الخادم..." });
     }
+    try {
+      const { res, data } = await attemptChunkedServerUpload();
+      if (res.ok && data?.ok) {
+        savedOnServer = true;
+      } else if (res.status === 401) {
+        serverErrorMsg = "يلزم تسجيل الدخول بحساب المشرف لرفع ملف PDF.";
+      } else {
+        serverErrorMsg = data?.error || `تعذر رفع ملف PDF إلى الخادم (HTTP ${res.status}).`;
+      }
+    } catch (netErr) {
+      serverErrorMsg = netErr?.message || "تعذر الاتصال بالخادم لرفع ملف PDF — تحقق من الإنترنت.";
+    }
+
+    if (!savedInFirestore && !savedOnServer) {
+      const details = [cloudErrorMsg, serverErrorMsg, firebaseErrorMsg, firestoreErrorMsg].filter(Boolean).join(" — ");
+      const sizeHint =
+        fileSize > MAX_FREE_FIRESTORE_PDF_BYTES
+          ? " للكتب الكبيرة (أكبر من 15 ميجابايت)، اربط Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase في Render — أو الصق الرابط المباشر."
+          : "";
+      throw new Error((details || "تعذر رفع ملف PDF.") + sizeHint);
+    }
+
+    if (fileSize <= 30 * 1024 * 1024) {
+      const cacheBuf = smallFileBuffer || (await file.arrayBuffer().catch(() => null));
+      if (cacheBuf) await offlineDB.cachePdf(refUrl, cacheBuf, refUrl, safeFileName).catch(() => {});
+    }
+    onProgress?.({ percent: 100, loaded: fileSize, total: fileSize, speedText: "جاهز ✓" });
+    return {
+      file_url: refUrl,
+      url: refUrl,
+      status: "uploaded",
+      verified: true,
+      storage: savedInFirestore ? "firestore_chunks" : "server_disk",
+      size: fileSize,
+      warning: savedInFirestore
+        ? undefined
+        : cloudErrorMsg
+        ? `تم الحفظ على الخادم بعد تعذر السحابة (${cloudErrorMsg.slice(0, 80)}).`
+        : "تم حفظ PDF على الخادم مؤقتاً. للكتب الدائمة الكبيرة مجاناً فعّل Archive.org أو GitHub Releases أو Appwrite أو Mega في Render أو الصق رابطاً مباشراً.",
+    };
   }
 
   // Video files: try Free Cloud Pool before prompting for direct links

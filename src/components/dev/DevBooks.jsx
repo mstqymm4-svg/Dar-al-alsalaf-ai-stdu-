@@ -293,7 +293,7 @@ export default function DevBooks() {
         toast.success("تم رفع وحفظ الغلاف ✓");
       }
     } catch (err) {
-      toast.error("فشل الرفع: " + (err?.message || "خطأ غير معروف"));
+      toast.error("فشل الرفع: " + (err?.message || "خطأ غير معروف"), { duration: 9000 });
       if (isPdf) {
         setPdfUploading(false);
         setPdfProgress(0);
@@ -515,12 +515,12 @@ export default function DevBooks() {
                 <Label className="text-xs">ملف PDF</Label>
                 <label className="cursor-pointer block mt-1">
                   <input type="file" accept=".pdf,application/pdf" onChange={e=>uploadFile(e,"pdf_url",setPdfUploading)} className="sr-only" />
-                  <div className={`flex items-center justify-center gap-1 h-9 rounded-xl border-2 border-dashed transition-colors ${form.pdf_url?"border-primary bg-primary/5":"border-border hover:border-primary/40"}`}>
+                  <div className={`flex items-center justify-center gap-1.5 h-9 px-2 rounded-xl border-2 border-dashed transition-colors overflow-hidden ${form.pdf_url?"border-primary bg-primary/5":"border-border hover:border-primary/40"}`}>
                     {pdfUploading
-                      ? <><div className="w-3 h-3 border-2 border-primary/20 border-t-primary rounded-full animate-spin" /><span className="text-xs text-primary tabular-nums">{pdfProgress}% · {pdfProgressInfo} · {pdfSpeed}</span></>
+                      ? <><div className="w-3 h-3 shrink-0 border-2 border-primary/20 border-t-primary rounded-full animate-spin" /><span className="text-[11px] text-primary tabular-nums truncate">{pdfProgress}% · {pdfProgressInfo}{pdfSpeed ? ` · ${pdfSpeed}` : ""}</span></>
                       : form.pdf_url
-                        ? <><Check className="w-3.5 h-3.5 text-primary"/><span className="text-xs text-primary">PDF ✓</span></>
-                        : <><Upload className="w-3.5 h-3.5 text-muted-foreground"/><span className="text-xs text-muted-foreground">رفع PDF</span></>}
+                        ? <><Check className="w-3.5 h-3.5 shrink-0 text-primary"/><span className="text-xs text-primary">PDF ✓</span></>
+                        : <><Upload className="w-3.5 h-3.5 shrink-0 text-muted-foreground"/><span className="text-xs text-muted-foreground">رفع PDF</span></>}
                   </div>
                   {pdfUploading && (
                     <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">

@@ -2012,6 +2012,92 @@ async function startServer() {
     }
   });
 
+  // Chunked PDF upload (<= 12 MB per chunk, total <= 150 MB) to work through reverse-proxy limits (e.g. 32 MB Cloud Run) with minimal RAM
+  app.post('/api/upload-pdf-chunk', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '12mb' }), async (req, res) => {
+    const ip = getClientIp(req);
+    if (!isAdminRequest(req)) {
+      logAuditEvent({ event: 'pdf_upload_chunk', actor: extractVerifiedEmailFromRequest(req) || 'anonymous', outcome: 'denied', resource: 'book_pdf', ip });
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to upload books.' });
+    }
+    const rawId = String(req.query.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const targetPath = resolveSafePdfPath(BOOKS_STORAGE_DIR, rawId);
+    if (!rawId || !targetPath) {
+      return res.status(400).json({ ok: false, error: 'Invalid fileId' });
+    }
+    const chunkIndex = Number(req.query.chunkIndex);
+    const totalChunks = Number(req.query.totalChunks);
+    const expectedTotalSize = Number(req.query.totalSize || 0);
+    if (
+      !Number.isInteger(chunkIndex) ||
+      !Number.isInteger(totalChunks) ||
+      totalChunks < 1 ||
+      totalChunks > 64 ||
+      chunkIndex < 0 ||
+      chunkIndex >= totalChunks
+    ) {
+      return res.status(400).json({ ok: false, error: 'Invalid chunkIndex or totalChunks' });
+    }
+    if (expectedTotalSize > MAX_PDF_UPLOAD_BYTES) {
+      return res.status(413).json({ ok: false, error: 'PDF exceeds maximum allowed size (150 MB).' });
+    }
+    const chunkBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
+    if (chunkBuf.length === 0) {
+      return res.status(400).json({ ok: false, error: 'Empty PDF chunk' });
+    }
+
+    const partPath = `${targetPath}.upload.part`;
+    try {
+      if (chunkIndex === 0) {
+        if (chunkBuf.length < 5 || chunkBuf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+          return res.status(400).json({ ok: false, error: 'Invalid PDF file signature (%PDF- required)' });
+        }
+        await fs.promises.writeFile(partPath, chunkBuf);
+      } else {
+        if (!fs.existsSync(partPath)) {
+          return res.status(409).json({ ok: false, error: 'Missing initial PDF chunk; please retry upload.' });
+        }
+        const curStat = await fs.promises.stat(partPath);
+        if (curStat.size + chunkBuf.length > MAX_PDF_UPLOAD_BYTES) {
+          await fs.promises.unlink(partPath).catch(() => {});
+          return res.status(413).json({ ok: false, error: 'PDF exceeds maximum allowed size (150 MB).' });
+        }
+        await fs.promises.appendFile(partPath, chunkBuf);
+      }
+
+      if (chunkIndex < totalChunks - 1) {
+        return res.json({ ok: true, partial: true, chunkIndex, totalChunks });
+      }
+
+      const finalStat = await fs.promises.stat(partPath);
+      if (finalStat.size < 64 || (expectedTotalSize > 0 && finalStat.size !== expectedTotalSize)) {
+        await fs.promises.unlink(partPath).catch(() => {});
+        return res.status(500).json({ ok: false, error: 'Uploaded PDF chunk size mismatch' });
+      }
+      await fs.promises.rename(partPath, targetPath);
+      logAuditEvent({
+        event: 'pdf_upload',
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: `book_pdf/${rawId}`,
+        ip,
+        details: { size: finalStat.size, chunked: true, totalChunks },
+      });
+      return res.json({
+        ok: true,
+        verified: true,
+        status: 'uploaded',
+        fileId: rawId,
+        size: finalStat.size,
+        url: `/api/book-pdf/${rawId}`,
+      });
+    } catch {
+      if (chunkIndex === totalChunks - 1) {
+        await fs.promises.unlink(partPath).catch(() => {});
+      }
+      return res.status(500).json({ ok: false, status: 'failed', error: 'Failed to store PDF chunk on server' });
+    }
+  });
+
   // ─── Free Permanent Cloud Media Storage Pool (Archive.org + GitHub Releases + Appwrite Cloud + Mega.nz + Supabase) ─
   const getSupabaseStorageConfig = () => {
     const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -2155,7 +2241,7 @@ async function startServer() {
     throw new Error('Missing upload body');
   };
 
-  async function uploadToArchiveOrg(src: CloudUploadSource): Promise<{ provider: 'archive_org'; url: string; resource: string }> {
+  async function uploadToArchiveOrg(src: CloudUploadSource, timeoutMs = 15 * 60 * 1000): Promise<{ provider: 'archive_org'; url: string; resource: string }> {
     const cfg = getArchiveStorageConfig();
     if (!cfg.enabled) throw new Error('Archive.org IAS3 is not configured');
 
@@ -2203,7 +2289,7 @@ async function startServer() {
         headers,
         body: buildUploadBody(src),
         redirect: 'manual',
-        signal: AbortSignal.timeout(15 * 60 * 1000),
+        signal: AbortSignal.timeout(timeoutMs),
       };
       if (!src.buffer) {
         fetchOpts.duplex = 'half';
@@ -2231,7 +2317,8 @@ async function startServer() {
 
   async function uploadToGithubReleases(
     src: CloudUploadSource,
-    directStream?: Readable
+    directStream?: Readable,
+    timeoutMs = 15 * 60 * 1000
   ): Promise<{ provider: 'github_releases'; url: string; resource: string }> {
     const gh = getGithubStorageConfig();
     if (!gh.enabled) throw new Error('GitHub Releases storage is not configured');
@@ -2242,9 +2329,10 @@ async function startServer() {
       'User-Agent': 'dar-al-tawhid-server',
     };
     let releaseId: number | null = null;
+    let releaseErr = '';
     const tagRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`, {
       headers: ghHeaders,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(12000),
     });
     if (tagRes.ok) {
       const rel: any = await tagRes.json();
@@ -2260,15 +2348,21 @@ async function startServer() {
           draft: false,
           prerelease: false,
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(12000),
       });
       if (createRelRes.ok) {
         const rel: any = await createRelRes.json();
         releaseId = rel?.id || null;
+      } else {
+        const createJson: any = await createRelRes.json().catch(() => ({}));
+        releaseErr = `HTTP ${createRelRes.status}: ${createJson?.message || 'create failed'}`;
       }
+    } else {
+      const tagJson: any = await tagRes.json().catch(() => ({}));
+      releaseErr = `HTTP ${tagRes.status}: ${tagJson?.message || 'lookup failed'}`;
     }
     if (!releaseId) {
-      throw new Error('Could not resolve or create GitHub Release target');
+      throw new Error(`Could not resolve or create GitHub Release target (${releaseErr || 'unknown'})`);
     }
 
     const assetName = path.basename(sanitizeCloudMediaPath(src.folder, src.fileName));
@@ -2282,7 +2376,7 @@ async function startServer() {
         'Content-Length': String(src.size),
       },
       body,
-      signal: AbortSignal.timeout(15 * 60 * 1000),
+      signal: AbortSignal.timeout(timeoutMs),
     };
     if (useStream) {
       fetchOpts.duplex = 'half';
@@ -2303,7 +2397,7 @@ async function startServer() {
     throw new Error(assetJson?.message || `GitHub Releases upload failed (${assetRes.status})`);
   }
 
-  async function uploadToAppwriteCloud(src: CloudUploadSource): Promise<{ provider: 'appwrite'; url: string; resource: string }> {
+  async function uploadToAppwriteCloud(src: CloudUploadSource, chunkTimeoutMs = 120000): Promise<{ provider: 'appwrite'; url: string; resource: string }> {
     const cfg = getAppwriteStorageConfig();
     if (!cfg.enabled) throw new Error('Appwrite Cloud is not configured');
 
@@ -2337,7 +2431,7 @@ async function startServer() {
         method: 'POST',
         headers,
         body: formData,
-        signal: AbortSignal.timeout(180000),
+        signal: AbortSignal.timeout(chunkTimeoutMs),
       });
       const upJson: any = await upRes.json().catch(() => ({}));
       if (!upRes.ok) {
@@ -2355,7 +2449,7 @@ async function startServer() {
     return { provider: 'appwrite', url: publicUrl, resource: `appwrite/${cfg.bucketId}/${uploadedFileId}` };
   }
 
-  async function uploadToMegaNz(src: CloudUploadSource): Promise<{ provider: 'mega'; url: string; resource: string }> {
+  async function uploadToMegaNz(src: CloudUploadSource, uploadTimeoutMs = 15 * 60 * 1000): Promise<{ provider: 'mega'; url: string; resource: string }> {
     const cfg = getMegaStorageConfig();
     if (!cfg.enabled) throw new Error('Mega.nz is not configured');
 
@@ -2369,13 +2463,13 @@ async function startServer() {
     try {
       await Promise.race([
         storage.ready,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Mega.nz login timed out')), 30000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Mega.nz login timed out')), 20000)),
       ]);
       const dataStream = src.buffer ? src.buffer : fs.createReadStream(src.filePath!);
       const uploadTask = storage.upload({ name: safeFileName, size: src.size }, dataStream as any);
       const uploadedNode = await Promise.race([
         uploadTask.complete,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Mega.nz upload timed out')), 15 * 60 * 1000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Mega.nz upload timed out')), uploadTimeoutMs)),
       ]);
       const publicUrl = await uploadedNode.link({ noKey: false });
       if (!publicUrl) {
@@ -2389,7 +2483,7 @@ async function startServer() {
     }
   }
 
-  async function uploadToSupabaseServerSide(src: CloudUploadSource): Promise<{ provider: 'supabase'; url: string; resource: string }> {
+  async function uploadToSupabaseServerSide(src: CloudUploadSource, timeoutMs = 120000): Promise<{ provider: 'supabase'; url: string; resource: string }> {
     if (src.size > 50 * 1024 * 1024) {
       throw new Error('File exceeds Supabase single-object 50 MB limit');
     }
@@ -2407,7 +2501,7 @@ async function startServer() {
         'x-upsert': 'true',
       },
       body: buildUploadBody(src),
-      signal: AbortSignal.timeout(180000),
+      signal: AbortSignal.timeout(timeoutMs),
     };
     if (!src.buffer) {
       fetchOpts.duplex = 'half';
@@ -2431,21 +2525,26 @@ async function startServer() {
     const mega = getMegaStorageConfig();
     const supa = getSupabaseStorageConfig();
 
-    const orderedCandidates: Array<{ id: string; enabled: boolean; run: () => Promise<{ provider: string; url: string; resource: string }> }> =
-      requestedProvider !== 'auto'
+    const SUPA_SAFE_SERVER_LIMIT = 48 * 1024 * 1024;
+    const APPWRITE_FREE_LIMIT = 48 * 1024 * 1024;
+    const isAuto = requestedProvider === 'auto';
+    const fastFallbackTimeout = 45000;
+
+    const orderedCandidates: Array<{ id: string; enabled: boolean; run: (multi: boolean) => Promise<{ provider: string; url: string; resource: string }> }> =
+      !isAuto
         ? [
-            { id: 'archive_org', enabled: archive.enabled, run: () => uploadToArchiveOrg(src) },
-            { id: 'github_releases', enabled: gh.enabled, run: () => uploadToGithubReleases(src) },
-            { id: 'appwrite', enabled: appwrite.enabled, run: () => uploadToAppwriteCloud(src) },
-            { id: 'mega', enabled: mega.enabled, run: () => uploadToMegaNz(src) },
-            { id: 'supabase', enabled: supa.enabled, run: () => uploadToSupabaseServerSide(src) },
+            { id: 'archive_org', enabled: archive.enabled, run: () => uploadToArchiveOrg(src, 15 * 60 * 1000) },
+            { id: 'github_releases', enabled: gh.enabled, run: () => uploadToGithubReleases(src, undefined, 15 * 60 * 1000) },
+            { id: 'appwrite', enabled: appwrite.enabled, run: () => uploadToAppwriteCloud(src, 180000) },
+            { id: 'mega', enabled: mega.enabled, run: () => uploadToMegaNz(src, 15 * 60 * 1000) },
+            { id: 'supabase', enabled: supa.enabled, run: () => uploadToSupabaseServerSide(src, 180000) },
           ].filter((c) => c.id === requestedProvider)
         : [
-            { id: 'archive_org', enabled: archive.enabled, run: () => uploadToArchiveOrg(src) },
-            { id: 'github_releases', enabled: gh.enabled, run: () => uploadToGithubReleases(src) },
-            { id: 'appwrite', enabled: appwrite.enabled, run: () => uploadToAppwriteCloud(src) },
-            { id: 'supabase', enabled: supa.enabled && src.size <= 50 * 1024 * 1024, run: () => uploadToSupabaseServerSide(src) },
-            { id: 'mega', enabled: mega.enabled, run: () => uploadToMegaNz(src) },
+            { id: 'github_releases', enabled: gh.enabled, run: (multi) => uploadToGithubReleases(src, undefined, multi ? fastFallbackTimeout : 15 * 60 * 1000) },
+            { id: 'appwrite', enabled: appwrite.enabled && src.size <= APPWRITE_FREE_LIMIT, run: (multi) => uploadToAppwriteCloud(src, multi ? 25000 : 180000) },
+            { id: 'supabase', enabled: supa.enabled && src.size <= SUPA_SAFE_SERVER_LIMIT, run: (multi) => uploadToSupabaseServerSide(src, multi ? fastFallbackTimeout : 180000) },
+            { id: 'archive_org', enabled: archive.enabled, run: (multi) => uploadToArchiveOrg(src, multi ? fastFallbackTimeout : 15 * 60 * 1000) },
+            { id: 'mega', enabled: mega.enabled, run: (multi) => uploadToMegaNz(src, multi ? fastFallbackTimeout : 15 * 60 * 1000) },
           ];
 
     const active = orderedCandidates.filter((c) => c.enabled);
@@ -2459,16 +2558,18 @@ async function startServer() {
       throw err;
     }
 
-    let lastErr: any = null;
+    const errors: string[] = [];
+    const hasFallbacks = active.length > 1;
     for (const candidate of active) {
       try {
-        return await candidate.run();
+        return await candidate.run(hasFallbacks);
       } catch (err: any) {
-        lastErr = err;
-        if (requestedProvider !== 'auto') throw err;
+        const reason = String(err?.message || err || 'Unknown error').slice(0, 140);
+        errors.push(`${candidate.id}: ${reason}`);
+        if (!isAuto) throw err;
       }
     }
-    throw lastErr || new Error('All configured cloud storage uploads failed');
+    throw new Error(errors.join(' | ') || 'All configured cloud storage uploads failed');
   }
 
   app.get('/api/storage/status', (_req, res) => {
