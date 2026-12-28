@@ -9,7 +9,7 @@ services:
     autoDeploy: true
     envVars:
       - key: NODE_VERSION
-        value: 22.14.0
+        value: 22
       - key: NODE_ENV
         value: production
       - key: PERSISTENT_DATA_DIR
