@@ -7,6 +7,16 @@ const ANNOT_PREFIX = "dau_annot_";
 // In-memory redo stack keyed by `${bookId}_p${pageNumber}`
 const redoStacks = new Map();
 
+function emitAnnotDrawingState(isDrawing) {
+  try {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("dau-annot-drawing", { detail: Boolean(isDrawing) })
+      );
+    }
+  } catch {}
+}
+
 function getStorageKey(bookId, pageNumber) {
   return `${ANNOT_PREFIX}${bookId || "default"}_p${pageNumber}`;
 }
@@ -102,7 +112,16 @@ function drawItemOnContext(ctx, item, width, height, isDarkTheme) {
   ctx.lineWidth = pxWidth;
   ctx.lineCap = isHighlighter ? "butt" : "round";
   ctx.lineJoin = "round";
-  ctx.globalAlpha = isHighlighter ? 0.32 : isLaser ? (item.alpha ?? 0.95) : 0.96;
+  const customAlpha = Number.isFinite(item.alpha) ? Math.max(0.15, Math.min(1, item.alpha)) : null;
+  ctx.globalAlpha = isHighlighter
+    ? customAlpha !== null
+      ? Math.min(0.65, customAlpha * 0.55)
+      : 0.32
+    : isLaser
+    ? item.alpha ?? 0.95
+    : customAlpha !== null
+    ? customAlpha
+    : 0.96;
 
   if (isLaser) {
     ctx.shadowColor = resolvedColor;
@@ -303,6 +322,8 @@ function PageAnnotationLayer({
   tool = "pen", // "pen" | "laser" | "highlighter" | "underline" | "line" | "arrow" | "rect" | "circle" | "text" | "eraser" | "pan"
   color = "#EF4444",
   size = 3.5,
+  opacity = 1,
+  stylusOnly = false,
   theme = "light",
   revision = 0,
   onAnnotationChange,
@@ -339,7 +360,7 @@ function PageAnnotationLayer({
   const [draftNote, setDraftNote] = useState(null); // { id, x, y, text, color, fontSize, noteStyle }
   const [viewingNote, setViewingNote] = useState(null); // Read-only popover when Pen mode is off or pan
 
-  const isDark = theme === "dark" || theme === "dusk";
+  const isDark = theme === "dark" || theme === "dusk" || theme === "amoled";
   const isDrawingActive = active && tool !== "pan";
 
   useEffect(() => {
@@ -351,6 +372,7 @@ function PageAnnotationLayer({
 
   useEffect(() => {
     return () => {
+      if (drawingRef.current.isDown) emitAnnotDrawingState(false);
       if (laserFadeTimerRef.current) clearInterval(laserFadeTimerRef.current);
       if (drawRafRef.current) cancelAnimationFrame(drawRafRef.current);
       if (canvasRef.current) {
@@ -418,7 +440,7 @@ function PageAnnotationLayer({
     (itemsToDraw, liveStroke = null, forceRebuildBase = false) => {
       const canvas = canvasRef.current;
       if (!canvas || !width || !height) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const pxW = Math.max(1, Math.round(width * dpr));
       const pxH = Math.max(1, Math.round(height * dpr));
 
@@ -573,6 +595,11 @@ function PageAnnotationLayer({
     if (!isDrawingActive) return;
     if (e.button !== undefined && e.button !== 0) return;
 
+    // Optional palm rejection: when stylusOnly is enabled, ignore finger/palm touches while drawing (keep pan/text tappable)
+    if (stylusOnly && e.pointerType === "touch" && tool !== "text") {
+      return;
+    }
+
     // Allow secondary touch pointer for two-finger pinch zoom
     if (e.pointerType === "touch" && !e.isPrimary) {
       drawingRef.current.isDown = false;
@@ -621,6 +648,7 @@ function PageAnnotationLayer({
       drawingRef.current.isDown = true;
       drawingRef.current.pointerId = e.pointerId;
       drawingRef.current.erasedInDrag = false;
+      emitAnnotDrawingState(true);
       updateEraserCursorDOM(x, y, true);
       eraseAtPoint(x, y, true);
       return;
@@ -631,8 +659,15 @@ function PageAnnotationLayer({
       laserFadeTimerRef.current = null;
     }
 
-    const effectiveSize =
+    const baseSize =
       tool === "highlighter" ? Math.max(14, size * 3.8) : tool === "laser" ? 4.5 : size;
+    // Gentle Apple Pencil / S-Pen pressure response for natural pen feel
+    const hasStylusPressure =
+      e.pointerType === "pen" && typeof e.pressure === "number" && e.pressure > 0 && e.pressure !== 0.5;
+    const pressureFactor = hasStylusPressure ? 0.65 + e.pressure * 0.75 : 1;
+    const effectiveSize = +(baseSize * pressureFactor).toFixed(2);
+    const strokeAlpha =
+      tool === "laser" ? 0.95 : Math.max(0.2, Math.min(1, Number(opacity) || 1));
 
     const newStroke = {
       id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -640,13 +675,14 @@ function PageAnnotationLayer({
       tool,
       color,
       size: effectiveSize,
-      alpha: 0.95,
+      alpha: strokeAlpha,
       points: [[x, y]],
     };
 
     drawingRef.current.isDown = true;
     drawingRef.current.pointerId = e.pointerId;
     drawingRef.current.currentStroke = newStroke;
+    emitAnnotDrawingState(true);
     scheduleRedraw(newStroke, false);
   };
 
@@ -698,6 +734,7 @@ function PageAnnotationLayer({
 
   const finishDrawing = (e) => {
     if (!drawingRef.current.isDown) return;
+    emitAnnotDrawingState(false);
     e?.stopPropagation?.();
     try {
       if (drawingRef.current.pointerId !== null) {
@@ -890,7 +927,7 @@ function PageAnnotationLayer({
             borderColor: resolveStrokeColor(draftNote.color || color, isDark),
             backgroundColor: resolveStrokeColor(draftNote.color || color, isDark),
           }}
-          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full ring-4 ring-white/80 dark:ring-black/70 shadow-lg z-20 animate-pulse"
+          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full ring-4 ring-white/85 dark:ring-black/75 shadow-lg z-20"
         />
       )}
 

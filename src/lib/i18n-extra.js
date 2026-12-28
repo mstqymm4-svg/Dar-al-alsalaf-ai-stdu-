@@ -164,6 +164,11 @@ export const EXTRA_TRANSLATIONS = {
     otpSentBannerSuccess: "تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح!",
     otpSendErrorTryAgain: "تعذر إرسال رمز التحقق حالياً، يرجى المحاولة مرة أخرى.",
     otpResendErrorNow: "تعذر إعادة إرسال رمز التحقق حالياً.",
+    // 3D Globe
+    globeWebglError: "تعذر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز",
+    globeMapError: "تعذر تحميل بيانات خريطة الكرة الأرضية",
+    globeRetry: "إعادة المحاولة",
+    globeAriaLabel: "كرة أرضية رقمية تفاعلية ثلاثية الأبعاد",
   },
 
   en: {
@@ -327,6 +332,11 @@ export const EXTRA_TRANSLATIONS = {
     otpSentBannerSuccess: "Verification code sent to your email successfully!",
     otpSendErrorTryAgain: "Unable to send verification code right now. Please try again.",
     otpResendErrorNow: "Unable to resend verification code right now.",
+    // 3D Globe
+    globeWebglError: "Unable to initialize 3D view on this device",
+    globeMapError: "Unable to load world globe map data",
+    globeRetry: "Retry",
+    globeAriaLabel: "Interactive 3D digital globe",
   },
 
   fr: {
@@ -635,6 +645,11 @@ export const EXTRA_TRANSLATIONS = {
     otpSentBannerSuccess: "Code de vérification envoyé à votre adresse e-mail !",
     otpSendErrorTryAgain: "Impossible d'envoyer le code pour le moment. Veuillez réessayer.",
     otpResendErrorNow: "Impossible de renvoyer le code pour le moment.",
+    // 3D Globe
+    globeWebglError: "Impossible d'afficher la vue 3D sur cet appareil",
+    globeMapError: "Impossible de charger les données de la carte du globe",
+    globeRetry: "Réessayer",
+    globeAriaLabel: "Globe numérique 3D interactif",
   },
 
   ur: {
@@ -782,7 +797,7 @@ export const EXTRA_TRANSLATIONS = {
     fontMedium: "درمیانہ",
     fontLarge: "بڑا",
     fontXLarge: "بہت بڑا",
-    prefPreviewHeading: "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+    prefPreviewHeading: "شروع اللہ کے نام سے جو بڑا مہربان نہایت رحم والا ہے",
     prefPreviewBody: "علمِ شرعی کی طلب دلوں کو منور کرتی ہے اور قرآن و سنت کی فہم و بصیرت کے دروازے کھولتی ہے۔",
     prefBooksSavedOfflineCount: "{count} کتابیں آف لائن مطالعہ کے لیے محفوظ ہیں",
     // Security & Privacy page
@@ -916,7 +931,7 @@ export const EXTRA_TRANSLATIONS = {
     readerJumpVerses: "آیات",
     readerJumpHadith: "احادیث",
     readerJumpBody: "متن",
-    readerExtractBtn: "استخراج",
+    readerExtractBtn: "نکالیں",
     readerOriginalTextLayer: "اصل متن",
     readerDiacritizedLayer: "اعراب و تلفظ کی تہہ",
     readerToggleLayerTip: "کتاب کے اصل متن اور اعراب شدہ تلفظ کے درمیان تبدیل کریں",
@@ -927,7 +942,7 @@ export const EXTRA_TRANSLATIONS = {
     readerSegHadith: "حدیثِ نبوی شریف",
     readerSegDua: "مسنون دعا",
     readerSegArabic: "عربی متن",
-    readerSegHeading: "عنوان",
+    readerSegHeading: "سرخی",
     readerSegUrdu: "اردو متن",
     readerSegEnglish: "انگریزی متن",
     readerTapToReadSentence: "اس جملے سے صوتی قراءت شروع کرنے کے لیے کلک کریں",
@@ -943,6 +958,11 @@ export const EXTRA_TRANSLATIONS = {
     otpSentBannerSuccess: "تصدیقی کوڈ آپ کے ای میل پر کامیابی سے بھیج دیا گیا ہے!",
     otpSendErrorTryAgain: "فی الحال تصدیقی کوڈ نہیں بھیجا جا سکا، براہ کرم دوبارہ کوشش کریں۔",
     otpResendErrorNow: "فی الحال تصدیقی کوڈ دوبارہ نہیں بھیجا جا سکا۔",
+    // 3D Globe
+    globeWebglError: "اس ڈیوائس پر 3D منظر شروع نہیں ہو سکا",
+    globeMapError: "عالمی نقشے کا ڈیٹا لوڈ نہیں ہو سکا",
+    globeRetry: "دوبارہ کوشش کریں",
+    globeAriaLabel: "انٹرایکٹو 3D ڈیجیٹل گلوب",
   },
 
   hi: {
@@ -1251,6 +1271,11 @@ export const EXTRA_TRANSLATIONS = {
     otpSentBannerSuccess: "सत्यापन कोड आपके ईमेल पर सफलतापूर्वक भेजा गया!",
     otpSendErrorTryAgain: "अभी सत्यापन कोड नहीं भेजा जा सका। कृपया पुनः प्रयास करें।",
     otpResendErrorNow: "अभी सत्यापन कोड पुनः नहीं भेजा जा सका।",
+    // 3D Globe
+    globeWebglError: "इस डिवाइस पर 3D दृश्य चालू नहीं हो सका",
+    globeMapError: "विश्व ग्लोब मानचित्र डेटा लोड नहीं हो सका",
+    globeRetry: "पुनः प्रयास करें",
+    globeAriaLabel: "इंटरैक्टिव 3D डिजिटल ग्लोब",
   },
 
   tr: {
@@ -1559,5 +1584,10 @@ export const EXTRA_TRANSLATIONS = {
     otpSentBannerSuccess: "Doğrulama kodu e-posta adresinize başarıyla gönderildi!",
     otpSendErrorTryAgain: "Doğrulama kodu şu anda gönderilemedi. Lütfen tekrar deneyin.",
     otpResendErrorNow: "Doğrulama kodu şu anda yeniden gönderilemedi.",
+    // 3D Globe
+    globeWebglError: "Bu cihazda 3D görünüm başlatılamadı",
+    globeMapError: "Dünya küresi harita verileri yüklenemedi",
+    globeRetry: "Tekrar dene",
+    globeAriaLabel: "Etkileşimli 3D dijital küre",
   },
 };

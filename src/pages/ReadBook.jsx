@@ -45,15 +45,8 @@ export default function ReadBook() {
     };
   }, []);
 
-  // Anti-screenshot & content protection
+  // Anti-screenshot & content protection (avoid spurious blur overlays on iframe/toolbar focus shifts)
   useEffect(() => {
-    const isTouchDevice =
-      typeof window !== "undefined" &&
-      ("ontouchstart" in window || navigator.maxTouchPoints > 0);
-    const handleBlur = () => {
-      if (!isTouchDevice) setIsWindowBlurred(true);
-    };
-    const handleFocus = () => setIsWindowBlurred(false);
     const handleVisibility = () => {
       if (document.hidden) setIsWindowBlurred(true);
       else setIsWindowBlurred(false);
@@ -87,14 +80,10 @@ export default function ReadBook() {
       }
     };
 
-    window.addEventListener("blur", handleBlur);
-    window.addEventListener("focus", handleFocus);
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("keydown", handleKeyDown, true);
 
     return () => {
-      window.removeEventListener("blur", handleBlur);
-      window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("keydown", handleKeyDown, true);
     };
@@ -124,7 +113,7 @@ export default function ReadBook() {
   return (
     <div
       data-book-reader
-      className="fixed inset-0 z-50 flex flex-col bg-[#F8FAFC] dark:bg-[#0F172A] select-none"
+      className="fixed inset-0 z-[60] flex flex-col bg-[#F8FAFC] dark:bg-[#0F172A] select-none"
       onPointerDown={() => {
         if (isWindowBlurred) setIsWindowBlurred(false);
       }}

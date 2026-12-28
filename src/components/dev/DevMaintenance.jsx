@@ -1,11 +1,11 @@
 import { useState, useEffect } from "react";
 import { appClient } from "@/api/appClient";
-import { Trash2, RefreshCw, Database, AlertTriangle, CheckCircle, HardDrive, Zap, Wrench, Loader2 } from "lucide-react";
+import { Trash2, RefreshCw, Database, AlertTriangle, CheckCircle, HardDrive, Wrench, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 
 export default function DevMaintenance() {
-  const [stats, setStats] = useState({ books: 0, favorites: 0, videos: 0, channels: 0 });
+  const [stats, setStats] = useState({ books: 0, favorites: 0 });
   const [loading, setLoading] = useState(true);
   const [cleaning, setCleaning] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
@@ -21,17 +21,13 @@ export default function DevMaintenance() {
   const loadStats = async () => {
     setLoading(true);
     try {
-      const [books, favs, videos, channels] = await Promise.all([
+      const [books, favs] = await Promise.all([
         appClient.entities.Book.list("-created_date", 1000).catch(() => []),
         appClient.entities.Favorite.list("-created_date", 1000).catch(() => []),
-        appClient.entities.Video.list("-created_date", 1000).catch(() => []),
-        appClient.entities.VideoChannel.list("-created_date", 1000).catch(() => []),
       ]);
       setStats({
         books: books.length,
         favorites: favs.length,
-        videos: videos.length,
-        channels: channels.length,
       });
     } catch(e) {}
     setLoading(false);
@@ -157,11 +153,9 @@ export default function DevMaintenance() {
       </div>
 
       {/* DB Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <StatBox icon={Database} label="الكتب" value={stats.books} color="bg-primary/10 text-primary" />
         <StatBox icon={HardDrive} label="المفضلة" value={stats.favorites} color="bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400" />
-        <StatBox icon={Zap} label="الفيديوهات" value={stats.videos} color="bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400" />
-        <StatBox icon={Database} label="القنوات" value={stats.channels} color="bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400" />
       </div>
 
       {/* Maintenance Actions */}

@@ -79,7 +79,6 @@ const lazyWithRetry = (importer) =>
   });
 
 const Books = lazyWithRetry(() => import('./pages/Books'));
-const Videos = lazyWithRetry(() => import('./pages/Videos'));
 const Favorites = lazyWithRetry(() => import('./pages/Favorites'));
 const Settings = lazyWithRetry(() => import('./pages/Settings'));
 const DarAlUloomSplash = lazyWithRetry(() => import('./components/splash/DarAlUloomSplash'));
@@ -98,6 +97,13 @@ const SecurityPrivacyPage = lazyWithRetry(() => import('./pages/settings/Securit
 const Admin = lazyWithRetry(() => import('./pages/Admin'));
 const DevPanel = lazyWithRetry(() => import('./pages/DevPanel'));
 const SplashPreview = lazyWithRetry(() => import('./pages/SplashPreview'));
+const CompetitionsHome = lazyWithRetry(() => import('./pages/competitions/CompetitionsHome'));
+const RemoteCompetitions = lazyWithRetry(() => import('./pages/competitions/RemoteCompetitions'));
+const InPersonCompetitions = lazyWithRetry(() => import('./pages/competitions/InPersonCompetitions'));
+const CompetitionDetail = lazyWithRetry(() => import('./pages/competitions/CompetitionDetail'));
+const CompetitionHistory = lazyWithRetry(() => import('./pages/competitions/CompetitionHistory'));
+const VerifyCertificate = lazyWithRetry(() => import('./pages/competitions/VerifyCertificate'));
+const AdminCompetitionsPage = lazyWithRetry(() => import('./pages/competitions/AdminCompetitionsPage'));
 
 const PageLoader = () => (
   <div className="min-h-[60vh] w-full max-w-6xl mx-auto px-4 pt-6">
@@ -265,9 +271,13 @@ const AuthenticatedApp = () => {
           <Route path="/settings/about" element={<About />} />
           <Route path="/settings/contact" element={<Contact />} />
           <Route path="/dev" element={<DevPanel />} />
-          <Route path="/read" element={<ReadBook />} />
-          <Route path="/read/:id" element={<ReadBook />} />
-          <Route path="/videos" element={<Videos />} />
+          <Route path="/competitions" element={<CompetitionsHome />} />
+          <Route path="/competitions/remote" element={<RemoteCompetitions />} />
+          <Route path="/competitions/in-person" element={<InPersonCompetitions />} />
+          <Route path="/competitions/history" element={<CompetitionHistory />} />
+          <Route path="/competitions/verify/:code" element={<VerifyCertificate />} />
+          <Route path="/competitions/:id" element={<CompetitionDetail />} />
+          <Route path="/admin/competitions" element={<AdminCompetitionsPage />} />
           <Route path="/about" element={<About />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/login" element={<VerifyEmail />} />
@@ -275,6 +285,8 @@ const AuthenticatedApp = () => {
           <Route path="/splash-preview" element={<SplashPreview />} />
           <Route path="*" element={<PageNotFound />} />
         </Route>
+        <Route path="/read" element={<ReadBook />} />
+        <Route path="/read/:id" element={<ReadBook />} />
       </Routes>
     </Suspense>
     </>);

@@ -96,7 +96,17 @@ export function shouldPreferPdfProxy(rawUrl) {
       host === "onedrive.live.com" ||
       host.endsWith(".sharepoint.com") ||
       host === "mediafire.com" ||
-      host.endsWith(".mediafire.com")
+      host.endsWith(".mediafire.com") ||
+      host === "mega.nz" ||
+      host.endsWith(".mega.nz") ||
+      host === "mega.io" ||
+      host.endsWith(".mega.io") ||
+      host === "mega.co.nz" ||
+      host.endsWith(".mega.co.nz") ||
+      host === "github.com" ||
+      host.endsWith(".githubusercontent.com") ||
+      host === "cloud.appwrite.io" ||
+      host.endsWith(".appwrite.io")
     );
   } catch {
     return false;
@@ -122,6 +132,14 @@ export function isExternalCloudHost(rawUrl) {
       host.endsWith(".supabase.in") ||
       host === "github.com" ||
       host.endsWith(".githubusercontent.com") ||
+      host === "cloud.appwrite.io" ||
+      host.endsWith(".appwrite.io") ||
+      host === "mega.nz" ||
+      host.endsWith(".mega.nz") ||
+      host === "mega.io" ||
+      host.endsWith(".mega.io") ||
+      host === "mega.co.nz" ||
+      host.endsWith(".mega.co.nz") ||
       host === "firebasestorage.googleapis.com" ||
       host === "storage.googleapis.com"
     );

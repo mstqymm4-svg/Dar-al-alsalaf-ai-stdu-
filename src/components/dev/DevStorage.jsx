@@ -88,70 +88,106 @@ export default function DevStorage() {
 
   return (
     <div className="space-y-5" dir="rtl">
-      {/* Free Cloud Storage & Large Files Architecture */}
+      {/* Free Cloud Storage Pool & Large Files Architecture */}
       <div className="bg-card border border-border rounded-2xl p-5 space-y-3.5">
         <div className="flex items-center justify-between">
           <h3 className="font-bold text-sm flex items-center gap-2">
-            <Cloud className="w-4 h-4 text-primary" /> التخزين السحابي المجاني والملفات الكبيرة
+            <Cloud className="w-4 h-4 text-primary" /> حوض التخزين السحابي المجاني والملفات الكبيرة
           </h3>
           <button onClick={loadCloudStatus} className="p-1.5 rounded-lg hover:bg-muted transition-colors" title="تحديث الحالة">
             <RefreshCw className={`w-3.5 h-3.5 text-muted-foreground ${cloudLoading ? "animate-spin" : ""}`} />
           </button>
         </div>
 
-        <div className="space-y-2 text-xs">
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span className="font-semibold">تعديلات لوحة المطور السحابية</span>
-            </div>
-            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل (تقسيم غير محدود)</span>
-          </div>
-
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span className="font-semibold">كتب PDF داخل Firestore المجاني</span>
-            </div>
-            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">حتى 15 ميجا لكل كتاب</span>
-          </div>
-
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
-            <div className="flex items-center gap-2">
-              {cloudStatus?.providers?.supabase ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
-              )}
-              <span className="font-semibold">Supabase Storage (1 جيجا مجاني · تقسيم تلقائي للكتب حتى 500 ميجا)</span>
-            </div>
-            <span className={`text-[11px] font-bold ${cloudStatus?.providers?.supabase ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
-              {cloudStatus?.providers?.supabase ? `مفعّل ✓ (حتى ${Math.round((cloudStatus?.limits?.supabaseMultipartMaxBytes || 524288000) / (1024 * 1024))} ميجا بتقسيم تلقائي)` : "بانتظار الربط المجاني"}
-            </span>
-          </div>
-
-          {cloudStatus?.providers?.githubReleases && (
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span className="font-semibold">GitHub Releases (ملفات حتى {Math.round((cloudStatus?.limits?.githubMaxBytes || 104857600) / (1024 * 1024))} ميجا)</span>
+        <div className="space-y-2 text-xs tabular-nums">
+          {[
+            {
+              key: "archiveOrg",
+              title: "Archive.org (IAS3)",
+              meta: "غير محدود · بدون بطاقة · كتب وفيديوهات دائمة",
+              enabled: Boolean(cloudStatus?.providers?.archiveOrg),
+              activeText: "مفعّل · حتى 1.9 جيجا/ملف",
+              envHint: "ARCHIVE_S3_ACCESS_KEY + ARCHIVE_S3_SECRET_KEY",
+            },
+            {
+              key: "githubReleases",
+              title: "GitHub Releases",
+              meta: "حتى 1.9 جيجا/ملف · بدون بطاقة · بث مباشر",
+              enabled: Boolean(cloudStatus?.providers?.githubReleases),
+              activeText: "مفعّل · جاهز للبث",
+              envHint: "GITHUB_STORAGE_TOKEN + GITHUB_STORAGE_REPO",
+            },
+            {
+              key: "appwrite",
+              title: "Appwrite Cloud",
+              meta: "2 جيجابايت مجاني · 5 جيجا باندويث/شهر · بدون بطاقة",
+              enabled: Boolean(cloudStatus?.providers?.appwrite),
+              activeText: "مفعّل · تقسيم تلقائي 5 ميجا",
+              envHint: "APPWRITE_ENDPOINT + APPWRITE_PROJECT_ID + APPWRITE_API_KEY + APPWRITE_BUCKET_ID",
+            },
+            {
+              key: "mega",
+              title: "Mega.nz",
+              meta: "20 جيجابايت مجاني · كاش الخادم لتفادي حد التحميل",
+              enabled: Boolean(cloudStatus?.providers?.mega),
+              activeText: "مفعّل · قراءة عبر كاش الخادم",
+              envHint: "MEGA_EMAIL + MEGA_PASSWORD",
+            },
+            {
+              key: "supabase",
+              title: "Supabase Storage",
+              meta: "1 جيجابايت مجاني · تقسيم تلقائي حتى 500 ميجا",
+              enabled: Boolean(cloudStatus?.providers?.supabase),
+              activeText: `مفعّل · حتى ${Math.round((cloudStatus?.limits?.supabaseMultipartMaxBytes || 524288000) / (1024 * 1024))} ميجا`,
+              envHint: "SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY",
+            },
+          ].map((prov) => (
+            <div key={prov.key} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
+              <div className="flex items-start gap-2 min-w-0">
+                {prov.enabled ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className="font-semibold text-foreground">{prov.title}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {prov.meta}
+                    {!prov.enabled && (
+                      <>
+                        {" · "}
+                        <span dir="ltr" className="font-mono text-[10px]">{prov.envHint}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
-              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل ✓</span>
+              <span className={`text-[11px] font-bold shrink-0 ${prov.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}`}>
+                {prov.enabled ? prov.activeText : "غير مربوط"}
+              </span>
             </div>
-          )}
+          ))}
 
           <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span className="font-semibold">محوّل روابط Google Drive / Dropbox / Archive</span>
+              <span className="font-semibold">كتب PDF داخل Firestore المجاني + تعديلات المطور</span>
             </div>
-            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">يعمل تلقائياً ✓</span>
+            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل · حتى 15 ميجا/كتاب</span>
+          </div>
+
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span className="font-semibold">محوّل روابط Google Drive / Dropbox / Archive / Mega</span>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">يعمل تلقائياً</span>
           </div>
         </div>
 
-        {!cloudStatus?.providers?.supabase && (
-          <p className="text-[11px] text-muted-foreground leading-relaxed bg-amber-500/5 border border-amber-500/20 rounded-xl p-3">
-            لتفعيل رفع الفيديوهات والكتب الكبيرة (أكثر من 15 ميجا) مجاناً بدون بطاقة: أنشئ مشروعاً مجانياً في <strong>supabase.com</strong> ثم أضف متغيري <code dir="ltr">SUPABASE_URL</code> و <code dir="ltr">SUPABASE_SERVICE_ROLE_KEY</code> في إعدادات البيئة على Render.
+        {!(cloudStatus?.providers?.archiveOrg || cloudStatus?.providers?.githubReleases || cloudStatus?.providers?.appwrite || cloudStatus?.providers?.mega || cloudStatus?.providers?.supabase) && (
+          <p className="text-[11px] text-muted-foreground leading-relaxed bg-muted/50 border border-border rounded-xl p-3">
+            لتفعيل الرفع المجاني غير المحدود بدون بطاقة بنكية: أضف مفاتيح أي مزوّد تفضّله من القائمة أعلاه في إعدادات البيئة (Environment Variables) على Render، وسيتعرّف عليه التطبيق فوراً ويختار الأفضل تلقائياً.
           </p>
         )}
       </div>

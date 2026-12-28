@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { appClient } from "@/api/appClient";
-import { BookOpen, Users, Activity, TrendingUp, Star, FileText, Clock, Video, Heart, Tv, RefreshCw } from "lucide-react";
+import { BookOpen, Users, Activity, TrendingUp, Star, FileText, Clock, Heart, RefreshCw } from "lucide-react";
 import StatCard from "@/components/dev/StatCard";
 import CategoryBreakdown from "@/components/dev/CategoryBreakdown";
 import { useDevT } from "@/lib/i18n-dev";
@@ -8,17 +8,15 @@ import { catLabel } from "@/lib/i18n-terms";
 
 export default function DevDashboard() {
   const dt = useDevT();
-  const [stats, setStats] = useState({ total: 0, featured: 0, categories: 0, withPdf: 0, videos: 0, channels: 0, favorites: 0, users: 0 });
+  const [stats, setStats] = useState({ total: 0, featured: 0, categories: 0, withPdf: 0, favorites: 0, users: 0 });
   const [recentBooks, setRecentBooks] = useState([]);
   const [allBooks, setAllBooks] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const loadAll = async () => {
     setLoading(true);
-    const [books, videos, channels, favs, users] = await Promise.all([
+    const [books, favs, users] = await Promise.all([
       appClient.entities.Book.list('-created_date', 1000).catch(() => []),
-      appClient.entities.Video.list('-created_date', 1000).catch(() => []),
-      appClient.entities.VideoChannel.list('-created_date', 1000).catch(() => []),
       appClient.entities.Favorite.list('-created_date', 1000).catch(() => []),
       appClient.entities.User.list('-created_date', 500).catch(() => []),
     ]);
@@ -28,8 +26,6 @@ export default function DevDashboard() {
       featured: books.filter(b => b.is_featured).length,
       categories: cats.size,
       withPdf: books.filter(b => b.pdf_url).length,
-      videos: videos.length,
-      channels: channels.length,
       favorites: favs.length,
       users: users.length,
     });
@@ -58,8 +54,6 @@ export default function DevDashboard() {
         <StatCard loading={loading} icon={Star}      label={dt.dashFeaturedBooks} value={stats.featured}   color="bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400" />
         <StatCard loading={loading} icon={Activity}  label={dt.dashCategories}    value={stats.categories} color="bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400" />
         <StatCard loading={loading} icon={FileText}  label={dt.dashBooksWithPdf}  value={stats.withPdf}    color="bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400" />
-        <StatCard loading={loading} icon={Video}     label={dt.dashVideos}        value={stats.videos}     color="bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400" />
-        <StatCard loading={loading} icon={Tv}        label={dt.dashChannels}      value={stats.channels}   color="bg-violet-100 text-violet-600 dark:bg-violet-900/30 dark:text-violet-400" />
         <StatCard loading={loading} icon={Heart}     label={dt.dashFavorites}     value={stats.favorites}  color="bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400" />
         <StatCard loading={loading} icon={Users}     label={dt.dashUsers}         value={stats.users}      color="bg-teal-100 text-teal-600 dark:bg-teal-900/30 dark:text-teal-400" />
       </div>

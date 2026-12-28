@@ -3,6 +3,84 @@ import PdfPageRenderer from "./PdfPageRenderer";
 import PageAnnotationLayer from "./PageAnnotationLayer";
 import { useT } from "@/lib/i18n";
 
+const StreamPageSlot = React.memo(function StreamPageSlot({
+  pageNumber,
+  shouldRender,
+  placeholderW,
+  placeholderH,
+  pageBg,
+  pageFilter,
+  pdfDoc,
+  zoom,
+  fitMode,
+  theme,
+  onAspectRatio,
+  bookId,
+  isAnnotationActive,
+  annotationTool,
+  annotationColor,
+  annotationStrokeWidth,
+  annotationOpacity,
+  annotationStylusOnly,
+  annotationRevision,
+  onAnnotationChange,
+  pageNumberLabel,
+  setSlotRef,
+}) {
+  return (
+    <div
+      data-page-num={pageNumber}
+      ref={(el) => setSlotRef(pageNumber, el)}
+      className="mx-auto flex flex-col items-center"
+    >
+      {shouldRender ? (
+        <div className="relative inline-block shadow-lg rounded-lg overflow-hidden border border-black/5 dark:border-white/5">
+          <PdfPageRenderer
+            pdfDoc={pdfDoc}
+            pageNumber={pageNumber}
+            zoom={zoom}
+            fitMode={fitMode}
+            theme={theme}
+            themeFilter={pageFilter}
+            themeBg={pageBg}
+            onAspectRatio={onAspectRatio}
+          >
+            <PageAnnotationLayer
+              bookId={bookId}
+              pageNumber={pageNumber}
+              active={isAnnotationActive}
+              tool={annotationTool}
+              color={annotationColor}
+              size={annotationStrokeWidth}
+              opacity={annotationOpacity}
+              stylusOnly={annotationStylusOnly}
+              theme={theme}
+              revision={annotationRevision}
+              onAnnotationChange={onAnnotationChange}
+            />
+          </PdfPageRenderer>
+        </div>
+      ) : (
+        <div
+          className="rounded-lg border border-current/10 flex items-center justify-center opacity-40"
+          style={{
+            width: placeholderW,
+            height: placeholderH,
+            backgroundColor: pageBg || "#ffffff",
+          }}
+        >
+          <span className="text-xs font-medium tabular-nums">
+            {(pageNumberLabel || "Page {page}").replace("{page}", String(pageNumber))}
+          </span>
+        </div>
+      )}
+      <div className="mt-1 text-[11px] opacity-50 font-medium tabular-nums">
+        {pageNumber}
+      </div>
+    </div>
+  );
+});
+
 /**
  * Virtualized Vertical PDF Stream
  * Renders all pages in a vertical column using IntersectionObserver so only visible
@@ -22,6 +100,8 @@ function VerticalPageStream({
   annotationTool,
   annotationColor,
   annotationStrokeWidth,
+  annotationOpacity = 1,
+  annotationStylusOnly = false,
   annotationRevision = 0,
   onAnnotationChange,
   bookId,
@@ -200,6 +280,11 @@ function VerticalPageStream({
         : Math.min(Math.max(460, window.innerWidth - 48), 820)
       : 540;
 
+  const setSlotRef = React.useCallback((pageNum, el) => {
+    if (el) pageRefs.current[pageNum] = el;
+    else delete pageRefs.current[pageNum];
+  }, []);
+
   return (
     <div
       ref={containerRef}
@@ -212,57 +297,31 @@ function VerticalPageStream({
         const placeholderH = Math.round((fallbackW / knownRatio) * zoom);
 
         return (
-          <div
+          <StreamPageSlot
             key={p}
-            data-page-num={p}
-            ref={(el) => {
-              pageRefs.current[p] = el;
-            }}
-            className="mx-auto flex flex-col items-center"
-          >
-            {shouldRender ? (
-              <div className="relative inline-block shadow-lg rounded-lg overflow-hidden border border-black/5 dark:border-white/5">
-                <PdfPageRenderer
-                  pdfDoc={pdfDoc}
-                  pageNumber={p}
-                  zoom={zoom}
-                  fitMode={fitMode}
-                  theme={theme}
-                  themeFilter={themeCfg?.pageFilter}
-                  themeBg={themeCfg?.pageBg}
-                  onAspectRatio={handlePageAspectRatio}
-                >
-                  <PageAnnotationLayer
-                    bookId={bookId}
-                    pageNumber={p}
-                    active={isAnnotationActive}
-                    tool={annotationTool}
-                    color={annotationColor}
-                    size={annotationStrokeWidth}
-                    theme={theme}
-                    revision={annotationRevision}
-                    onAnnotationChange={onAnnotationChange}
-                  />
-                </PdfPageRenderer>
-              </div>
-            ) : (
-              <div
-                className="rounded-lg border border-current/10 flex items-center justify-center opacity-40"
-                style={{
-                  width: placeholderW,
-                  height: placeholderH,
-                  backgroundColor: themeCfg?.pageBg || "#ffffff",
-                }}
-              >
-                <span className="text-xs font-medium tabular-nums">
-                  {(t.pageNumberLabel || "Page {page}").replace("{page}", String(p))}
-                </span>
-              </div>
-            )}
-            <div className="mt-1 text-[11px] opacity-50 font-medium tabular-nums">
-              {p}
-            </div>
-          </div>
+            pageNumber={p}
+            shouldRender={shouldRender}
+            placeholderW={placeholderW}
+            placeholderH={placeholderH}
+            pageBg={themeCfg?.pageBg}
+            pageFilter={themeCfg?.pageFilter}
+            pdfDoc={pdfDoc}
+            zoom={zoom}
+            fitMode={fitMode}
+            theme={theme}
+            onAspectRatio={handlePageAspectRatio}
+            bookId={bookId}
+            isAnnotationActive={isAnnotationActive}
+            annotationTool={annotationTool}
+            annotationColor={annotationColor}
+            annotationStrokeWidth={annotationStrokeWidth}
+            annotationOpacity={annotationOpacity}
+            annotationStylusOnly={annotationStylusOnly}
+            annotationRevision={annotationRevision}
+            onAnnotationChange={onAnnotationChange}
+            pageNumberLabel={t.pageNumberLabel}
+            setSlotRef={setSlotRef}
+          />
         );
       })}
     </div>

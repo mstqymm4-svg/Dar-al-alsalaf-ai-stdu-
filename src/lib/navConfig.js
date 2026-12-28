@@ -1,18 +1,18 @@
-import { Home, BookOpen, Video, Heart, Settings, Info, MessageCircle, Code } from "lucide-react";
+import { Home, BookOpen, Trophy, Heart, Settings, Info, MessageCircle, Code } from "lucide-react";
 import { getSetting } from "@/lib/settingsStore";
 
 // Single source of truth for the app's navigation bar.
 // `labelKey` maps to the i18n dictionary; an admin-set `label` overrides it.
-export const NAV_ICONS = { Home, BookOpen, Video, Heart, Settings, Info, MessageCircle, Code };
+export const NAV_ICONS = { Home, BookOpen, Trophy, Heart, Settings, Info, MessageCircle, Code };
 
 export const DEFAULT_NAV_ITEMS = [
-  { id: "home",      path: "/",          icon: "Home",          labelKey: "navHome",      label: "الرئيسية",  visible: true },
-  { id: "books",     path: "/books",     icon: "BookOpen",      labelKey: "navBooks",     label: "المكتبة",   visible: true },
-  { id: "videos",    path: "/videos",    icon: "Video",         labelKey: "navVideos",    label: "الفيديوهات", visible: true },
-  { id: "favorites", path: "/favorites", icon: "Heart",         labelKey: "navFav",       label: "المفضلة",   visible: true },
-  { id: "settings",  path: "/settings",  icon: "Settings",      labelKey: "navSettings",  label: "الإعدادات", visible: true },
-  { id: "about",     path: "/about",     icon: "Info",          labelKey: "aboutTitle",   label: "من نحن",    visible: false },
-  { id: "contact",   path: "/contact",   icon: "MessageCircle", labelKey: "contactTitle", label: "تواصل معنا", visible: false },
+  { id: "home",         path: "/",             icon: "Home",          labelKey: "navHome",         label: "الرئيسية",  visible: true },
+  { id: "books",        path: "/books",        icon: "BookOpen",      labelKey: "navBooks",        label: "المكتبة",   visible: true },
+  { id: "competitions", path: "/competitions", icon: "Trophy",        labelKey: "navCompetitions", label: "المسابقات", visible: true },
+  { id: "favorites",    path: "/favorites",    icon: "Heart",         labelKey: "navFav",          label: "المفضلة",   visible: true },
+  { id: "settings",     path: "/settings",     icon: "Settings",      labelKey: "navSettings",     label: "الإعدادات", visible: true },
+  { id: "about",        path: "/about",        icon: "Info",          labelKey: "aboutTitle",      label: "من نحن",    visible: false },
+  { id: "contact",      path: "/contact",      icon: "MessageCircle", labelKey: "contactTitle",    label: "تواصل معنا", visible: false },
 ];
 
 /** Read the admin-configured nav items, falling back to the defaults. */
@@ -33,6 +33,8 @@ export function readNavItems(rawValue) {
         item.id !== "dev" &&
         item.id !== "gmail" &&
         item.id !== "meet" &&
+        item.id !== "videos" &&
+        item.path !== "/videos" &&
         !String(item.path).startsWith("/meet")
     );
     DEFAULT_NAV_ITEMS.forEach(d => {

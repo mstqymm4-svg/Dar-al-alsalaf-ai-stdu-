@@ -3,8 +3,8 @@ import {
   Shield, Lock,
   LayoutDashboard, BookOpen, Type, Palette, Layers, Sliders,
   Navigation, Image, Users, HardDrive, Archive, Activity, Zap, Settings, ChevronRight, Moon, Sun, Menu, X,
-  ImagePlay, GalleryHorizontal, Paintbrush, Share2, Video, WifiOff, Wrench, FlaskConical, MessageCircle, Search,
-  Cloud, RefreshCw, Download, Copy, Smartphone, Check, AlertTriangle
+  ImagePlay, GalleryHorizontal, Paintbrush, Share2, WifiOff, Wrench, FlaskConical, MessageCircle, Search,
+  Cloud, RefreshCw, Download, Copy, Smartphone, Check, AlertTriangle, Trophy
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,11 +40,11 @@ import DevBackgroundLibrary from "@/components/dev/DevBackgroundLibrary";
 import DevBackgroundManager from "@/components/dev/DevBackgroundManager";
 import DevTheme from "@/components/dev/DevTheme";
 import DevSocialChannels from "@/components/dev/DevSocialChannels";
-import DevVideos from "@/components/dev/DevVideos";
 import DevContactSettings from "@/components/dev/DevContactSettings";
 import DevOffline from "@/components/dev/DevOffline";
 import DevMaintenance from "@/components/dev/DevMaintenance";
 import DevTesting from "@/components/dev/DevTesting";
+import AdminCompetitionsPanel from "@/components/competitions/AdminCompetitionsPanel";
 
 // ─── Font / Color exports (used by settingsStore) ─────────────────────────────
 export { FONT_PRESETS, FONT_ROLES } from "@/lib/fontConstants";
@@ -75,7 +75,7 @@ const TAB_DEFS = [
   { id: "background",   icon: ImagePlay },
   { id: "bg_library",   icon: GalleryHorizontal },
   { id: "social",       icon: Share2 },
-  { id: "videos",       icon: Video },
+  { id: "competitions", icon: Trophy, labelFallback: "المسابقات" },
   { id: "contact",      icon: MessageCircle },
   { id: "offline",      icon: WifiOff },
   { id: "maintenance",  icon: Wrench },
@@ -83,7 +83,7 @@ const TAB_DEFS = [
 ];
 
 const TAB_GROUP_DEFS = [
-  { titleKey: "devGrpContent", ids: ["books", "videos", "social", "contact"] },
+  { titleKey: "devGrpContent", ids: ["books", "competitions", "social", "contact"] },
   { titleKey: "devGrpDesign", ids: ["fonts", "colors", "cards", "app_design", "theme", "branding", "navigation", "background", "bg_library"] },
   { titleKey: "devGrpSystem", ids: ["users", "storage", "backup", "logs", "security", "performance", "system", "offline", "maintenance", "testing"] },
 ];
@@ -91,7 +91,13 @@ const TAB_GROUP_DEFS = [
 export default function DevPanel() {
   const dt = useDevT();
   const [unlocked, setUnlocked]           = useState(() => isVerifiedFirebaseAdmin(auth.currentUser));
-  const [activeTab, setActiveTab]         = useState("dashboard");
+  const [activeTab, setActiveTab]         = useState(() => {
+    try {
+      const t = new URLSearchParams(window.location.search).get("tab");
+      if (t && TAB_DEFS.some((d) => d.id === t)) return t;
+    } catch {}
+    return "dashboard";
+  });
   const [sidebarOpen, setSidebarOpen]     = useState(() => typeof window !== "undefined" && window.innerWidth >= 768);
   const [tabSearch, setTabSearch]         = useState("");
   const [darkMode, setDarkMode]           = useState(() => getThemeState().isDark);
@@ -114,7 +120,7 @@ export default function DevPanel() {
   const [bumpingVersion, setBumpingVersion] = useState(false);
 
   const tabs = useMemo(
-    () => TAB_DEFS.map((t) => ({ ...t, label: dt[`tab_${t.id}`] || t.id })),
+    () => TAB_DEFS.map((t) => ({ ...t, label: dt[`tab_${t.id}`] || t.labelFallback || t.id })),
     [dt]
   );
 
@@ -273,8 +279,6 @@ export default function DevPanel() {
       const settingsRes = await flushAllPendingSettings();
       await Promise.allSettled([
         appClient.entities.Book.flushPending?.(),
-        appClient.entities.Video.flushPending?.(),
-        appClient.entities.VideoChannel.flushPending?.(),
         appClient.entities.SocialChannel.flushPending?.(),
       ]);
       await forceSyncNow();
@@ -491,7 +495,7 @@ export default function DevPanel() {
     background:   DevBackgroundManager,
     bg_library:   DevBackgroundLibrary,
     social:        DevSocialChannels,
-    videos:        DevVideos,
+    competitions:  AdminCompetitionsPanel,
     contact:       DevContactSettings,
     offline:       DevOffline,
     maintenance:   DevMaintenance,

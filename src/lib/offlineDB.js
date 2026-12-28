@@ -386,10 +386,134 @@ export function isLikelyPdfBuffer(buffer) {
   return false;
 }
 
+// ─── Lightweight PDF metadata index (prevents loading 100+ MB ArrayBuffers on lookup) ──
+const PDFS_META_KEY = "pdfs_meta_index";
+let _memPdfMetaList = null; // null = not yet loaded; Array<{ url, bookId, title, size, date }>
+
+async function _loadPdfMetaIndex() {
+  if (Array.isArray(_memPdfMetaList)) return _memPdfMetaList;
+  const stored = await getMeta(PDFS_META_KEY);
+  if (Array.isArray(stored)) {
+    _memPdfMetaList = stored.filter((m) => m && m.url);
+    return _memPdfMetaList;
+  }
+  // One-time migration: scan existing pdfs keys/metadata via IDB cursor and store compact index (only ~1KB JSON)
+  const built = [];
+  await withIdbTimeout(
+    (async () => {
+      try {
+        const store = await tx("pdfs");
+        await new Promise((resolve) => {
+          const req = store.openCursor();
+          req.onsuccess = (ev) => {
+            const cursor = ev.target.result;
+            if (!cursor) {
+              resolve();
+              return;
+            }
+            const rec = cursor.value;
+            if (rec?.url && isLikelyPdfBuffer(rec?.buffer)) {
+              built.push({
+                url: rec.url,
+                bookId: rec.bookId || "",
+                title: rec.title || "",
+                size: Number(rec.size || rec.buffer?.byteLength || 0),
+                date: Number(rec.date || Date.now()),
+              });
+            }
+            cursor.continue();
+          };
+          req.onerror = () => resolve();
+        });
+      } catch {}
+    })(),
+    6000
+  );
+  _memPdfMetaList = built;
+  setMeta(PDFS_META_KEY, built).catch(() => {});
+  return _memPdfMetaList;
+}
+
+function _upsertPdfMetaIndex(metaEntry) {
+  if (!metaEntry?.url) return;
+  const clean = {
+    url: metaEntry.url,
+    bookId: metaEntry.bookId || "",
+    title: metaEntry.title || "",
+    size: Number(metaEntry.size || 0),
+    date: Number(metaEntry.date || Date.now()),
+  };
+  if (!Array.isArray(_memPdfMetaList)) {
+    _loadPdfMetaIndex()
+      .then((list) => {
+        const filtered = list.filter((m) => m.url !== clean.url);
+        filtered.push(clean);
+        _memPdfMetaList = filtered;
+        return setMeta(PDFS_META_KEY, filtered);
+      })
+      .catch(() => {});
+    return;
+  }
+  const filtered = _memPdfMetaList.filter((m) => m.url !== clean.url);
+  filtered.push(clean);
+  _memPdfMetaList = filtered;
+  setMeta(PDFS_META_KEY, filtered).catch(() => {});
+}
+
+function _removePdfMetaIndex(url) {
+  if (!url) return;
+  if (Array.isArray(_memPdfMetaList)) {
+    _memPdfMetaList = _memPdfMetaList.filter((m) => m.url !== url);
+    setMeta(PDFS_META_KEY, _memPdfMetaList).catch(() => {});
+  } else {
+    _loadPdfMetaIndex()
+      .then((list) => {
+        _memPdfMetaList = list.filter((m) => m.url !== url);
+        return setMeta(PDFS_META_KEY, _memPdfMetaList);
+      })
+      .catch(() => {});
+  }
+}
+
+export async function getCachedPdfMetaList() {
+  return await _loadPdfMetaIndex();
+}
+
+export async function findCachedPdfMeta({ url, bookId, title } = {}) {
+  const metaList = await _loadPdfMetaIndex();
+  if (!Array.isArray(metaList) || metaList.length === 0) return null;
+
+  const normTargetTitle = normalizePdfTitleKey(title);
+  return (
+    metaList.find((rec) => {
+      if (!rec?.url) return false;
+      if (url && rec.url === url) return true;
+      if (bookId && (rec.bookId === bookId || rec.url === bookId)) return true;
+      if (
+        url &&
+        String(url).startsWith("firestore://book_files/") &&
+        rec.url &&
+        String(rec.url).startsWith("firestore://book_files/") &&
+        rec.url !== url
+      ) {
+        return false;
+      }
+      if (normTargetTitle) {
+        const normRecTitle = normalizePdfTitleKey(rec.title);
+        if (normRecTitle && normRecTitle === normTargetTitle) {
+          return true;
+        }
+      }
+      return false;
+    }) || null
+  );
+}
+
 export async function cachePdf(url, buffer, bookId, title) {
   if (!url || !buffer || !isLikelyPdfBuffer(buffer)) return;
   const rec = { url, buffer, bookId, title, size: buffer.byteLength, date: Date.now() };
   _putMemPdfBounded(url, rec);
+  _upsertPdfMetaIndex(rec);
   return withIdbTimeout(
     (async () => {
       try {
@@ -438,7 +562,17 @@ export async function getAllCachedPdfs() {
         const store = await tx("pdfs");
         const list = await reqAsPromise(store.getAll());
         if (Array.isArray(list) && list.length > 0) {
-          // Do NOT hydrate all PDF ArrayBuffers into _memPdfs RAM cache when listing!
+          // Sync lightweight index from authoritative records without hydrating buffers to RAM
+          _memPdfMetaList = list
+            .filter((rec) => rec?.url && isLikelyPdfBuffer(rec?.buffer))
+            .map((rec) => ({
+              url: rec.url,
+              bookId: rec.bookId || "",
+              title: rec.title || "",
+              size: Number(rec.size || rec.buffer?.byteLength || 0),
+              date: Number(rec.date || Date.now()),
+            }));
+          setMeta(PDFS_META_KEY, _memPdfMetaList).catch(() => {});
           return list.filter((rec) => rec?.url && isLikelyPdfBuffer(rec?.buffer));
         }
         return Array.from(_memPdfs.values()).filter((rec) => isLikelyPdfBuffer(rec?.buffer));
@@ -456,38 +590,22 @@ export async function findCachedPdfForBook({ url, bookId, title } = {}) {
     const exact = await getCachedPdf(url);
     if (exact?.buffer && isLikelyPdfBuffer(exact.buffer)) return exact;
   }
-  const all = await getAllCachedPdfs();
-  if (!Array.isArray(all) || all.length === 0) return null;
 
-  const normTargetTitle = normalizePdfTitleKey(title);
-  const matched = all.find((rec) => {
-    if (!rec?.buffer || !isLikelyPdfBuffer(rec.buffer)) return false;
-    if (url && rec.url === url) return true;
-    if (bookId && (rec.bookId === bookId || rec.url === bookId)) return true;
-    // If caller requested a specific firestore://book_files/<fileId> URL and this record has a different firestore:// URL, do not cross-match
-    if (
-      url &&
-      String(url).startsWith("firestore://book_files/") &&
-      rec.url &&
-      String(rec.url).startsWith("firestore://book_files/") &&
-      rec.url !== url
-    ) {
-      return false;
-    }
-    if (normTargetTitle) {
-      const normRecTitle = normalizePdfTitleKey(rec.title);
-      if (normRecTitle && normRecTitle === normTargetTitle) {
-        return true;
-      }
-    }
-    return false;
-  });
-
-  return matched || null;
+  // Search ultra-lightweight metadata index (< 1ms) instead of loading ALL multi-MB ArrayBuffers from IDB
+  const matchedMeta = await findCachedPdfMeta({ url, bookId, title });
+  if (!matchedMeta?.url) return null;
+  const matchedRecord = await getCachedPdf(matchedMeta.url);
+  if (matchedRecord?.buffer && isLikelyPdfBuffer(matchedRecord.buffer)) {
+    return matchedRecord;
+  }
+  // Stale metadata entry if buffer no longer valid
+  _removePdfMetaIndex(matchedMeta.url);
+  return null;
 }
 
 export async function deleteCachedPdf(url) {
   _memPdfs.delete(url);
+  _removePdfMetaIndex(url);
   return withIdbTimeout(
     (async () => {
       try {
@@ -502,6 +620,8 @@ export async function deleteCachedPdf(url) {
 
 export async function clearAllCachedPdfs() {
   _memPdfs.clear();
+  _memPdfMetaList = [];
+  setMeta(PDFS_META_KEY, []).catch(() => {});
   return withIdbTimeout(
     (async () => {
       try {
@@ -1442,11 +1562,13 @@ export async function setMeta(key, value) {
 export async function clearAllCache() {
   _memBooks.clear();
   _memPdfs.clear();
+  _memPdfMetaList = [];
   _memVideos.clear();
   _memChannels.clear();
   _memSocial.clear();
   _memSettings.clear();
   _memVideoBlobs.clear();
+  setMeta(PDFS_META_KEY, []).catch(() => {});
   const stores = ["books", "pdfs", "images", "pending", "videos", "channels", "social", "settings"];
   for (const s of stores) {
     await withIdbTimeout(

@@ -87,7 +87,7 @@ export const DEFAULT_SETTINGS = {
   // UI
   ui_radius:         "12",
   // Nav
-  nav_items:         "[{\"id\":\"home\",\"path\":\"/\",\"icon\":\"Home\",\"labelKey\":\"navHome\",\"label\":\"الرئيسية\",\"visible\":true},{\"id\":\"books\",\"path\":\"/books\",\"icon\":\"BookOpen\",\"labelKey\":\"navBooks\",\"label\":\"المكتبة\",\"visible\":true},{\"id\":\"videos\",\"path\":\"/videos\",\"icon\":\"Video\",\"labelKey\":\"navVideos\",\"label\":\"الفيديوهات\",\"visible\":true},{\"id\":\"favorites\",\"path\":\"/favorites\",\"icon\":\"Heart\",\"labelKey\":\"navFav\",\"label\":\"المفضلة\",\"visible\":true},{\"id\":\"settings\",\"path\":\"/settings\",\"icon\":\"Settings\",\"labelKey\":\"navSettings\",\"label\":\"الإعدادات\",\"visible\":true},{\"id\":\"about\",\"path\":\"/about\",\"icon\":\"Info\",\"labelKey\":\"aboutTitle\",\"label\":\"من نحن\",\"visible\":false},{\"id\":\"contact\",\"path\":\"/contact\",\"icon\":\"MessageCircle\",\"labelKey\":\"contactTitle\",\"label\":\"تواصل معنا\",\"visible\":false}]",
+  nav_items:         "[{\"id\":\"home\",\"path\":\"/\",\"icon\":\"Home\",\"labelKey\":\"navHome\",\"label\":\"الرئيسية\",\"visible\":true},{\"id\":\"books\",\"path\":\"/books\",\"icon\":\"BookOpen\",\"labelKey\":\"navBooks\",\"label\":\"المكتبة\",\"visible\":true},{\"id\":\"competitions\",\"path\":\"/competitions\",\"icon\":\"Trophy\",\"labelKey\":\"navCompetitions\",\"label\":\"المسابقات\",\"visible\":true},{\"id\":\"favorites\",\"path\":\"/favorites\",\"icon\":\"Heart\",\"labelKey\":\"navFav\",\"label\":\"المفضلة\",\"visible\":true},{\"id\":\"settings\",\"path\":\"/settings\",\"icon\":\"Settings\",\"labelKey\":\"navSettings\",\"label\":\"الإعدادات\",\"visible\":true},{\"id\":\"about\",\"path\":\"/about\",\"icon\":\"Info\",\"labelKey\":\"aboutTitle\",\"label\":\"من نحن\",\"visible\":false},{\"id\":\"contact\",\"path\":\"/contact\",\"icon\":\"MessageCircle\",\"labelKey\":\"contactTitle\",\"label\":\"تواصل معنا\",\"visible\":false}]",
   // Misc
   youtube_url:       "",
   youtube_label:     "قناتنا على يوتيوب",
@@ -114,9 +114,6 @@ export const DEFAULT_SETTINGS = {
   // Translation settings
   translation_model:          "automatic",
   translation_preserve_terms: "true",
-  // Video section visibility
-  videos_enabled:      "true",
-  videos_show_info:    "true",
 };
 
 // End-user local preference keys that stay per-device (language selection).

@@ -36,6 +36,7 @@ function _getViewportSnap() {
 // - invert(1) hue-rotate(180deg) preserves colored verses/headings (blue stays blue, red stays red, green stays green)
 // - contrast(0.90) brightness(0.95) maps harsh pure black/white into comfortable midnight slate (#12151C) & warm cream text
 const getCanvasFilter = (th) => {
+  if (th === "amoled") return "invert(1) hue-rotate(180deg) contrast(0.96) brightness(0.92)";
   if (th === "dark") return "invert(1) hue-rotate(180deg) contrast(0.90) brightness(0.95)";
   if (th === "dusk") return "invert(1) hue-rotate(180deg) contrast(0.83) brightness(0.93)";
   if (th === "sepia") return "sepia(0.32) contrast(0.96) brightness(0.97)";
@@ -43,6 +44,7 @@ const getCanvasFilter = (th) => {
 };
 
 const getCanvasBg = (th) => {
+  if (th === "amoled") return "bg-[#000000]";
   if (th === "dark") return "bg-[#12151C]";
   if (th === "dusk") return "bg-[#1A202B]";
   if (th === "sepia") return "bg-[#F2E7D2]";
@@ -50,8 +52,9 @@ const getCanvasBg = (th) => {
 };
 
 /**
- * Direct single-canvas PDF Page Renderer:
- * - Zero double-canvas allocation and zero main-thread canvas.toBlob() GPU readback freezes
+ * Offscreen-buffered LTR PDF Page Renderer:
+ * - Always renders into a detached offscreen canvas with forced LTR context direction & left textAlign
+ *   so inherited <html dir="rtl"> never flips PDF.js fillText() glyph placement for Arabic/Urdu text
  * - Universal cross-device CSS filter (with -webkit-filter) that preserves colored Quranic verses/ink in Night Mode on all browsers & mobile WebViews
  * - Cancels in-flight PDF.js render tasks immediately on page turn or unmount
  */
@@ -197,15 +200,20 @@ function PdfPageRenderer({
         const pxWidth = Math.max(1, Math.floor(viewport.width));
         const pxHeight = Math.max(1, Math.floor(viewport.height));
 
-        // Render onto a temporary offscreen canvas so the visible canvas never flickers,
-        // then immediately zero offscreen dimensions to reclaim GPU/RAM backing store.
+        // Always render on a detached offscreen canvas with explicit LTR direction & left textAlign.
+        // PDF.js places every glyph assuming LTR coordinates; rendering on an in-DOM canvas inside
+        // dir="rtl" causes ctx.direction to inherit "rtl" (so textAlign:"start" flips to right-aligned),
+        // tearing/shifting Arabic and Urdu letters across the page.
         const offscreen = document.createElement("canvas");
+        offscreen.setAttribute("dir", "ltr");
         offscreen.width = pxWidth;
         offscreen.height = pxHeight;
         try {
-          const offCtx = offscreen.getContext("2d", { alpha: false });
+          const offCtx = offscreen.getContext("2d");
           if (!offCtx) return;
 
+          offCtx.direction = "ltr";
+          offCtx.textAlign = "left";
           offCtx.fillStyle = "#ffffff";
           offCtx.fillRect(0, 0, pxWidth, pxHeight);
 
@@ -225,6 +233,7 @@ function PdfPageRenderer({
 
           const visCtx = canvas.getContext("2d", { alpha: false });
           if (visCtx) {
+            visCtx.direction = "ltr";
             visCtx.drawImage(offscreen, 0, 0);
           }
 
@@ -290,12 +299,14 @@ function PdfPageRenderer({
     >
       <canvas
         ref={canvasRef}
+        dir="ltr"
         data-pdf-canvas={pageNumber}
         style={{
           filter: canvasFilter,
           WebkitFilter: canvasFilter,
+          direction: "ltr",
         }}
-        className={`block ${containerBg} ${
+        className={`block ${
           hasRenderedOnce ? "opacity-100" : "opacity-0"
         }`}
       />

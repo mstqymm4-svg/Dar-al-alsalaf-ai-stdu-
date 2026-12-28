@@ -7,11 +7,19 @@ This walkthrough documents the infrastructure audit, security hardening, and dec
 - **PDF Upload & Path Confinement**: Replaced the dead Base44 upload endpoint in `src/lib/uploadWithProgress.js` with `/api/upload-pdf`, added minimum-size and `%PDF-` header validation on the client, and added `resolveSafePdfPath()` path confinement plus post-write byte-size verification inside `server.ts` (`/api/upload-pdf` and `DELETE /api/book-pdf/:fileId`).
 - **Centralized Audit Logging & Admin Visibility**: Added `server/auditLogger.ts` with an append-only JSONL log (`runtime-data/audit_logs.jsonl`, file mode `0600`) and automatic stripping of sensitive keys (`password`, `otp`, `token`, `secret`, `key`, `authorization`, `cookie`, `credential`, `hash`). Exposed admin-only `GET /api/dev/audit-logs` (`Cache-Control: no-store`) and added a live audit log tab in `src/components/dev/DevLogs.jsx`.
 - **Legacy URL & Endpoint Cleanup**: Removed all `media.base44.com` asset URLs and `/integration-endpoints/Core/UploadFile` upload targets across `src/lib/gmailService.js`, `src/lib/intelligentReader/sampleUrduBook.js`, `src/lib/intelligentReader/audioEngine.js`, and `src/lib/uploadWithProgress.js`. Existing local `base44` import aliases across 40 files point strictly to the local Firebase/Express adapter in `src/api/base44Client.js`.
+- **Server Hardening & Streaming Reliability (Latest Pass)**:
+  - Added per-IP rate limiting (`10 / 15 min`) on `/send-contact-message` and `/api/send-contact-message`, bounded TTL cleanup for rate-limit buckets, and proper `windowMs` enforcement in `checkProxyRateLimit`.
+  - Short-circuited `guest@local` in `GET /api/auth/sessions` and `POST /api/auth/revoke-sessions` (`Cache-Control: no-store`, empty `sessions: []`) so guest sessions never leak or bloat session storage (capped at `2000`).
+  - Capped batch writes on `POST /api/catalog-store/:collection` at `500` items and strictly validated `GITHUB_STORAGE_REPO` format (`owner/repo`).
+  - Replaced shell `exec(...)` string interpolation in `getAabSigningFingerprint()` and `/api/download-upload-pem` with shell-free `execFile` / `spawn` pipes and `0600` file permissions.
+  - Added `X-Content-Type-Options: nosniff` and a safe raster image content-type allowlist (blocking SVG) on `/api/proxy-image`.
+  - Added backpressure (`drain`/`close`) and stream error handlers on `/api/multipart-media`, `/api/book-pdf/:fileId`, and `/api/proxy-pdf`, fixed a block-scoping bug releasing coalesced range waiters on error, and stopped returning raw internal error messages in `502` responses.
+  - Fixed the `logAuditEvent` adapter signature passed into the competitions router.
 - **Needs Follow-Up (External / Owner Actions)**:
   - Migrate local disk state (`runtime-data/live_catalog_store.json`, `otp_store.json`, `used_otp_tokens.json`, `audit_logs.jsonl`, and `data-export/books_storage/*.pdf`) to permanent Google Cloud / Firebase Storage, Firestore, and Secret Manager before multi-instance Cloud Run scaling.
   - Review and confirm ownership/billing of Firebase project `flutter-ai-playground-7ac8f` before introducing server-side Firebase Admin SDK IAM operations.
   - Review and harden `firestore.rules` before broad public launch (rules pass static ESLint checks cleanly).
-  - Plan breaking upgrades for `react-router-dom` (to v7) and `zod` (to v4) to resolve the 3 advisories reported by `npm audit --omit=dev`.
+  - Plan breaking upgrades for `react-router-dom` (to v7) and `postcss-selector-parser` / `zod` to clear remaining production dependency advisories.
   - Archive or delete unused legacy directories (`base44/` and `backend/`) only after verifying backups in Git.
 
 ## PoC Verification

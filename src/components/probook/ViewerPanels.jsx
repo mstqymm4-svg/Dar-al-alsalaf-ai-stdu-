@@ -23,35 +23,35 @@ import { useT } from "@/lib/i18n";
  */
 const PANEL_THEMES = {
   light: {
-    drawerBg: "bg-[#FFFFFF] border-[#E2DDD5] text-[#1C1917]",
-    headerBorder: "border-[#E6E1DA]",
-    tabBarBg: "bg-[#F5F2EC] border-[#E6E1DA]",
-    tabActive: "bg-[#15803D] text-white shadow-sm",
-    tabInactive: "text-[#57534E] hover:bg-[#EAE5DC] hover:text-[#1C1917]",
-    closeBtn: "text-[#57534E] hover:bg-[#EAE5DC] hover:text-[#1C1917]",
-    itemActive: "bg-[#15803D] text-white font-bold shadow-sm",
-    itemHover: "text-[#1C1917] hover:bg-[#F3EFE8]",
-    itemDisabled: "text-[#78716C] cursor-default",
+    drawerBg: "bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]",
+    headerBorder: "border-[#E2E8F0]",
+    tabBarBg: "bg-[#F1F5F9] border-[#E2E8F0]",
+    tabActive: "bg-[#155E75] text-white shadow-sm",
+    tabInactive: "text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]",
+    closeBtn: "text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]",
+    itemActive: "bg-[#155E75] text-white font-bold shadow-sm",
+    itemHover: "text-[#0F172A] hover:bg-[#F1F5F9]",
+    itemDisabled: "text-[#64748B] cursor-default",
     itemIconActive: "text-white",
-    itemIconIdle: "text-[#15803D]",
+    itemIconIdle: "text-[#155E75]",
     badgeActive: "bg-black/20 text-white",
-    badgeIdle: "bg-[#EFECE6] text-[#44403C] border border-[#E2DDD5]",
-    mutedText: "text-[#57534E]",
-    emptyIcon: "text-[#A8A29E]",
-    cardIdle: "bg-[#FAF8F5] border-[#E6E1DA] text-[#1C1917] hover:bg-[#F2EDE4]",
-    cardActive: "bg-[#ECFDF5] border-[#15803D] text-[#14532D]",
-    gridBtnIdle: "bg-[#F5F2EC] hover:bg-[#EAE5DC] text-[#1C1917] border border-[#E6E1DA]",
-    gridBtnActive: "bg-[#15803D] text-white font-bold shadow",
+    badgeIdle: "bg-[#E2E8F0] text-[#334155] border border-[#CBD5E1]",
+    mutedText: "text-[#475569]",
+    emptyIcon: "text-[#94A3B8]",
+    cardIdle: "bg-[#F8FAFC] border-[#E2E8F0] text-[#0F172A] hover:bg-[#F1F5F9]",
+    cardActive: "bg-[#ECFEFF] border-[#155E75] text-[#164E63]",
+    gridBtnIdle: "bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border border-[#E2E8F0]",
+    gridBtnActive: "bg-[#155E75] text-white font-bold shadow",
     gridBtnBm: "bg-[#FEF3C7] text-[#B45309] border border-[#F59E0B] font-semibold",
-    addBmIdle: "border-[#15803D]/40 bg-[#ECFDF5] text-[#15803D] hover:bg-[#D1FAE5]",
+    addBmIdle: "border-[#155E75]/40 bg-[#ECFEFF] text-[#155E75] hover:bg-[#CFFAFE]",
     addBmActive: "border-[#F59E0B]/50 bg-[#FEF3C7] text-[#B45309]",
-    inputBg: "bg-[#F5F2EC] border border-[#D6D0C4] text-[#1C1917] placeholder:text-[#78716C]",
-    accentIcon: "text-[#15803D]",
-    primaryBtn: "bg-[#15803D] hover:bg-[#166534] text-white",
+    inputBg: "bg-[#F1F5F9] border border-[#CBD5E1] text-[#0F172A] placeholder:text-[#64748B]",
+    accentIcon: "text-[#155E75]",
+    primaryBtn: "bg-[#155E75] hover:bg-[#0E4F63] text-white",
   },
   sepia: {
     drawerBg: "bg-[#F4EAD5] border-[#D8C8A8] text-[#2C1E11]",
-    headerBorder: "border-[#DECFAFFE]",
+    headerBorder: "border-[#D8C8A8]",
     tabBarBg: "bg-[#EADBC0] border-[#D8C8A8]",
     tabActive: "bg-[#8B5A2B] text-[#FFFDF9] shadow-sm",
     tabInactive: "text-[#5C4328] hover:bg-[#DFCCA9] hover:text-[#2C1E11]",
@@ -80,55 +80,82 @@ const PANEL_THEMES = {
     drawerBg: "bg-[#181E29] border-[#2C3548] text-[#F1F5F9]",
     headerBorder: "border-[#2A3346]",
     tabBarBg: "bg-[#111620] border-[#2A3346]",
-    tabActive: "bg-[#10B981] text-[#052E16] font-bold shadow-sm",
+    tabActive: "bg-[#0E7490] text-white font-bold shadow-sm",
     tabInactive: "text-[#94A3B8] hover:bg-[#232B3B] hover:text-[#F8FAFC]",
     closeBtn: "text-[#94A3B8] hover:bg-[#232B3B] hover:text-[#F8FAFC]",
-    itemActive: "bg-[#10B981] text-[#052E16] font-bold shadow-sm",
+    itemActive: "bg-[#0E7490] text-white font-bold shadow-sm",
     itemHover: "text-[#E2E8F0] hover:bg-[#232B3B]",
     itemDisabled: "text-[#64748B] cursor-default",
-    itemIconActive: "text-[#052E16]",
-    itemIconIdle: "text-[#34D399]",
-    badgeActive: "bg-black/25 text-[#052E16] font-bold",
+    itemIconActive: "text-white",
+    itemIconIdle: "text-[#22D3EE]",
+    badgeActive: "bg-black/25 text-white font-bold",
     badgeIdle: "bg-[#232B3B] text-[#CBD5E1] border border-[#334155]",
     mutedText: "text-[#94A3B8]",
     emptyIcon: "text-[#475569]",
     cardIdle: "bg-[#1E2636] border-[#2C3548] text-[#E2E8F0] hover:bg-[#263044]",
-    cardActive: "bg-[#064E3B] border-[#10B981] text-[#ECFDF5]",
+    cardActive: "bg-[#083344] border-[#22D3EE] text-[#ECFEFF]",
     gridBtnIdle: "bg-[#1E2636] hover:bg-[#283246] text-[#E2E8F0] border border-[#2C3548]",
-    gridBtnActive: "bg-[#10B981] text-[#052E16] font-bold shadow",
+    gridBtnActive: "bg-[#0E7490] text-white font-bold shadow",
     gridBtnBm: "bg-[#451A03] text-[#FBBF24] border border-[#D97706] font-semibold",
-    addBmIdle: "border-[#10B981]/40 bg-[#064E3B]/70 text-[#6EE7B7] hover:bg-[#064E3B]",
+    addBmIdle: "border-[#22D3EE]/40 bg-[#083344]/80 text-[#67E8F9] hover:bg-[#083344]",
     addBmActive: "border-[#F59E0B]/50 bg-[#451A03] text-[#FBBF24]",
     inputBg: "bg-[#111620] border border-[#334155] text-[#F8FAFC] placeholder:text-[#64748B]",
-    accentIcon: "text-[#34D399]",
-    primaryBtn: "bg-[#10B981] hover:bg-[#059669] text-[#052E16]",
+    accentIcon: "text-[#22D3EE]",
+    primaryBtn: "bg-[#0E7490] hover:bg-[#0891B2] text-white",
   },
   dark: {
     drawerBg: "bg-[#11151E] border-[#262C3A] text-[#F3F4F6]",
     headerBorder: "border-[#222836]",
     tabBarBg: "bg-[#0B0E15] border-[#222836]",
-    tabActive: "bg-[#10B981] text-[#052E16] font-bold shadow-sm",
+    tabActive: "bg-[#0E7490] text-white font-bold shadow-sm",
     tabInactive: "text-[#9CA3AF] hover:bg-[#1C2230] hover:text-[#FFFFFF]",
     closeBtn: "text-[#9CA3AF] hover:bg-[#1C2230] hover:text-[#FFFFFF]",
-    itemActive: "bg-[#10B981] text-[#052E16] font-bold shadow-sm",
+    itemActive: "bg-[#0E7490] text-white font-bold shadow-sm",
     itemHover: "text-[#E5E7EB] hover:bg-[#1C2230]",
     itemDisabled: "text-[#6B7280] cursor-default",
-    itemIconActive: "text-[#052E16]",
-    itemIconIdle: "text-[#34D399]",
-    badgeActive: "bg-black/25 text-[#052E16] font-bold",
+    itemIconActive: "text-white",
+    itemIconIdle: "text-[#22D3EE]",
+    badgeActive: "bg-black/25 text-white font-bold",
     badgeIdle: "bg-[#1C2230] text-[#D1D5DB] border border-[#2E3646]",
     mutedText: "text-[#9CA3AF]",
     emptyIcon: "text-[#4B5563]",
     cardIdle: "bg-[#171C28] border-[#262C3A] text-[#E5E7EB] hover:bg-[#1F2636]",
-    cardActive: "bg-[#064E3B] border-[#10B981] text-[#ECFDF5]",
+    cardActive: "bg-[#083344] border-[#22D3EE] text-[#ECFEFF]",
     gridBtnIdle: "bg-[#171C28] hover:bg-[#22293A] text-[#E5E7EB] border border-[#262C3A]",
-    gridBtnActive: "bg-[#10B981] text-[#052E16] font-bold shadow",
+    gridBtnActive: "bg-[#0E7490] text-white font-bold shadow",
     gridBtnBm: "bg-[#451A03] text-[#FBBF24] border border-[#D97706] font-semibold",
-    addBmIdle: "border-[#10B981]/40 bg-[#064E3B]/70 text-[#6EE7B7] hover:bg-[#064E3B]",
+    addBmIdle: "border-[#22D3EE]/40 bg-[#083344]/80 text-[#67E8F9] hover:bg-[#083344]",
     addBmActive: "border-[#F59E0B]/50 bg-[#451A03] text-[#FBBF24]",
     inputBg: "bg-[#171C28] border border-[#323A4E] text-[#FFFFFF] placeholder:text-[#6B7280]",
-    accentIcon: "text-[#34D399]",
-    primaryBtn: "bg-[#10B981] hover:bg-[#059669] text-[#052E16]",
+    accentIcon: "text-[#22D3EE]",
+    primaryBtn: "bg-[#0E7490] hover:bg-[#0891B2] text-white",
+  },
+  amoled: {
+    drawerBg: "bg-[#050505] border-[#262626] text-[#F5F5F5]",
+    headerBorder: "border-[#1F1F1F]",
+    tabBarBg: "bg-[#000000] border-[#1F1F1F]",
+    tabActive: "bg-[#0E7490] text-white font-bold shadow-sm",
+    tabInactive: "text-[#A3A3A3] hover:bg-[#171717] hover:text-[#FFFFFF]",
+    closeBtn: "text-[#A3A3A3] hover:bg-[#171717] hover:text-[#FFFFFF]",
+    itemActive: "bg-[#0E7490] text-white font-bold shadow-sm",
+    itemHover: "text-[#E5E5E5] hover:bg-[#171717]",
+    itemDisabled: "text-[#737373] cursor-default",
+    itemIconActive: "text-white",
+    itemIconIdle: "text-[#22D3EE]",
+    badgeActive: "bg-black/25 text-white font-bold",
+    badgeIdle: "bg-[#171717] text-[#D4D4D4] border border-[#2A2A2A]",
+    mutedText: "text-[#A3A3A3]",
+    emptyIcon: "text-[#525252]",
+    cardIdle: "bg-[#0D0D0D] border-[#262626] text-[#E5E5E5] hover:bg-[#171717]",
+    cardActive: "bg-[#083344] border-[#22D3EE] text-[#ECFEFF]",
+    gridBtnIdle: "bg-[#0D0D0D] hover:bg-[#171717] text-[#E5E5E5] border border-[#262626]",
+    gridBtnActive: "bg-[#0E7490] text-white font-bold shadow",
+    gridBtnBm: "bg-[#451A03] text-[#FBBF24] border border-[#D97706] font-semibold",
+    addBmIdle: "border-[#22D3EE]/40 bg-[#083344]/80 text-[#67E8F9] hover:bg-[#083344]",
+    addBmActive: "border-[#F59E0B]/50 bg-[#451A03] text-[#FBBF24]",
+    inputBg: "bg-[#0D0D0D] border border-[#2E2E2E] text-[#FFFFFF] placeholder:text-[#737373]",
+    accentIcon: "text-[#22D3EE]",
+    primaryBtn: "bg-[#0E7490] hover:bg-[#0891B2] text-white",
   },
 };
 
@@ -274,9 +301,11 @@ export function TocPanel({
 
   return (
     <div
-      data-viewer-ui
+      data-viewer-ui="true"
+      onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
       onClick={onClose}
-      className="fixed inset-0 z-30 bg-black/55 flex"
+      className="fixed inset-0 z-[95] bg-black/55 flex"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -481,7 +510,7 @@ export function TocPanel({
                   >
                     {p}
                     {isBm && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 absolute top-1 right-1" />
+                      <Bookmark className="w-2.5 h-2.5 fill-amber-500 text-amber-500 absolute top-1 right-1" />
                     )}
                   </button>
                 );
@@ -495,7 +524,7 @@ export function TocPanel({
 }
 
 /**
- * Lightweight Reading Comfort & Paper Theme Popover (100% Solid Opaque)
+ * Upgraded Night Theme & Eye Comfort Panel (Solid Opaque, Anchored Under Top Header)
  */
 export function ThemeComfortPanel({
   show,
@@ -505,18 +534,23 @@ export function ThemeComfortPanel({
   onSelectViewMode,
   fitMode,
   onSelectFitMode,
-  brightness,
+  brightness = 100,
   onChangeBrightness,
+  warmth = 0,
+  onChangeWarmth,
+  contrastBoost = false,
+  onToggleContrastBoost,
   onClose,
 }) {
   const t = useT();
-  const palette = getPanelPalette(theme, theme === "dark" || theme === "dusk");
+  const isDarkTheme = theme === "dark" || theme === "dusk" || theme === "amoled";
+  const palette = getPanelPalette(theme, isDarkTheme);
 
   const themes = [
     {
       id: "light",
       label: t.themeLightLabel || "نهاري",
-      bg: "bg-white text-stone-900 border-stone-300 shadow-xs",
+      bg: "bg-white text-stone-900 border-stone-300",
       sampleBg: "#FFFFFF",
       sampleText: "#1C1917",
       icon: Sun,
@@ -524,7 +558,7 @@ export function ThemeComfortPanel({
     {
       id: "sepia",
       label: t.themeSepiaLabel || t.themeSepia || "ورق دافئ",
-      bg: "bg-[#F2E7D2] text-[#3D2E1E] border-[#D5C5A5] shadow-xs",
+      bg: "bg-[#F2E7D2] text-[#3D2E1E] border-[#D5C5A5]",
       sampleBg: "#F2E7D2",
       sampleText: "#3D2E1E",
       icon: BookOpen,
@@ -532,17 +566,25 @@ export function ThemeComfortPanel({
     {
       id: "dusk",
       label: t.themeDuskLabel || "مسائي",
-      bg: "bg-[#1A202B] text-[#E2E5EC] border-slate-700 shadow-xs",
+      bg: "bg-[#1A202B] text-[#E2E5EC] border-slate-600",
       sampleBg: "#1A202B",
       sampleText: "#E2E5EC",
       icon: Moon,
     },
     {
       id: "dark",
-      label: t.themeDarkLabel || "ليلي داكن",
-      bg: "bg-[#12151C] text-[#EAE6DF] border-white/15 shadow-xs",
+      label: t.themeDarkLabel || "ليلي",
+      bg: "bg-[#12151C] text-[#EAE6DF] border-white/20",
       sampleBg: "#12151C",
       sampleText: "#EAE6DF",
+      icon: Moon,
+    },
+    {
+      id: "amoled",
+      label: t.themeAmoledLabel || "أسود",
+      bg: "bg-[#000000] text-[#F5F5F5] border-neutral-700",
+      sampleBg: "#000000",
+      sampleText: "#F5F5F5",
       icon: Moon,
     },
   ];
@@ -563,139 +605,208 @@ export function ThemeComfortPanel({
   if (!show) return null;
 
   return (
-    <div
-      data-viewer-ui
-      onClick={(e) => e.stopPropagation()}
-      dir={t.dir || "rtl"}
-      className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-30 w-[340px] max-w-[92vw] border rounded-2xl shadow-2xl p-4 space-y-4 ${palette.drawerBg}`}
-    >
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-bold flex items-center gap-1.5">
-          <Sun className={`w-4 h-4 ${palette.accentIcon}`} />
-          {t.readingSettingsTitle || "إعدادات القراءة وراحة العين"}
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          className={`w-6 h-6 rounded-lg flex items-center justify-center ${palette.closeBtn}`}
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* 1. Theme Swatches */}
-      <div className="space-y-1.5">
-        <label className={`text-[11px] font-medium ${palette.mutedText}`}>
-          {t.paperThemeLabel || "لون الورق والإضاءة"}
-        </label>
-        <div className="grid grid-cols-4 gap-2">
-          {themes.map((th) => {
-            const active = theme === th.id;
-            return (
-              <button
-                key={th.id}
-                type="button"
-                onClick={() => onSelectTheme(th.id)}
-                className={`py-2.5 px-1.5 rounded-xl border text-center transition-all flex flex-col items-center gap-1.5 ${
-                  th.bg
-                } ${
-                  active
-                    ? "ring-2 ring-emerald-500 scale-[1.03] font-bold"
-                    : "opacity-90 hover:opacity-100"
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  <th.icon className="w-3.5 h-3.5" />
-                  <span
-                    className="text-[10px] font-serif font-bold px-1 rounded"
-                    style={{
-                      backgroundColor: th.sampleBg,
-                      color: th.sampleText,
-                    }}
-                  >
-                    {t.sampleGlyph || "Aa"}
-                  </span>
-                </div>
-                <span className="text-[10px] leading-tight">{th.label}</span>
-              </button>
-            );
-          })}
+    <>
+      {/* Subtle tap-outside catcher */}
+      <div
+        data-viewer-ui="true"
+        onClick={onClose}
+        className="absolute inset-0 z-[80] bg-black/20"
+      />
+      <div
+        data-viewer-ui="true"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        dir={t.dir || "rtl"}
+        className={`absolute top-2 end-2 sm:end-4 z-[85] w-[360px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-120px)] overflow-y-auto border rounded-2xl shadow-2xl p-4 space-y-4 ${palette.drawerBg}`}
+      >
+        <div className={`flex items-center justify-between pb-2.5 border-b ${palette.headerBorder}`}>
+          <span className="text-sm font-bold flex items-center gap-2">
+            {isDarkTheme ? (
+              <Moon className={`w-4 h-4 ${palette.accentIcon}`} />
+            ) : (
+              <Sun className="w-4 h-4 text-amber-500" />
+            )}
+            {t.readingSettingsTitle || "المظهر الليلي وراحة العين"}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t.close || "إغلاق"}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${palette.closeBtn}`}
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-      </div>
 
-      {/* 1.5 Page View Mode (Vertical Scroll vs Single Page) */}
-      {onSelectViewMode && (
-        <div className="space-y-1.5">
-          <label className={`text-[11px] font-medium ${palette.mutedText}`}>
-            {t.viewModeLabel || "نمط عرض الصفحات"}
+        {/* 1. Theme Swatches (5 Eye-Comfort Themes incl. AMOLED) */}
+        <div className="space-y-2">
+          <label className={`text-xs font-bold ${palette.mutedText}`}>
+            {t.paperThemeLabel || "لون الورق والإضاءة"}
           </label>
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              { id: "vertical", label: t.viewModeScroll || "تمرير عمودي" },
-              { id: "single", label: t.viewModeSingle || "صفحة مفردة" },
-            ].map((vm) => {
-              const active = viewMode === vm.id;
+          <div className="grid grid-cols-5 gap-1.5">
+            {themes.map((th) => {
+              const active = theme === th.id;
               return (
                 <button
-                  key={vm.id}
+                  key={th.id}
                   type="button"
-                  onClick={() => onSelectViewMode(vm.id)}
-                  className={`py-2 px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all ${
-                    active ? palette.cardActive + " font-bold" : palette.cardIdle
+                  onClick={() => onSelectTheme(th.id)}
+                  aria-pressed={active}
+                  className={`min-h-[64px] py-2 px-1 rounded-xl border text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer touch-manipulation ${
+                    th.bg
+                  } ${
+                    active
+                      ? "ring-2 ring-cyan-500 font-bold"
+                      : "opacity-85 hover:opacity-100"
                   }`}
                 >
-                  <span>{vm.label}</span>
+                  <th.icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-[11px] leading-tight whitespace-nowrap">{th.label}</span>
                 </button>
               );
             })}
           </div>
         </div>
-      )}
 
-      {/* 2. Page Fit Mode */}
-      <div className="space-y-1.5">
-        <label className={`text-[11px] font-medium ${palette.mutedText}`}>
-          {t.fitModeLabel || "مقاس الصفحة"}
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          {fitModes.map((fm) => {
-            const active = fitMode === fm.id;
-            return (
-              <button
-                key={fm.id}
-                type="button"
-                onClick={() => onSelectFitMode(fm.id)}
-                className={`py-2 px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all ${
-                  active ? palette.cardActive + " font-bold" : palette.cardIdle
-                }`}
-              >
-                <fm.icon className="w-3.5 h-3.5" />
-                <span>{fm.label}</span>
-              </button>
-            );
-          })}
+        {/* 2. Brightness Slider + Quick Presets */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className={`font-bold ${palette.mutedText}`}>
+              {t.pageBrightness || "سطوع الصفحة"}
+            </span>
+            <div className="flex items-center gap-1">
+              {[65, 80, 100].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onChangeBrightness(preset)}
+                  className={`px-2 h-6 rounded-lg text-[10px] font-bold tabular-nums border transition-colors cursor-pointer touch-manipulation ${
+                    Number(brightness) === preset ? palette.cardActive : palette.cardIdle
+                  }`}
+                >
+                  {preset}%
+                </button>
+              ))}
+              <span className="font-mono text-xs font-bold tabular-nums ms-1 min-w-[36px] text-end">
+                {brightness}%
+              </span>
+            </div>
+          </div>
+          <input
+            type="range"
+            min={45}
+            max={100}
+            step={5}
+            value={Math.min(100, Math.max(45, brightness))}
+            onChange={(e) => onChangeBrightness(Number(e.target.value))}
+            className="w-full h-2 accent-primary cursor-pointer touch-manipulation"
+            aria-label={t.pageBrightness || "سطوع الصفحة"}
+          />
+        </div>
+
+        {/* 3. Warmth / Blue-Light Filter */}
+        {onChangeWarmth && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className={`font-bold ${palette.mutedText}`}>
+                {t.warmthFilterLabel || "مرشح الإضاءة الدافئة (حماية العين)"}
+              </span>
+              <span className="font-mono text-xs font-bold tabular-nums text-amber-500">
+                {warmth}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={45}
+              step={5}
+              value={Math.min(45, Math.max(0, warmth))}
+              onChange={(e) => onChangeWarmth(Number(e.target.value))}
+              className="w-full h-2 accent-amber-500 cursor-pointer touch-manipulation"
+              aria-label={t.warmthFilterShort || "مرشح الإضاءة الدافئة"}
+            />
+          </div>
+        )}
+
+        {/* 4. Crisp Text Contrast Toggle */}
+        {onToggleContrastBoost && (
+          <button
+            type="button"
+            onClick={onToggleContrastBoost}
+            aria-pressed={contrastBoost}
+            className={`w-full min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-between text-xs font-bold transition-colors cursor-pointer touch-manipulation ${
+              contrastBoost ? palette.cardActive : palette.cardIdle
+            }`}
+          >
+            <span>{t.contrastBoostLabel || "تعزيز وضوح الحبر والنص"}</span>
+            <span
+              className={`px-2 py-0.5 rounded-lg text-[10px] ${
+                contrastBoost ? "bg-primary text-primary-foreground" : "bg-current/10"
+              }`}
+            >
+              {contrastBoost ? t.statusEnabled || "مفعل" : t.statusNormal || "عادي"}
+            </span>
+          </button>
+        )}
+
+        {/* 5. Page View Mode */}
+        {onSelectViewMode && (
+          <div className="space-y-1.5">
+            <label className={`text-xs font-bold ${palette.mutedText}`}>
+              {t.viewModeLabel || "نمط عرض الصفحات"}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: "vertical", label: t.viewModeScroll || "تمرير عمودي" },
+                { id: "single", label: t.viewModeSingle || "صفحة مفردة" },
+              ].map((vm) => {
+                const active = viewMode === vm.id;
+                return (
+                  <button
+                    key={vm.id}
+                    type="button"
+                    onClick={() => onSelectViewMode(vm.id)}
+                    aria-pressed={active}
+                    className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
+                      active ? palette.cardActive + " font-bold" : palette.cardIdle
+                    }`}
+                  >
+                    <span>{vm.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 6. Page Fit Mode */}
+        <div className="space-y-1.5">
+          <label className={`text-xs font-bold ${palette.mutedText}`}>
+            {t.fitModeLabel || "مقاس الصفحة"}
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            {fitModes.map((fm) => {
+              const active = fitMode === fm.id;
+              return (
+                <button
+                  key={fm.id}
+                  type="button"
+                  onClick={() => onSelectFitMode(fm.id)}
+                  aria-pressed={active}
+                  className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
+                    active ? palette.cardActive + " font-bold" : palette.cardIdle
+                  }`}
+                >
+                  <fm.icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{fm.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
-
-      {/* 3. Brightness Dimmer */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[11px]">
-          <span className={`font-medium ${palette.mutedText}`}>
-            {t.pageBrightness || "سطوع الصفحة"}
-          </span>
-          <span className="font-mono text-xs font-bold">{brightness}%</span>
-        </div>
-        <input
-          type="range"
-          min={55}
-          max={100}
-          step={5}
-          value={Math.min(100, brightness)}
-          onChange={(e) => onChangeBrightness(Number(e.target.value))}
-          className="w-full accent-emerald-600 cursor-pointer"
-        />
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -716,40 +827,50 @@ export function GoToPanel({
   const palette = getPanelPalette(theme, darkMode);
   if (!show) return null;
   return (
-    <div
-      data-viewer-ui
-      onClick={(e) => e.stopPropagation()}
-      dir={t.dir || "rtl"}
-      className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-30 border rounded-2xl shadow-2xl p-3 flex items-center gap-2 ${palette.drawerBg}`}
-    >
-      <span className={`text-xs font-medium whitespace-nowrap ${palette.mutedText}`}>
-        {t.goToPageTitle || "انتقال إلى صفحة:"}
-      </span>
-      <input
-        autoFocus
-        type="number"
-        min={1}
-        max={totalPages}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && onGo()}
-        placeholder={`1 - ${totalPages}`}
-        className={`w-20 rounded-lg px-2.5 py-1.5 text-xs text-center font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/50 ${palette.inputBg}`}
-      />
-      <button
-        type="button"
-        onClick={onGo}
-        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${palette.primaryBtn}`}
-      >
-        {t.goBtn || t.goToBtn}
-      </button>
-      <button
-        type="button"
+    <>
+      <div
+        data-viewer-ui="true"
         onClick={onClose}
-        className={`p-1 rounded-lg ${palette.closeBtn}`}
+        className="absolute inset-0 z-[80]"
+      />
+      <div
+        data-viewer-ui="true"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        dir={t.dir || "rtl"}
+        className={`absolute bottom-4 left-1/2 -translate-x-1/2 z-[85] border rounded-2xl shadow-2xl p-3 flex items-center gap-2 ${palette.drawerBg}`}
       >
-        <X className="w-3.5 h-3.5" />
-      </button>
-    </div>
+        <span className={`text-xs font-bold whitespace-nowrap ${palette.mutedText}`}>
+          {t.goToPageTitle || "انتقال إلى صفحة:"}
+        </span>
+        <input
+          autoFocus
+          type="number"
+          min={1}
+          max={totalPages}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && onGo()}
+          placeholder={`1 - ${totalPages}`}
+          className={`w-20 h-10 rounded-xl px-2.5 text-xs text-center font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500/50 ${palette.inputBg}`}
+        />
+        <button
+          type="button"
+          onClick={onGo}
+          className={`h-10 px-4 rounded-xl text-xs font-bold transition-colors cursor-pointer touch-manipulation ${palette.primaryBtn}`}
+        >
+          {t.goBtn || t.goToBtn || "انتقال"}
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t.close || "إغلاق"}
+          className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer touch-manipulation ${palette.closeBtn}`}
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </>
   );
 }

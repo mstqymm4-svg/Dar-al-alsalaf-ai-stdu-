@@ -9,7 +9,9 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { sendOtp, verifyOtp, sendContactEmail, logSmtpStatusOnStart, hasMailTransportConfigured, getMailTransportSummary } from './server/otpManager.ts';
 import { logAuditEvent, getRecentAuditLogs, isAuditLogReady } from './server/auditLogger.ts';
+import { createCompetitionsRouter } from './server/competitions/router.ts';
 import { readAabVersionInfo, rebuildAndSignAabWithOpenSsl } from './server/aabSigner.ts';
+import { File as MegaFile, Storage as MegaStorage } from 'megajs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,8 +29,7 @@ async function startServer() {
           urlPath.startsWith('/api/book-pdf') ||
           urlPath.startsWith('/api/proxy-pdf') ||
           urlPath.startsWith('/api/multipart-media') ||
-          urlPath.startsWith('/api/proxy-image') ||
-          urlPath.startsWith('/api/youtube-download')
+          urlPath.startsWith('/api/proxy-image')
         ) {
           return false;
         }
@@ -1032,8 +1033,12 @@ async function startServer() {
     return { ok: true, path: primaryCatalogStorePath };
   };
 
-  // ─── Contact Us Endpoint (Validates, Saves to DB, and Delivers Email) ───────
+  // ─── Contact Us Endpoint (Validates, Rate-Limits, Saves to DB, and Delivers Email) ─
   const handleSendContactMessage = async (req: express.Request, res: express.Response) => {
+    const contactIp = getClientIp(req);
+    if (!checkAuthRateLimit(`contact_ip:${contactIp}`, 10, 15 * 60 * 1000)) {
+      return res.status(429).json({ success: false, error: 'Too many messages sent. Please wait a few minutes and try again.' });
+    }
     const { name, email, message, subject, category } = req.body || {};
     const cleanName = typeof name === 'string' ? name.trim() : '';
     const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -1128,6 +1133,17 @@ async function startServer() {
   const authRateBuckets = new Map<string, number[]>();
   const checkAuthRateLimit = (key: string, maxRequests: number, windowMs = 15 * 60 * 1000): boolean => {
     const now = Date.now();
+    if (authRateBuckets.size > 5000) {
+      for (const [k, tsList] of authRateBuckets.entries()) {
+        const fresh = tsList.filter((t) => now - t < windowMs);
+        if (fresh.length === 0) authRateBuckets.delete(k);
+        else authRateBuckets.set(k, fresh);
+      }
+      if (authRateBuckets.size > 5000) {
+        const oldest = authRateBuckets.keys().next().value;
+        if (oldest) authRateBuckets.delete(oldest);
+      }
+    }
     const recent = (authRateBuckets.get(key) || []).filter((t) => now - t < windowMs);
     if (recent.length >= maxRequests) return false;
     recent.push(now);
@@ -1269,8 +1285,12 @@ async function startServer() {
 
   app.get('/api/auth/sessions', (req, res) => {
     const email = String(req.query.email || 'guest@local').trim().toLowerCase();
-    const sessionId = String(req.query.sessionId || 'current_device').trim();
-    if (email !== 'guest@local' && !hasAuthorizedSessionForEmail(req, email)) {
+    const sessionId = String(req.query.sessionId || 'current_device').trim().slice(0, 120);
+    if (email === 'guest@local') {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, sessions: [] });
+    }
+    if (!hasAuthorizedSessionForEmail(req, email)) {
       return res.status(401).json({
         ok: false,
         error: 'Authentication required to view active sessions.',
@@ -1306,6 +1326,7 @@ async function startServer() {
         lastActive: now,
       };
       sessions.unshift(current);
+      if (sessions.length > 2000) sessions.length = 2000;
       writeLiveCatalogStore(liveCatalogCache, { catalogChanged: false });
     }
 
@@ -1316,6 +1337,7 @@ async function startServer() {
         isCurrent: String(s.sessionId) === sessionId,
       }));
 
+    res.setHeader('Cache-Control', 'no-store');
     // Never mint or return a fresh sessionToken on GET /api/auth/sessions
     return res.json({
       ok: true,
@@ -1326,7 +1348,10 @@ async function startServer() {
   app.post('/api/auth/revoke-sessions', (req, res) => {
     const { email, currentSessionId, targetSessionId, revokeAll } = req.body || {};
     const cleanEmail = String(email || 'guest@local').trim().toLowerCase();
-    if (cleanEmail !== 'guest@local' && !hasAuthorizedSessionForEmail(req, cleanEmail)) {
+    if (cleanEmail === 'guest@local') {
+      return res.json({ ok: true, removedCount: 0, tokensRevoked: false });
+    }
+    if (!hasAuthorizedSessionForEmail(req, cleanEmail)) {
       return res.status(401).json({ ok: false, error: 'Unauthorized session revocation request.' });
     }
     if (!Array.isArray(liveCatalogCache.collections.user_sessions)) {
@@ -1532,6 +1557,9 @@ async function startServer() {
     if (incomingList.length === 0) {
       return res.status(400).json({ ok: false, error: 'No item payload provided' });
     }
+    if (incomingList.length > 500) {
+      return res.status(400).json({ ok: false, error: 'Batch size exceeds maximum limit of 500 items.' });
+    }
 
     const nextCollections = { ...liveCatalogCache.collections };
     const currentList: any[] = Array.isArray(nextCollections[col]) ? [...nextCollections[col]] : [];
@@ -1696,197 +1724,6 @@ async function startServer() {
     return res.json({ ok: true, verified: true, collection: col, deletedId: targetId, updatedAt: nextStore.updatedAt });
   });
 
-  // YouTube metadata extractor helper functions
-  const decodeHtml = (html: string) => {
-    return html
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&#x27;/g, "'")
-      .trim();
-  };
-
-  const parseIsoDuration = (durationStr: string): string => {
-    const match = durationStr.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
-    if (!match) return '';
-    const hours = match[1] ? parseInt(match[1], 10) : 0;
-    const minutes = match[2] ? parseInt(match[2], 10) : 0;
-    const seconds = match[3] ? parseInt(match[3], 10) : 0;
-    if (hours > 0) {
-      return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-    }
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  };
-
-  const formatSeconds = (totalSecs: number): string => {
-    if (!totalSecs || isNaN(totalSecs)) return '';
-    const h = Math.floor(totalSecs / 3600);
-    const m = Math.floor((totalSecs % 3600) / 60);
-    const s = Math.floor(totalSecs % 60);
-    if (h > 0) {
-      return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-    }
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  };
-
-  const extractYoutubeVideoId = (url: string): string | null => {
-    if (!url) return null;
-    const trimmed = url.trim();
-    const patterns = [
-      /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i,
-      /[?&]v=([a-zA-Z0-9_-]{11})/i,
-      /^([a-zA-Z0-9_-]{11})$/,
-    ];
-    for (const p of patterns) {
-      const m = trimmed.match(p);
-      if (m) return m[1];
-    }
-    return null;
-  };
-
-  // In-memory cache for resolved direct MP4 stream URLs (valid for 25 minutes)
-  const streamCache = new Map<string, { streamUrl: string; mimeType: string; contentLength?: string; expiresAt: number }>();
-
-  const resolveYoutubeMp4Stream = async (videoId: string) => {
-    const cached = streamCache.get(videoId);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached;
-    }
-
-    const clients: Array<{
-      clientName: string;
-      clientVersion: string;
-      clientId: string;
-      userAgent: string;
-      extra?: Record<string, any>;
-    }> = [
-      {
-        clientName: 'ANDROID_VR',
-        clientVersion: '1.60.19',
-        clientId: '28',
-        userAgent: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-        extra: {
-          deviceMake: 'Oculus',
-          deviceModel: 'Quest 3',
-          androidSdkVersion: 32,
-          osName: 'Android',
-          osVersion: '12L',
-        },
-      },
-      {
-        clientName: 'IOS',
-        clientVersion: '19.45.4',
-        clientId: '5',
-        userAgent: 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)',
-        extra: {
-          deviceMake: 'Apple',
-          deviceModel: 'iPhone16,2',
-          osName: 'iPhone',
-          osVersion: '18.1.0.22B83',
-        },
-      },
-      {
-        clientName: 'ANDROID',
-        clientVersion: '19.44.38',
-        clientId: '3',
-        userAgent: 'com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip',
-        extra: {
-          androidSdkVersion: 34,
-          osName: 'Android',
-          osVersion: '14',
-        },
-      },
-    ];
-
-    for (const client of clients) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3200);
-      try {
-        const playerRes = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': client.userAgent,
-            'X-YouTube-Client-Name': client.clientId,
-            'X-YouTube-Client-Version': client.clientVersion,
-            'Origin': 'https://www.youtube.com',
-          },
-          body: JSON.stringify({
-            videoId,
-            context: {
-              client: {
-                clientName: client.clientName,
-                clientVersion: client.clientVersion,
-                hl: 'ar',
-                gl: 'SA',
-                ...(client.extra || {}),
-              },
-            },
-            contentCheckOk: true,
-            racyCheckOk: true,
-          }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        if (playerRes.ok) {
-          const data: any = await playerRes.json();
-          const formats: any[] = data?.streamingData?.formats || [];
-          const adaptiveFormats: any[] = data?.streamingData?.adaptiveFormats || [];
-          // Pick combined video+audio MP4 format (itag 18 = 360p MP4, itag 22 = 720p MP4)
-          const mp4Formats = formats.filter(
-            (f) => f?.url && typeof f.mimeType === 'string' && f.mimeType.includes('video/mp4') && f.audioQuality
-          );
-          mp4Formats.sort((a, b) => (b.height || 0) - (a.height || 0));
-          const best =
-            mp4Formats[0] ||
-            formats.find((f) => f?.url) ||
-            adaptiveFormats.find((f) => f?.url && typeof f.mimeType === 'string' && f.mimeType.includes('video/mp4'));
-          if (best?.url) {
-            const entry = {
-              streamUrl: best.url,
-              mimeType: (best.mimeType || 'video/mp4').split(';')[0],
-              contentLength: best.contentLength ? String(best.contentLength) : undefined,
-              expiresAt: Date.now() + 25 * 60 * 1000,
-            };
-            streamCache.set(videoId, entry);
-            return entry;
-          }
-        }
-      } catch {
-        clearTimeout(timeoutId);
-        // Try next client
-      }
-    }
-    return null;
-  };
-
-  app.get('/api/youtube-stream', async (req, res) => {
-    const rawId = ((req.query.id as string) || (req.query.url as string) || '').trim();
-    const videoId = extractYoutubeVideoId(rawId);
-    if (!videoId) {
-      return res.status(400).json({ success: false, error: 'Valid YouTube videoId required' });
-    }
-
-    const resolved = await resolveYoutubeMp4Stream(videoId);
-    if (resolved) {
-      const proxyUrl = `/api/youtube-download?id=${encodeURIComponent(videoId)}`;
-      return res.json({
-        success: true,
-        videoId,
-        streamUrl: resolved.streamUrl,
-        proxyUrl,
-        url: proxyUrl,
-        mimeType: resolved.mimeType,
-        contentLength: resolved.contentLength,
-      });
-    }
-
-    return res.json({ success: false, videoId });
-  });
-
   // SSRF Validator for external URLs passed to proxy endpoints (including DNS IP verification & redirect checks)
   function isPrivateOrBlockedIp(ip: string): boolean {
     const clean = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -2011,33 +1848,25 @@ async function startServer() {
   }
 
   const proxyIpBuckets = new Map<string, number[]>();
-  const checkProxyRateLimit = (ip: string, maxPerMin = 60): boolean => {
+  const checkProxyRateLimit = (ip: string, maxPerWindow = 60, windowMs = 60 * 1000): boolean => {
     const now = Date.now();
-    const list = (proxyIpBuckets.get(ip) || []).filter((t) => now - t < 60 * 1000);
-    if (list.length >= maxPerMin) return false;
+    if (proxyIpBuckets.size > 5000) {
+      for (const [k, tsList] of proxyIpBuckets.entries()) {
+        const fresh = tsList.filter((t) => now - t < windowMs);
+        if (fresh.length === 0) proxyIpBuckets.delete(k);
+        else proxyIpBuckets.set(k, fresh);
+      }
+      if (proxyIpBuckets.size > 5000) {
+        const oldest = proxyIpBuckets.keys().next().value;
+        if (oldest) proxyIpBuckets.delete(oldest);
+      }
+    }
+    const list = (proxyIpBuckets.get(ip) || []).filter((t) => now - t < windowMs);
+    if (list.length >= maxPerWindow) return false;
     list.push(now);
     proxyIpBuckets.set(ip, list);
     return true;
   };
-
-  function isAllowedYoutubeUrl(rawUrl: string): boolean {
-    if (!isSafeExternalUrl(rawUrl)) return false;
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-      const host = parsed.hostname.toLowerCase();
-      return (
-        host === 'youtube.com' ||
-        host === 'www.youtube.com' ||
-        host === 'm.youtube.com' ||
-        host === 'music.youtube.com' ||
-        host === 'youtu.be' ||
-        host === 'www.youtu.be'
-      );
-    } catch {
-      return false;
-    }
-  }
 
   function isAllowedImageProxyHost(rawUrl: string): boolean {
     if (!isSafeExternalUrl(rawUrl)) return false;
@@ -2066,7 +1895,9 @@ async function startServer() {
         host === 'dropbox.com' ||
         host.endsWith('.dropboxusercontent.com') ||
         host === 'github.com' ||
-        host.endsWith('.githubusercontent.com')
+        host.endsWith('.githubusercontent.com') ||
+        host === 'cloud.appwrite.io' ||
+        host.endsWith('.appwrite.io')
       );
     } catch {
       return false;
@@ -2097,7 +1928,9 @@ async function startServer() {
         host === 'dropbox.com' ||
         host.endsWith('.dropboxusercontent.com') ||
         host === 'github.com' ||
-        host.endsWith('.githubusercontent.com')
+        host.endsWith('.githubusercontent.com') ||
+        host === 'cloud.appwrite.io' ||
+        host.endsWith('.appwrite.io')
       ) {
         return true;
       }
@@ -2179,7 +2012,7 @@ async function startServer() {
     }
   });
 
-  // ─── Free Permanent Cloud Media Storage (Supabase Storage + GitHub Releases) ─
+  // ─── Free Permanent Cloud Media Storage Pool (Archive.org + GitHub Releases + Appwrite Cloud + Mega.nz + Supabase) ─
   const getSupabaseStorageConfig = () => {
     const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
     const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -2191,8 +2024,50 @@ async function startServer() {
     const token = (process.env.GITHUB_STORAGE_TOKEN || '').trim();
     const repo = (process.env.GITHUB_STORAGE_REPO || '').trim().replace(/^\/+|\/+$/g, '');
     const tag = (process.env.GITHUB_STORAGE_TAG || 'media-assets').trim();
-    return { enabled: Boolean(token && repo && repo.includes('/')), token, repo, tag };
+    const validRepo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo);
+    return { enabled: Boolean(token && validRepo), token, repo, tag };
   };
+
+  const getArchiveStorageConfig = () => {
+    const accessKey = (process.env.ARCHIVE_S3_ACCESS_KEY || '').trim();
+    const secretKey = (process.env.ARCHIVE_S3_SECRET_KEY || '').trim();
+    const itemPrefix =
+      (process.env.ARCHIVE_ITEM_PREFIX || 'dar-al-tawhid-library')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '-')
+        .slice(0, 60) || 'dar-al-tawhid-library';
+    return { enabled: Boolean(accessKey && secretKey), accessKey, secretKey, itemPrefix };
+  };
+
+  const getAppwriteStorageConfig = () => {
+    let endpoint = (process.env.APPWRITE_ENDPOINT || 'https://cloud.appwrite.io/v1').trim().replace(/\/+$/, '');
+    if (endpoint && !/^https?:\/\//i.test(endpoint)) {
+      endpoint = `https://${endpoint}`;
+    }
+    if (endpoint && !/\/v1$/i.test(endpoint)) {
+      endpoint = `${endpoint}/v1`;
+    }
+    const projectId = (process.env.APPWRITE_PROJECT_ID || '').trim();
+    const apiKey = (process.env.APPWRITE_API_KEY || '').trim();
+    const bucketId = (process.env.APPWRITE_BUCKET_ID || '').trim();
+    return { enabled: Boolean(endpoint && projectId && apiKey && bucketId), endpoint, projectId, apiKey, bucketId };
+  };
+
+  const getMegaStorageConfig = () => {
+    const email = (process.env.MEGA_EMAIL || '').trim();
+    const password = (process.env.MEGA_PASSWORD || '').trim();
+    return { enabled: Boolean(email && password), email, password };
+  };
+
+  const ALLOWED_CLOUD_PROVIDERS = new Set([
+    'auto',
+    'archive_org',
+    'github_releases',
+    'appwrite',
+    'mega',
+    'supabase',
+  ]);
 
   let supabaseBucketReady = false;
   const ensureSupabasePublicBucket = async () => {
@@ -2238,22 +2113,389 @@ async function startServer() {
     return `${folder}/${base}_${unique}${ext}`;
   };
 
-  app.get('/api/storage/status', (_req, res) => {
-    const supa = getSupabaseStorageConfig();
+  type CloudUploadSource = {
+    filePath?: string;
+    buffer?: Buffer;
+    size: number;
+    fileName: string;
+    folder: string;
+    contentType: string;
+  };
+
+  const readUploadSlice = async (src: CloudUploadSource, start: number, endExclusive: number): Promise<Buffer> => {
+    if (src.buffer) {
+      return src.buffer.subarray(start, endExclusive);
+    }
+    if (!src.filePath) {
+      throw new Error('Missing upload source');
+    }
+    const len = endExclusive - start;
+    const buf = Buffer.allocUnsafe(len);
+    const handle = await fs.promises.open(src.filePath, 'r');
+    try {
+      let totalRead = 0;
+      while (totalRead < len) {
+        const { bytesRead } = await handle.read(buf, totalRead, len - totalRead, start + totalRead);
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      return totalRead === len ? buf : buf.subarray(0, totalRead);
+    } finally {
+      await handle.close();
+    }
+  };
+
+  const buildUploadBody = (src: CloudUploadSource): any => {
+    if (src.buffer) {
+      return new Uint8Array(src.buffer);
+    }
+    if (src.filePath) {
+      return Readable.toWeb(fs.createReadStream(src.filePath)) as any;
+    }
+    throw new Error('Missing upload body');
+  };
+
+  async function uploadToArchiveOrg(src: CloudUploadSource): Promise<{ provider: 'archive_org'; url: string; resource: string }> {
+    const cfg = getArchiveStorageConfig();
+    if (!cfg.enabled) throw new Error('Archive.org IAS3 is not configured');
+
+    const cleanFolder = String(src.folder || 'media').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20) || 'media';
+    const ym = new Date().toISOString().slice(0, 7).replace('-', '');
+    const itemId = `${cfg.itemPrefix}-${cleanFolder}-${ym}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80);
+    const objectRel = path.basename(sanitizeCloudMediaPath(src.folder, src.fileName));
+    const lowerName = src.fileName.toLowerCase();
+    const mediatype =
+      cleanFolder === 'books' || lowerName.endsWith('.pdf')
+        ? 'texts'
+        : cleanFolder === 'videos' || /\.(mp4|mov|webm|mkv|avi)$/.test(lowerName)
+        ? 'movies'
+        : cleanFolder === 'images' || /\.(png|jpe?g|webp|gif)$/.test(lowerName)
+        ? 'image'
+        : 'data';
+
+    let targetUrl = `https://s3.us.archive.org/${encodeURIComponent(itemId)}/${encodeURIComponent(objectRel)}`;
+    let lastStatus = 0;
+    let lastErr = '';
+
+    for (let hop = 0; hop < 4; hop++) {
+      const safeOk = await resolveAndValidateExternalUrl(targetUrl);
+      if (!safeOk) {
+        throw new Error('Blocked unsafe Archive.org redirect target');
+      }
+      const parsedTarget = new URL(targetUrl);
+      const isArchiveHost =
+        parsedTarget.hostname === 's3.us.archive.org' ||
+        parsedTarget.hostname === 'archive.org' ||
+        parsedTarget.hostname.endsWith('.archive.org');
+      const headers: Record<string, string> = {
+        'Content-Type': src.contentType,
+        'Content-Length': String(src.size),
+        'x-amz-auto-make-bucket': '1',
+        'x-archive-meta-mediatype': mediatype,
+        'x-archive-meta-collection': 'opensource',
+      };
+      if (isArchiveHost) {
+        headers.Authorization = `LOW ${cfg.accessKey}:${cfg.secretKey}`;
+      }
+
+      const fetchOpts: any = {
+        method: 'PUT',
+        headers,
+        body: buildUploadBody(src),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15 * 60 * 1000),
+      };
+      if (!src.buffer) {
+        fetchOpts.duplex = 'half';
+      }
+
+      const res = await fetch(targetUrl, fetchOpts);
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        try { await res.body?.cancel(); } catch {}
+        if (!loc) throw new Error(`Archive.org redirect (${res.status}) without location`);
+        targetUrl = new URL(loc, targetUrl).toString();
+        continue;
+      }
+      if (res.ok || res.status === 200 || res.status === 201 || res.status === 204) {
+        try { await res.body?.cancel(); } catch {}
+        const publicUrl = `https://archive.org/download/${encodeURIComponent(itemId)}/${encodeURIComponent(objectRel)}`;
+        return { provider: 'archive_org', url: publicUrl, resource: `archive/${itemId}/${objectRel}` };
+      }
+      lastStatus = res.status;
+      lastErr = (await res.text().catch(() => '')).slice(0, 180);
+      break;
+    }
+    throw new Error(`Archive.org IAS3 upload failed (${lastStatus || 502}): ${lastErr || 'Unknown error'}`);
+  }
+
+  async function uploadToGithubReleases(
+    src: CloudUploadSource,
+    directStream?: Readable
+  ): Promise<{ provider: 'github_releases'; url: string; resource: string }> {
     const gh = getGithubStorageConfig();
+    if (!gh.enabled) throw new Error('GitHub Releases storage is not configured');
+
+    const ghHeaders = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${gh.token}`,
+      'User-Agent': 'dar-al-tawhid-server',
+    };
+    let releaseId: number | null = null;
+    const tagRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`, {
+      headers: ghHeaders,
+      signal: AbortSignal.timeout(15000),
+    });
+    if (tagRes.ok) {
+      const rel: any = await tagRes.json();
+      releaseId = rel?.id || null;
+    } else if (tagRes.status === 404) {
+      const createRelRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
+        method: 'POST',
+        headers: { ...ghHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tag_name: gh.tag,
+          name: 'Media Assets Storage',
+          body: 'Permanent free asset storage for books, videos, and fonts.',
+          draft: false,
+          prerelease: false,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (createRelRes.ok) {
+        const rel: any = await createRelRes.json();
+        releaseId = rel?.id || null;
+      }
+    }
+    if (!releaseId) {
+      throw new Error('Could not resolve or create GitHub Release target');
+    }
+
+    const assetName = path.basename(sanitizeCloudMediaPath(src.folder, src.fileName));
+    const useStream = Boolean(directStream || !src.buffer);
+    const body = directStream ? (Readable.toWeb(directStream) as any) : buildUploadBody(src);
+    const fetchOpts: any = {
+      method: 'POST',
+      headers: {
+        ...ghHeaders,
+        'Content-Type': src.contentType,
+        'Content-Length': String(src.size),
+      },
+      body,
+      signal: AbortSignal.timeout(15 * 60 * 1000),
+    };
+    if (useStream) {
+      fetchOpts.duplex = 'half';
+    }
+
+    const assetRes = await fetch(
+      `https://uploads.github.com/repos/${gh.repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`,
+      fetchOpts
+    );
+    const assetJson: any = await assetRes.json().catch(() => ({}));
+    if (assetRes.ok && assetJson?.browser_download_url) {
+      return {
+        provider: 'github_releases',
+        url: assetJson.browser_download_url,
+        resource: `github/${assetName}`,
+      };
+    }
+    throw new Error(assetJson?.message || `GitHub Releases upload failed (${assetRes.status})`);
+  }
+
+  async function uploadToAppwriteCloud(src: CloudUploadSource): Promise<{ provider: 'appwrite'; url: string; resource: string }> {
+    const cfg = getAppwriteStorageConfig();
+    if (!cfg.enabled) throw new Error('Appwrite Cloud is not configured');
+
+    const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB required Appwrite chunk step
+    const safeFileName = path.basename(sanitizeCloudMediaPath(src.folder, src.fileName));
+    const endpoint = `${cfg.endpoint}/storage/buckets/${encodeURIComponent(cfg.bucketId)}/files`;
+    let uploadedFileId = '';
+
+    for (let offset = 0; offset < src.size; offset += CHUNK_SIZE) {
+      const end = Math.min(src.size, offset + CHUNK_SIZE);
+      const chunk = await readUploadSlice(src, offset, end);
+      const formData = new FormData();
+      if (offset === 0) {
+        formData.append('fileId', 'unique()');
+        formData.append('permissions[]', 'read("any")');
+      }
+      formData.append('file', new Blob([new Uint8Array(chunk)], { type: src.contentType }), safeFileName);
+
+      const headers: Record<string, string> = {
+        'X-Appwrite-Project': cfg.projectId,
+        'X-Appwrite-Key': cfg.apiKey,
+      };
+      if (src.size > CHUNK_SIZE) {
+        headers['Content-Range'] = `bytes ${offset}-${end - 1}/${src.size}`;
+      }
+      if (offset > 0 && uploadedFileId) {
+        headers['X-Appwrite-ID'] = uploadedFileId;
+      }
+
+      const upRes = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: formData,
+        signal: AbortSignal.timeout(180000),
+      });
+      const upJson: any = await upRes.json().catch(() => ({}));
+      if (!upRes.ok) {
+        throw new Error(upJson?.message || `Appwrite upload failed (${upRes.status})`);
+      }
+      if (upJson?.$id) {
+        uploadedFileId = String(upJson.$id);
+      }
+    }
+
+    if (!uploadedFileId) {
+      throw new Error('Appwrite upload succeeded without returning file $id');
+    }
+    const publicUrl = `${cfg.endpoint}/storage/buckets/${encodeURIComponent(cfg.bucketId)}/files/${encodeURIComponent(uploadedFileId)}/view?project=${encodeURIComponent(cfg.projectId)}`;
+    return { provider: 'appwrite', url: publicUrl, resource: `appwrite/${cfg.bucketId}/${uploadedFileId}` };
+  }
+
+  async function uploadToMegaNz(src: CloudUploadSource): Promise<{ provider: 'mega'; url: string; resource: string }> {
+    const cfg = getMegaStorageConfig();
+    if (!cfg.enabled) throw new Error('Mega.nz is not configured');
+
+    const safeFileName = path.basename(sanitizeCloudMediaPath(src.folder, src.fileName));
+    const storage = new MegaStorage({
+      email: cfg.email,
+      password: cfg.password,
+      autoload: true,
+      autologin: true,
+    });
+    try {
+      await Promise.race([
+        storage.ready,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Mega.nz login timed out')), 30000)),
+      ]);
+      const dataStream = src.buffer ? src.buffer : fs.createReadStream(src.filePath!);
+      const uploadTask = storage.upload({ name: safeFileName, size: src.size }, dataStream as any);
+      const uploadedNode = await Promise.race([
+        uploadTask.complete,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Mega.nz upload timed out')), 15 * 60 * 1000)),
+      ]);
+      const publicUrl = await uploadedNode.link({ noKey: false });
+      if (!publicUrl) {
+        throw new Error('Mega.nz did not return a share link');
+      }
+      return { provider: 'mega', url: String(publicUrl), resource: `mega/${safeFileName}` };
+    } finally {
+      try {
+        storage.close();
+      } catch {}
+    }
+  }
+
+  async function uploadToSupabaseServerSide(src: CloudUploadSource): Promise<{ provider: 'supabase'; url: string; resource: string }> {
+    if (src.size > 50 * 1024 * 1024) {
+      throw new Error('File exceeds Supabase single-object 50 MB limit');
+    }
+    await ensureSupabasePublicBucket();
+    const supa = getSupabaseStorageConfig();
+    const objectPath = sanitizeCloudMediaPath(src.folder, src.fileName);
+    const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+    const fetchOpts: any = {
+      method: 'POST',
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        'Content-Type': src.contentType,
+        'Content-Length': String(src.size),
+        'x-upsert': 'true',
+      },
+      body: buildUploadBody(src),
+      signal: AbortSignal.timeout(180000),
+    };
+    if (!src.buffer) {
+      fetchOpts.duplex = 'half';
+    }
+    const upRes = await fetch(`${supa.url}/storage/v1/object/${encodeURIComponent(supa.bucket)}/${encodedPath}`, fetchOpts);
+    if (!upRes.ok) {
+      const errTxt = await upRes.text().catch(() => '');
+      throw new Error(`Supabase upload failed (${upRes.status}): ${errTxt.slice(0, 140)}`);
+    }
+    const publicUrl = `${supa.url}/storage/v1/object/public/${encodeURIComponent(supa.bucket)}/${encodedPath}`;
+    return { provider: 'supabase', url: publicUrl, resource: `supabase/${objectPath}` };
+  }
+
+  async function dispatchCloudUpload(
+    src: CloudUploadSource,
+    requestedProvider: string
+  ): Promise<{ provider: string; url: string; resource: string }> {
+    const archive = getArchiveStorageConfig();
+    const gh = getGithubStorageConfig();
+    const appwrite = getAppwriteStorageConfig();
+    const mega = getMegaStorageConfig();
+    const supa = getSupabaseStorageConfig();
+
+    const orderedCandidates: Array<{ id: string; enabled: boolean; run: () => Promise<{ provider: string; url: string; resource: string }> }> =
+      requestedProvider !== 'auto'
+        ? [
+            { id: 'archive_org', enabled: archive.enabled, run: () => uploadToArchiveOrg(src) },
+            { id: 'github_releases', enabled: gh.enabled, run: () => uploadToGithubReleases(src) },
+            { id: 'appwrite', enabled: appwrite.enabled, run: () => uploadToAppwriteCloud(src) },
+            { id: 'mega', enabled: mega.enabled, run: () => uploadToMegaNz(src) },
+            { id: 'supabase', enabled: supa.enabled, run: () => uploadToSupabaseServerSide(src) },
+          ].filter((c) => c.id === requestedProvider)
+        : [
+            { id: 'archive_org', enabled: archive.enabled, run: () => uploadToArchiveOrg(src) },
+            { id: 'github_releases', enabled: gh.enabled, run: () => uploadToGithubReleases(src) },
+            { id: 'appwrite', enabled: appwrite.enabled, run: () => uploadToAppwriteCloud(src) },
+            { id: 'supabase', enabled: supa.enabled && src.size <= 50 * 1024 * 1024, run: () => uploadToSupabaseServerSide(src) },
+            { id: 'mega', enabled: mega.enabled, run: () => uploadToMegaNz(src) },
+          ];
+
+    const active = orderedCandidates.filter((c) => c.enabled);
+    if (active.length === 0) {
+      const msg =
+        requestedProvider !== 'auto'
+          ? `Selected storage provider (${requestedProvider}) is not configured on the server.`
+          : 'No free cloud media provider is configured (ARCHIVE_S3_ACCESS_KEY/SECRET_KEY, GITHUB_STORAGE_TOKEN/REPO, APPWRITE_*, MEGA_*, or SUPABASE_*).';
+      const err: any = new Error(msg);
+      err.status = 503;
+      throw err;
+    }
+
+    let lastErr: any = null;
+    for (const candidate of active) {
+      try {
+        return await candidate.run();
+      } catch (err: any) {
+        lastErr = err;
+        if (requestedProvider !== 'auto') throw err;
+      }
+    }
+    throw lastErr || new Error('All configured cloud storage uploads failed');
+  }
+
+  app.get('/api/storage/status', (_req, res) => {
+    const archive = getArchiveStorageConfig();
+    const gh = getGithubStorageConfig();
+    const appwrite = getAppwriteStorageConfig();
+    const mega = getMegaStorageConfig();
+    const supa = getSupabaseStorageConfig();
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       ok: true,
       providers: {
-        supabase: supa.enabled,
+        archiveOrg: archive.enabled,
         githubReleases: gh.enabled,
+        appwrite: appwrite.enabled,
+        mega: mega.enabled,
+        supabase: supa.enabled,
         persistentDisk: Boolean(persistentDataRoot),
         firestoreChunks: true,
       },
       limits: {
+        archiveMaxBytes: 1900 * 1024 * 1024,
+        githubMaxBytes: 1900 * 1024 * 1024,
+        appwriteMaxBytes: 1900 * 1024 * 1024,
+        megaMaxBytes: 1900 * 1024 * 1024,
         supabaseMaxBytes: 50 * 1024 * 1024,
         supabaseMultipartMaxBytes: 500 * 1024 * 1024,
-        githubMaxBytes: 500 * 1024 * 1024,
         firestoreChunkMaxBytes: 15 * 1024 * 1024,
       },
     });
@@ -2321,11 +2563,15 @@ async function startServer() {
     }
   });
 
-  // Server-proxied media upload (supports GitHub Releases up to 100 MB or Supabase up to 50 MB)
+  // Server-proxied buffered media upload (<= 100 MB) routing across Archive.org / GitHub / Appwrite / Supabase / Mega
   app.post('/api/upload-media', express.raw({ type: '*/*', limit: '105mb' }), async (req, res) => {
     const ip = getClientIp(req);
     if (!isAdminRequest(req)) {
       return res.status(401).json({ ok: false, error: 'Admin authentication required to upload media.' });
+    }
+    const requestedProvider = String(req.query.provider || 'auto').trim().toLowerCase();
+    if (!ALLOWED_CLOUD_PROVIDERS.has(requestedProvider)) {
+      return res.status(400).json({ ok: false, error: 'Invalid cloud storage provider.' });
     }
     const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
     if (buf.length === 0) {
@@ -2335,108 +2581,43 @@ async function startServer() {
     const folder = String(req.query.folder || 'media');
     const contentType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
 
-    const supa = getSupabaseStorageConfig();
-    const gh = getGithubStorageConfig();
-
-    // 1. Prefer Supabase Storage for files <= 50 MB
-    if (supa.enabled && buf.length <= 50 * 1024 * 1024) {
-      try {
-        await ensureSupabasePublicBucket();
-        const objectPath = sanitizeCloudMediaPath(folder, fileName);
-        const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
-        const upRes = await fetch(`${supa.url}/storage/v1/object/${encodeURIComponent(supa.bucket)}/${encodedPath}`, {
-          method: 'POST',
-          headers: {
-            apikey: supa.serviceKey,
-            Authorization: `Bearer ${supa.serviceKey}`,
-            'Content-Type': contentType,
-            'x-upsert': 'true',
-          },
-          body: new Uint8Array(buf),
-          signal: AbortSignal.timeout(120000),
-        });
-        if (upRes.ok) {
-          const publicUrl = `${supa.url}/storage/v1/object/public/${encodeURIComponent(supa.bucket)}/${encodedPath}`;
-          logAuditEvent({ event: 'cloud_media_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `supabase/${objectPath}`, ip, details: { size: buf.length } });
-          return res.json({ ok: true, provider: 'supabase', file_url: publicUrl, url: publicUrl, size: buf.length });
-        }
-      } catch {}
+    try {
+      const uploaded = await dispatchCloudUpload(
+        { buffer: buf, size: buf.length, fileName, folder, contentType },
+        requestedProvider
+      );
+      logAuditEvent({
+        event: 'cloud_media_upload',
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: uploaded.resource,
+        ip,
+        details: { size: buf.length, provider: uploaded.provider },
+      });
+      return res.json({
+        ok: true,
+        provider: uploaded.provider,
+        file_url: uploaded.url,
+        url: uploaded.url,
+        size: buf.length,
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 502).json({
+        ok: false,
+        error: err?.message || 'Cloud media upload failed',
+      });
     }
-
-    // 2. Fallback / large files: GitHub Releases permanent CDN (free up to 2 GB per asset, 100 MB via proxy)
-    if (gh.enabled) {
-      try {
-        const ghHeaders = {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${gh.token}`,
-          'User-Agent': 'dar-al-tawhid-server',
-        };
-        let releaseId: number | null = null;
-        const tagRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`, { headers: ghHeaders });
-        if (tagRes.ok) {
-          const rel: any = await tagRes.json();
-          releaseId = rel?.id || null;
-        } else if (tagRes.status === 404) {
-          const createRelRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
-            method: 'POST',
-            headers: { ...ghHeaders, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              tag_name: gh.tag,
-              name: 'Media Assets Storage',
-              body: 'Permanent free asset storage for books, videos, and fonts.',
-              draft: false,
-              prerelease: false,
-            }),
-          });
-          if (createRelRes.ok) {
-            const rel: any = await createRelRes.json();
-            releaseId = rel?.id || null;
-          }
-        }
-        if (releaseId) {
-          const assetName = path.basename(sanitizeCloudMediaPath(folder, fileName));
-          const assetRes = await fetch(
-            `https://uploads.github.com/repos/${gh.repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`,
-            {
-              method: 'POST',
-              headers: {
-                ...ghHeaders,
-                'Content-Type': contentType,
-              },
-              body: new Uint8Array(buf),
-              signal: AbortSignal.timeout(180000),
-            }
-          );
-          const assetJson: any = await assetRes.json().catch(() => ({}));
-          if (assetRes.ok && assetJson?.browser_download_url) {
-            logAuditEvent({ event: 'cloud_media_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `github/${assetName}`, ip, details: { size: buf.length } });
-            return res.json({
-              ok: true,
-              provider: 'github_releases',
-              file_url: assetJson.browser_download_url,
-              url: assetJson.browser_download_url,
-              size: buf.length,
-            });
-          }
-        }
-      } catch {}
-    }
-
-    return res.status(503).json({
-      ok: false,
-      error: 'No permanent cloud media provider is configured (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or GITHUB_STORAGE_TOKEN + GITHUB_STORAGE_REPO).',
-    });
   });
 
-  // Zero-RAM streaming upload endpoint for massive books/videos (>50MB to 1.5GB) via GitHub Releases
+  // Streaming upload endpoint for massive books/videos (>50MB to 1.9GB) across Archive.org / GitHub Releases / Appwrite / Mega
   app.post('/api/upload-media-stream', async (req, res) => {
     const ip = getClientIp(req);
     if (!isAdminRequest(req)) {
       return res.status(401).json({ ok: false, error: 'Admin authentication required to upload large media.' });
     }
-    const gh = getGithubStorageConfig();
-    if (!gh.enabled) {
-      return res.status(503).json({ ok: false, error: 'GitHub Releases storage is not configured on the server.' });
+    const requestedProvider = String(req.query.provider || 'auto').trim().toLowerCase();
+    if (!ALLOWED_CLOUD_PROVIDERS.has(requestedProvider)) {
+      return res.status(400).json({ ok: false, error: 'Invalid cloud storage provider.' });
     }
     const contentLength = Number(req.headers['x-file-size'] || req.headers['content-length'] || 0);
     if (!Number.isFinite(contentLength) || contentLength <= 0 || contentLength > 1900 * 1024 * 1024) {
@@ -2446,69 +2627,92 @@ async function startServer() {
     const folder = String(req.query.folder || 'media');
     const contentType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
 
-    try {
-      const ghHeaders = {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${gh.token}`,
-        'User-Agent': 'dar-al-tawhid-server',
-      };
-      let releaseId: number | null = null;
-      const tagRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`, { headers: ghHeaders });
-      if (tagRes.ok) {
-        const rel: any = await tagRes.json();
-        releaseId = rel?.id || null;
-      } else if (tagRes.status === 404) {
-        const createRelRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
-          method: 'POST',
-          headers: { ...ghHeaders, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tag_name: gh.tag,
-            name: 'Media Assets Storage',
-            body: 'Permanent free asset storage for large books, videos, and fonts.',
-            draft: false,
-            prerelease: false,
-          }),
+    const archive = getArchiveStorageConfig();
+    const gh = getGithubStorageConfig();
+    const appwrite = getAppwriteStorageConfig();
+    const mega = getMegaStorageConfig();
+    const supa = getSupabaseStorageConfig();
+
+    const canZeroRamGithubDirect =
+      gh.enabled &&
+      (requestedProvider === 'github_releases' ||
+        (requestedProvider === 'auto' && !archive.enabled && !appwrite.enabled && !mega.enabled && (!supa.enabled || contentLength > 50 * 1024 * 1024)));
+
+    if (canZeroRamGithubDirect) {
+      try {
+        const uploaded = await uploadToGithubReleases(
+          { size: contentLength, fileName, folder, contentType },
+          req
+        );
+        logAuditEvent({
+          event: 'cloud_media_stream_upload',
+          actor: extractVerifiedEmailFromRequest(req) || 'admin',
+          outcome: 'success',
+          resource: uploaded.resource,
+          ip,
+          details: { size: contentLength, provider: uploaded.provider },
         });
-        if (createRelRes.ok) {
-          const rel: any = await createRelRes.json();
-          releaseId = rel?.id || null;
-        }
-      }
-      if (!releaseId) {
-        return res.status(502).json({ ok: false, error: 'Could not resolve or create GitHub Release target.' });
-      }
-      const assetName = path.basename(sanitizeCloudMediaPath(folder, fileName));
-      const assetRes = await fetch(
-        `https://uploads.github.com/repos/${gh.repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`,
-        {
-          method: 'POST',
-          headers: {
-            ...ghHeaders,
-            'Content-Type': contentType,
-            'Content-Length': String(contentLength),
-          },
-          body: Readable.toWeb(req) as any,
-          duplex: 'half',
-          signal: AbortSignal.timeout(15 * 60 * 1000),
-        } as any
-      );
-      const assetJson: any = await assetRes.json().catch(() => ({}));
-      if (assetRes.ok && assetJson?.browser_download_url) {
-        logAuditEvent({ event: 'cloud_media_stream_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'success', resource: `github/${assetName}`, ip, details: { size: contentLength } });
         return res.json({
           ok: true,
-          provider: 'github_releases',
-          file_url: assetJson.browser_download_url,
-          url: assetJson.browser_download_url,
+          provider: uploaded.provider,
+          file_url: uploaded.url,
+          url: uploaded.url,
           size: contentLength,
         });
+      } catch (err: any) {
+        return res.status(502).json({ ok: false, error: err?.message || 'GitHub Releases streaming upload failed' });
       }
-      return res.status(assetRes.status || 502).json({
-        ok: false,
-        error: assetJson?.message || `GitHub Releases streaming upload failed (${assetRes.status})`,
+    }
+
+    const tmpUploadPath = path.join('/tmp', `dar_cloud_upload_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`);
+    try {
+      let receivedBytes = 0;
+      const maxAllowed = 1900 * 1024 * 1024;
+      await new Promise<void>((resolve, reject) => {
+        const ws = fs.createWriteStream(tmpUploadPath);
+        req.on('data', (chunk: Buffer) => {
+          receivedBytes += chunk.length;
+          if (receivedBytes > maxAllowed) {
+            req.destroy(new Error('Upload exceeds 1.9 GB limit'));
+            ws.destroy();
+          }
+        });
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        req.on('error', reject);
+        req.pipe(ws);
+      });
+
+      if (receivedBytes === 0) {
+        return res.status(400).json({ ok: false, error: 'Empty upload stream.' });
+      }
+
+      const uploaded = await dispatchCloudUpload(
+        { filePath: tmpUploadPath, size: receivedBytes, fileName, folder, contentType },
+        requestedProvider
+      );
+      logAuditEvent({
+        event: 'cloud_media_stream_upload',
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: uploaded.resource,
+        ip,
+        details: { size: receivedBytes, provider: uploaded.provider },
+      });
+      return res.json({
+        ok: true,
+        provider: uploaded.provider,
+        file_url: uploaded.url,
+        url: uploaded.url,
+        size: receivedBytes,
       });
     } catch (err: any) {
-      return res.status(500).json({ ok: false, error: err?.message || 'Streaming cloud upload failed' });
+      return res.status(err?.status || 500).json({
+        ok: false,
+        error: err?.message || 'Streaming cloud upload failed',
+      });
+    } finally {
+      await fs.promises.unlink(tmpUploadPath).catch(() => {});
     }
   });
 
@@ -2652,7 +2856,18 @@ async function startServer() {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
-            res.write(Buffer.from(value));
+            if (!res.write(Buffer.from(value))) {
+              await new Promise<void>((resolve) => {
+                const cleanup = () => {
+                  res.off('drain', onDrain);
+                  res.off('close', onClose);
+                };
+                const onDrain = () => { cleanup(); resolve(); };
+                const onClose = () => { cleanup(); resolve(); };
+                res.once('drain', onDrain);
+                res.once('close', onClose);
+              });
+            }
           }
         }
       }
@@ -2788,109 +3003,25 @@ async function startServer() {
             res.status(206);
             res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
             res.setHeader('Content-Length', String(end - start + 1));
-            return fs.createReadStream(targetPath, { start, end }).pipe(res);
+            const rangeStream = fs.createReadStream(targetPath, { start, end });
+            rangeStream.on('error', () => {
+              if (!res.headersSent) res.status(404).end();
+              else res.end();
+            });
+            return rangeStream.pipe(res);
           }
         }
       }
 
       res.setHeader('Content-Length', String(fileSize));
-      return fs.createReadStream(targetPath).pipe(res);
-    } catch (e: any) {
-      return res.status(500).json({ error: e?.message || 'Failed to read PDF' });
-    }
-  });
-
-  // Proxy download endpoint for saving videos offline into IndexedDB
-  app.get('/api/youtube-download', async (req, res) => {
-    if (!checkProxyRateLimit(getClientIp(req), 30)) {
-      return res.status(429).json({ success: false, error: 'Too many requests. Please slow down.' });
-    }
-    const rawId = ((req.query.id as string) || (req.query.url as string) || '').trim();
-    const directUrl = ((req.query.directUrl as string) || '').trim();
-
-    let targetStreamUrl = '';
-    let mimeType = 'video/mp4';
-
-    if (directUrl && isAllowedVideoStreamUrl(directUrl)) {
-      targetStreamUrl = directUrl;
-    } else if (directUrl) {
-      return res.status(400).json({ success: false, error: 'Disallowed direct video stream URL' });
-    } else {
-      const videoId = extractYoutubeVideoId(rawId);
-      if (!videoId) {
-        return res.status(400).json({ success: false, error: 'Valid video ID or URL required' });
-      }
-      const resolved = await resolveYoutubeMp4Stream(videoId);
-      if (!resolved?.streamUrl) {
-        return res.status(404).json({ success: false, error: 'Unable to resolve direct video stream' });
-      }
-      targetStreamUrl = resolved.streamUrl;
-      mimeType = resolved.mimeType || 'video/mp4';
-    }
-
-    try {
-      const headers: Record<string, string> = {
-        'User-Agent': 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-        'Accept': '*/*',
-      };
-      if (req.headers.range) {
-        headers['Range'] = req.headers.range;
-      }
-
-      const MAX_VIDEO_DOWNLOAD_BYTES = 250 * 1024 * 1024; // 250 MB safety cap
-      const upstream = await fetchSafeExternal(targetStreamUrl, { headers }, 2, 30000);
-      if (!upstream.ok && upstream.status !== 206) {
-        return res.status(upstream.status).json({ success: false, error: 'Upstream video stream error' });
-      }
-      const upstreamLen = Number(upstream.headers.get('content-length') || '0');
-      if (upstreamLen > MAX_VIDEO_DOWNLOAD_BYTES) {
-        return res.status(413).json({ success: false, error: 'Video exceeds maximum download size limit' });
-      }
-
-      res.status(upstream.status);
-      res.setHeader('Content-Type', upstream.headers.get('content-type') || mimeType);
-      res.setHeader('Accept-Ranges', 'bytes');
-      const len = upstream.headers.get('content-length');
-      if (len) res.setHeader('Content-Length', len);
-      const range = upstream.headers.get('content-range');
-      if (range) res.setHeader('Content-Range', range);
-
-      if (!upstream.body) {
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        if (buf.length > MAX_VIDEO_DOWNLOAD_BYTES) {
-          return res.status(413).end();
-        }
-        return res.end(buf);
-      }
-
-      const reader = upstream.body.getReader();
-      let streamedBytes = 0;
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          try {
-            reader.cancel();
-          } catch {}
-        }
+      const fullStream = fs.createReadStream(targetPath);
+      fullStream.on('error', () => {
+        if (!res.headersSent) res.status(404).end();
+        else res.end();
       });
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          streamedBytes += value.byteLength;
-          if (streamedBytes > MAX_VIDEO_DOWNLOAD_BYTES) {
-            try { await reader.cancel(); } catch {}
-            break;
-          }
-          res.write(Buffer.from(value));
-        }
-      }
-      return res.end();
-    } catch (err: any) {
-      if (!res.headersSent) {
-        return res.status(500).json({ success: false, error: err?.message || 'Download stream failed' });
-      }
-      return res.end();
+      return fullStream.pipe(res);
+    } catch {
+      return res.status(500).json({ error: 'Failed to read PDF' });
     }
   });
 
@@ -2921,9 +3052,10 @@ async function startServer() {
       if (!response.ok) {
         return res.status(response.status).send('Failed to fetch image');
       }
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (!contentType.startsWith('image/')) {
-        return res.status(400).send('Invalid image content type');
+      const contentType = (response.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+      const SAFE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon']);
+      if (!SAFE_IMAGE_TYPES.has(contentType)) {
+        return res.status(400).send('Invalid or unsupported image content type');
       }
       const contentLen = Number(response.headers.get('content-length') || '0');
       if (contentLen > MAX_PROXY_IMAGE_BYTES) {
@@ -2953,6 +3085,7 @@ async function startServer() {
         chunks.push(buf);
       }
       res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       return res.send(Buffer.concat(chunks));
     } catch (err: any) {
@@ -3203,15 +3336,326 @@ async function startServer() {
     return slice.includes(Buffer.from('%PDF-'));
   }
 
+  // Serve bundled pdfjs-dist cmaps and standard_fonts locally so Arabic/Unicode fonts never stall on external CDNs
+  const pdfjsPkgDir = path.join(__dirname, 'node_modules', 'pdfjs-dist');
+  for (const subDir of ['cmaps', 'standard_fonts']) {
+    const fullSubDir = path.join(pdfjsPkgDir, subDir);
+    if (fs.existsSync(fullSubDir)) {
+      app.use(
+        `/pdfjs/${subDir}`,
+        express.static(fullSubDir, {
+          maxAge: '30d',
+          immutable: true,
+        })
+      );
+    }
+  }
+
+  const PROXY_PDF_DISK_CACHE_DIR = path.join('/tmp', 'dar_proxy_pdf_cache');
+  const MAX_PROXY_DISK_CACHE_BYTES = 500 * 1024 * 1024; // 500 MB LRU disk cache for proxied books
+  const MAX_WARMABLE_PDF_BYTES = 150 * 1024 * 1024; // Only persist external books <= 150 MB to tmp disk
+  try {
+    if (!fs.existsSync(PROXY_PDF_DISK_CACHE_DIR)) {
+      fs.mkdirSync(PROXY_PDF_DISK_CACHE_DIR, { recursive: true });
+    }
+  } catch {}
+
+  const isMegaNzUrl = (rawUrl: string): boolean => {
+    try {
+      const u = new URL(String(rawUrl || '').trim());
+      const h = u.hostname.toLowerCase();
+      return (
+        (h === 'mega.nz' || h.endsWith('.mega.nz') || h === 'mega.co.nz' || h.endsWith('.mega.co.nz') || h === 'mega.io' || h.endsWith('.mega.io')) &&
+        (u.pathname.includes('/file/') || u.hash.startsWith('#!') || u.pathname.includes('#!'))
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const canonicalizeProxyPdfUrl = (rawUrl: string): string => {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return '';
+    if (isGoogleDriveUrl(trimmed)) {
+      const fileId = extractGoogleDriveFileId(trimmed);
+      if (fileId && !trimmed.includes('/export?format=pdf')) {
+        let resourceKey = '';
+        try {
+          resourceKey = new URL(trimmed).searchParams.get('resourcekey') || '';
+        } catch {}
+        return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t${resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : ''}`;
+      }
+    }
+    return trimmed;
+  };
+
+  const getProxyDiskCachePath = (canonicalUrl: string): string => {
+    const hash = crypto.createHash('sha256').update(canonicalUrl).digest('hex');
+    return path.join(PROXY_PDF_DISK_CACHE_DIR, `${hash}.pdf`);
+  };
+
+  const pruneProxyDiskCacheIfNeeded = async (protectPath?: string) => {
+    try {
+      const entries = await fs.promises.readdir(PROXY_PDF_DISK_CACHE_DIR);
+      const stats: Array<{ fullPath: string; size: number; mtimeMs: number }> = [];
+      let totalSize = 0;
+      const now = Date.now();
+      for (const name of entries) {
+        const fullPath = path.join(PROXY_PDF_DISK_CACHE_DIR, name);
+        try {
+          const st = await fs.promises.stat(fullPath);
+          if (!st.isFile()) continue;
+          // Clean up stale abandoned .tmp files (> 10 min old)
+          if (name.endsWith('.tmp') && now - st.mtimeMs > 10 * 60 * 1000) {
+            await fs.promises.unlink(fullPath).catch(() => {});
+            continue;
+          }
+          if (!name.endsWith('.pdf')) continue;
+          totalSize += st.size;
+          stats.push({ fullPath, size: st.size, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+      if (totalSize <= MAX_PROXY_DISK_CACHE_BYTES) return;
+      stats.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const item of stats) {
+        if (totalSize <= MAX_PROXY_DISK_CACHE_BYTES * 0.85) break;
+        if (protectPath && item.fullPath === protectPath) continue;
+        await fs.promises.unlink(item.fullPath).catch(() => {});
+        totalSize -= item.size;
+      }
+    } catch {}
+  };
+
+  const inFlightDiskWarms = new Map<string, Promise<string | null>>();
+
+  const warmExternalPdfToDisk = (rawUrl: string): Promise<string | null> => {
+    const canonical = canonicalizeProxyPdfUrl(rawUrl);
+    if (!canonical || !isSafeExternalUrl(canonical)) return Promise.resolve(null);
+    const cachePath = getProxyDiskCachePath(canonical);
+    try {
+      if (fs.existsSync(cachePath)) {
+        const st = fs.statSync(cachePath);
+        if (st.isFile() && st.size > 64) {
+          return Promise.resolve(cachePath);
+        }
+      }
+    } catch {}
+    const existing = inFlightDiskWarms.get(canonical);
+    if (existing) return existing;
+
+    const job = (async (): Promise<string | null> => {
+      const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        const { upstream, errorCode } = await openExternalPdfStream(canonical, 'GET');
+        if (errorCode || !upstream.ok) {
+          try { await upstream.body?.cancel(); } catch {}
+          return null;
+        }
+        const ct = (upstream.headers.get('content-type') || 'application/pdf').toLowerCase();
+        if (isDisallowedNonPdfContentType(ct)) {
+          try { await upstream.body?.cancel(); } catch {}
+          return null;
+        }
+        const expectedLen = Number(upstream.headers.get('content-length') || '0');
+        if (expectedLen > MAX_WARMABLE_PDF_BYTES) {
+          try { await upstream.body?.cancel(); } catch {}
+          return null;
+        }
+        if (!upstream.body) {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.length < 64 || buf.length > MAX_WARMABLE_PDF_BYTES || !hasPdfSignature(buf)) {
+            return null;
+          }
+          await fs.promises.writeFile(tmpPath, buf);
+          await fs.promises.rename(tmpPath, cachePath);
+          void pruneProxyDiskCacheIfNeeded(cachePath);
+          return cachePath;
+        }
+        const reader = upstream.body.getReader();
+        const ws = fs.createWriteStream(tmpPath);
+        let written = 0;
+        let firstValidated = false;
+        const headChunks: Buffer[] = [];
+        let headLen = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const buf = Buffer.from(value);
+            written += buf.length;
+            if (written > MAX_WARMABLE_PDF_BYTES) {
+              throw new Error('Exceeds warmable limit');
+            }
+            if (!firstValidated) {
+              headChunks.push(buf);
+              headLen += buf.length;
+              if (headLen >= 512) {
+                const head = Buffer.concat(headChunks);
+                if (!hasPdfSignature(head) && !ct.includes('application/pdf')) {
+                  throw new Error('Not a PDF');
+                }
+                firstValidated = true;
+              }
+            }
+            if (!ws.write(buf)) {
+              await new Promise<void>((resolve) => ws.once('drain', resolve));
+            }
+          }
+          await new Promise<void>((resolve, reject) => {
+            ws.end(() => resolve());
+            ws.on('error', reject);
+          });
+          if (!firstValidated && headLen > 0) {
+            const head = Buffer.concat(headChunks);
+            if (!hasPdfSignature(head) && !ct.includes('application/pdf')) {
+              throw new Error('Not a PDF');
+            }
+          }
+          if (written < 64 || (expectedLen > 0 && written !== expectedLen)) {
+            throw new Error('Incomplete warm download');
+          }
+          await fs.promises.rename(tmpPath, cachePath);
+          void pruneProxyDiskCacheIfNeeded(cachePath);
+          return cachePath;
+        } catch (err) {
+          try { await reader.cancel(); } catch {}
+          try { ws.destroy(); } catch {}
+          await fs.promises.unlink(tmpPath).catch(() => {});
+          return null;
+        }
+      } catch {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        return null;
+      } finally {
+        inFlightDiskWarms.delete(canonical);
+      }
+    })();
+
+    inFlightDiskWarms.set(canonical, job);
+    return job;
+  };
+
+  const warmMegaFileToDisk = (rawUrl: string): Promise<string | null> => {
+    const canonical = String(rawUrl || '').trim();
+    if (!canonical || !isMegaNzUrl(canonical)) return Promise.resolve(null);
+    const cachePath = getProxyDiskCachePath(canonical);
+    try {
+      if (fs.existsSync(cachePath)) {
+        const st = fs.statSync(cachePath);
+        if (st.isFile() && st.size > 64) {
+          return Promise.resolve(cachePath);
+        }
+      }
+    } catch {}
+    const existing = inFlightDiskWarms.get(canonical);
+    if (existing) return existing;
+
+    const job = (async (): Promise<string | null> => {
+      const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        const mFile = MegaFile.fromURL(canonical);
+        await Promise.race([
+          mFile.loadAttributes(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Mega attribute load timeout')), 20000)),
+        ]);
+        const expectedLen = Number(mFile.size || 0);
+        if (mFile.directory || expectedLen < 64 || expectedLen > MAX_PROXY_PDF_BYTES) {
+          return null;
+        }
+        const dlStream = mFile.download({ maxConnections: 2 });
+        const ws = fs.createWriteStream(tmpPath);
+        let written = 0;
+        let firstValidated = false;
+        const headChunks: Buffer[] = [];
+        let headLen = 0;
+
+        await new Promise<void>((resolve, reject) => {
+          dlStream.on('data', (chunk: Buffer) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            written += buf.length;
+            if (written > MAX_PROXY_PDF_BYTES) {
+              dlStream.destroy(new Error('Mega PDF exceeds limit'));
+              ws.destroy();
+              return;
+            }
+            if (!firstValidated) {
+              headChunks.push(buf);
+              headLen += buf.length;
+              if (headLen >= 512) {
+                const head = Buffer.concat(headChunks);
+                if (!hasPdfSignature(head)) {
+                  dlStream.destroy(new Error('Not a PDF file'));
+                  ws.destroy();
+                  return;
+                }
+                firstValidated = true;
+              }
+            }
+            ws.write(buf);
+          });
+          dlStream.on('end', () => ws.end());
+          dlStream.on('error', (e: any) => {
+            ws.destroy();
+            reject(e);
+          });
+          ws.on('finish', resolve);
+          ws.on('error', reject);
+        });
+
+        if (!firstValidated && headLen > 0) {
+          const head = Buffer.concat(headChunks);
+          if (!hasPdfSignature(head)) {
+            throw new Error('Not a PDF file');
+          }
+        }
+        if (written < 64 || (expectedLen > 0 && written !== expectedLen)) {
+          throw new Error('Incomplete Mega PDF download');
+        }
+        await fs.promises.rename(tmpPath, cachePath);
+        void pruneProxyDiskCacheIfNeeded(cachePath);
+        return cachePath;
+      } catch {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        return null;
+      } finally {
+        inFlightDiskWarms.delete(canonical);
+      }
+    })();
+
+    inFlightDiskWarms.set(canonical, job);
+    return job;
+  };
+
   app.head('/api/proxy-pdf', async (req, res) => {
     if (!checkProxyRateLimit(getClientIp(req), 400)) {
       return res.status(429).end();
     }
-    const pdfUrl = (req.query.url as string || '').trim();
-    if (!pdfUrl || !isSafeExternalUrl(pdfUrl)) {
+    const rawPdfUrl = (req.query.url as string || '').trim();
+    if (!rawPdfUrl || !isSafeExternalUrl(rawPdfUrl)) {
       return res.status(400).end();
     }
+    const pdfUrl = canonicalizeProxyPdfUrl(rawPdfUrl);
     try {
+      // Fast local SSD disk cache hit (< 1ms)
+      let diskPath = getProxyDiskCachePath(pdfUrl);
+      if (!fs.existsSync(diskPath) && isMegaNzUrl(pdfUrl)) {
+        const warmed = await warmMegaFileToDisk(pdfUrl);
+        if (!warmed) return res.status(502).end();
+        diskPath = warmed;
+      }
+      if (fs.existsSync(diskPath)) {
+        const stat = fs.statSync(diskPath);
+        if (stat.isFile() && stat.size > 64) {
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Length', String(stat.size));
+          return res.status(200).end();
+        }
+      }
+
       let result = await openExternalPdfStream(pdfUrl, 'HEAD');
       if (result.errorCode === 'DRIVE_NOT_PUBLIC') {
         res.setHeader('X-Proxy-Error-Code', 'DRIVE_NOT_PUBLIC');
@@ -3241,6 +3685,9 @@ async function startServer() {
       if (cl > MAX_PROXY_PDF_BYTES) {
         return res.status(413).end();
       }
+      if (cl > 0 && cl <= MAX_WARMABLE_PDF_BYTES) {
+        void warmExternalPdfToDisk(pdfUrl);
+      }
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -3253,45 +3700,315 @@ async function startServer() {
     }
   });
 
+  const pdfChunkCache = new Map<string, { url: string; start: number; end: number; total: number; buf: Buffer; acceptRanges: string; expiresAt: number }>();
+  const inFlightPdfRanges = new Map<string, Promise<{ buf: Buffer; start: number; end: number; total: number; acceptRanges: string } | null>>();
+  let pdfChunkCacheBytes = 0;
+  const MAX_PDF_CHUNK_CACHE_BYTES = 48 * 1024 * 1024;
+  const MAX_SINGLE_CACHED_CHUNK_BYTES = 2 * 1024 * 1024;
+
+  const parseContentRangeBounds = (header: string | null): { start: number; end: number; total: number } | null => {
+    if (!header) return null;
+    const m = header.match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+    if (!m) return null;
+    const start = Number(m[1]);
+    const end = Number(m[2]);
+    const total = Number(m[3]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(total) || end < start || total <= 0) {
+      return null;
+    }
+    return { start, end, total };
+  };
+
+  const parseRequestRangeBounds = (rangeHeader: string | undefined): { start: number; end: number } | null => {
+    if (!rangeHeader) return null;
+    const m = rangeHeader.match(/^bytes=(\d+)-(\d+)$/i);
+    if (!m) return null;
+    const start = Number(m[1]);
+    const end = Number(m[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+    return { start, end };
+  };
+
+  const putPdfChunkCache = (key: string, entry: { url: string; start: number; end: number; total: number; buf: Buffer; acceptRanges: string; expiresAt: number }) => {
+    if (!entry.buf || entry.buf.length === 0 || entry.buf.length > MAX_SINGLE_CACHED_CHUNK_BYTES) return;
+    const existing = pdfChunkCache.get(key);
+    if (existing) {
+      pdfChunkCacheBytes -= existing.buf.length;
+      pdfChunkCache.delete(key);
+    }
+    while (pdfChunkCacheBytes + entry.buf.length > MAX_PDF_CHUNK_CACHE_BYTES && pdfChunkCache.size > 0) {
+      const oldestKey = pdfChunkCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = pdfChunkCache.get(oldestKey);
+      if (oldest) pdfChunkCacheBytes -= oldest.buf.length;
+      pdfChunkCache.delete(oldestKey);
+    }
+    pdfChunkCache.set(key, entry);
+    pdfChunkCacheBytes += entry.buf.length;
+  };
+
+  const findCachedSubRange = (url: string, reqRange: string | undefined) => {
+    const parsed = parseRequestRangeBounds(reqRange);
+    if (!parsed) return null;
+    const now = Date.now();
+    for (const [key, entry] of pdfChunkCache.entries()) {
+      if (entry.expiresAt <= now) {
+        pdfChunkCacheBytes -= entry.buf.length;
+        pdfChunkCache.delete(key);
+        continue;
+      }
+      if (entry.url === url && entry.start <= parsed.start && entry.end >= parsed.end) {
+        pdfChunkCache.delete(key);
+        pdfChunkCache.set(key, entry);
+        const offsetStart = parsed.start - entry.start;
+        const offsetEnd = parsed.end - entry.start + 1;
+        return {
+          buf: entry.buf.subarray(offsetStart, offsetEnd),
+          contentRange: `bytes ${parsed.start}-${parsed.end}/${entry.total}`,
+          acceptRanges: entry.acceptRanges || 'bytes',
+        };
+      }
+    }
+    return null;
+  };
+
+  const fetchAndCacheRangeEntry = (
+    canonicalUrl: string,
+    rangeHeader: string
+  ): Promise<{ buf: Buffer; start: number; end: number; total: number; acceptRanges: string } | null> => {
+    const key = `${canonicalUrl}::${rangeHeader}`;
+    const existing = inFlightPdfRanges.get(key);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const { upstream, errorCode } = await openExternalPdfStream(canonicalUrl, 'GET', rangeHeader);
+        if (errorCode || upstream.status !== 206) {
+          try { await upstream.body?.cancel(); } catch {}
+          return null;
+        }
+        const cr = upstream.headers.get('content-range');
+        const bounds = parseContentRangeBounds(cr);
+        if (!bounds || (bounds.end - bounds.start + 1) > MAX_SINGLE_CACHED_CHUNK_BYTES) {
+          try { await upstream.body?.cancel(); } catch {}
+          return null;
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length > 0 && buf.length <= MAX_SINGLE_CACHED_CHUNK_BYTES) {
+          const entry = {
+            url: canonicalUrl,
+            start: bounds.start,
+            end: bounds.start + buf.length - 1,
+            total: bounds.total,
+            buf,
+            acceptRanges: upstream.headers.get('accept-ranges') || 'bytes',
+            expiresAt: Date.now() + 15 * 60 * 1000,
+          };
+          putPdfChunkCache(key, entry);
+          return entry;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        inFlightPdfRanges.delete(key);
+      }
+    })();
+
+    inFlightPdfRanges.set(key, promise);
+    return promise;
+  };
+
+  const findInFlightCoveringRange = (canonicalUrl: string, reqRange: string | undefined) => {
+    const parsed = parseRequestRangeBounds(reqRange);
+    if (!parsed) return null;
+    for (const [key, promise] of inFlightPdfRanges.entries()) {
+      if (!key.startsWith(`${canonicalUrl}::bytes=`)) continue;
+      const rangePart = key.slice(canonicalUrl.length + 2);
+      const flightBounds = parseRequestRangeBounds(rangePart);
+      if (flightBounds && flightBounds.start <= parsed.start && flightBounds.end >= parsed.end) {
+        return { promise, parsed };
+      }
+    }
+    return null;
+  };
+
+  const prefetchTailChunkInBackground = (canonicalUrl: string, total: number) => {
+    const TAIL_SIZE = 1024 * 1024;
+    if (!total || total <= TAIL_SIZE) return;
+    const start = Math.max(0, total - TAIL_SIZE);
+    const end = total - 1;
+    const tailRange = `bytes=${start}-${end}`;
+    if (findCachedSubRange(canonicalUrl, tailRange) || findInFlightCoveringRange(canonicalUrl, tailRange)) return;
+    void fetchAndCacheRangeEntry(canonicalUrl, tailRange);
+  };
+
   app.get('/api/proxy-pdf', async (req, res) => {
     if (!checkProxyRateLimit(getClientIp(req), 400)) {
       return res.status(429).send('Too many PDF proxy requests');
     }
-    const pdfUrl = (req.query.url as string || '').trim();
-    if (!pdfUrl || !isSafeExternalUrl(pdfUrl)) {
+    const rawPdfUrl = (req.query.url as string || '').trim();
+    if (!rawPdfUrl || !isSafeExternalUrl(rawPdfUrl)) {
       return res.status(400).send('Valid external PDF URL is required');
     }
+    const pdfUrl = canonicalizeProxyPdfUrl(rawPdfUrl);
+    let resolveInFlightRange: ((val: { buf: Buffer; start: number; end: number; total: number; acceptRanges: string } | null) => void) | null = null;
     try {
-      const rangeReq = req.headers.range ? String(req.headers.range) : undefined;
+      const rangeReq = req.headers.range ? String(req.headers.range).trim() : undefined;
+
+      // 0. Fast local SSD disk cache hit (serves both full 200 and 206 Range in 1-5ms at >100MB/s)
+      let diskPath = getProxyDiskCachePath(pdfUrl);
+      if (!fs.existsSync(diskPath) && isMegaNzUrl(pdfUrl)) {
+        const warmed = await warmMegaFileToDisk(pdfUrl);
+        if (!warmed) {
+          return res.status(502).send('Failed to download/decrypt Mega.nz PDF');
+        }
+        diskPath = warmed;
+      }
+      if (fs.existsSync(diskPath)) {
+        try {
+          const stat = fs.statSync(diskPath);
+          if (stat.isFile() && stat.size > 64) {
+            const fileSize = stat.size;
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            if (rangeReq) {
+              const match = /^bytes=(\d*)-(\d*)$/.exec(rangeReq);
+              if (match) {
+                const start = match[1] ? parseInt(match[1], 10) : 0;
+                const end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+                if (!Number.isNaN(start) && !Number.isNaN(end) && start >= 0 && start <= end && start < fileSize) {
+                  res.status(206);
+                  res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+                  res.setHeader('Content-Length', String(end - start + 1));
+                  const rs = fs.createReadStream(diskPath, { start, end });
+                  rs.on('error', () => { if (!res.headersSent) res.status(404).end(); else res.end(); });
+                  return rs.pipe(res);
+                }
+              }
+            }
+            res.status(200);
+            res.setHeader('Content-Length', String(fileSize));
+            const fsFull = fs.createReadStream(diskPath);
+            fsFull.on('error', () => { if (!res.headersSent) res.status(404).end(); else res.end(); });
+            return fsFull.pipe(res);
+          }
+        } catch {}
+      }
+
+      const cacheKey = rangeReq ? `${pdfUrl}::${rangeReq}` : '';
+      if (rangeReq) {
+        const hit = findCachedSubRange(pdfUrl, rangeReq);
+        if (hit) {
+          res.status(206);
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Accept-Ranges', hit.acceptRanges);
+          res.setHeader('Content-Range', hit.contentRange);
+          res.setHeader('Content-Length', String(hit.buf.length));
+          return res.end(hit.buf);
+        }
+
+        // Coalesce with any already in-flight range request (e.g. background tail prefetch!) so Drive isn't hit twice
+        const inFlight = findInFlightCoveringRange(pdfUrl, rangeReq);
+        if (inFlight) {
+          const resolved = await inFlight.promise;
+          if (resolved && resolved.start <= inFlight.parsed.start && resolved.end >= inFlight.parsed.end) {
+            const slice = resolved.buf.subarray(
+              inFlight.parsed.start - resolved.start,
+              inFlight.parsed.end - resolved.start + 1
+            );
+            res.status(206);
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            res.setHeader('Accept-Ranges', resolved.acceptRanges || 'bytes');
+            res.setHeader('Content-Range', `bytes ${inFlight.parsed.start}-${inFlight.parsed.end}/${resolved.total}`);
+            res.setHeader('Content-Length', String(slice.length));
+            return res.end(slice);
+          }
+        }
+      }
+
+      // If this request is a <= 2 MB small Range fetch and not in cache/flight, register it in inFlightPdfRanges so concurrent callers coalesce
+      const reqRangeBounds = parseRequestRangeBounds(rangeReq);
+      const isSmallRange = Boolean(reqRangeBounds && (reqRangeBounds.end - reqRangeBounds.start + 1) <= MAX_SINGLE_CACHED_CHUNK_BYTES);
+      if (isSmallRange && cacheKey && !inFlightPdfRanges.has(cacheKey)) {
+        const regPromise = new Promise<{ buf: Buffer; start: number; end: number; total: number; acceptRanges: string } | null>((resolve) => {
+          resolveInFlightRange = resolve;
+        });
+        inFlightPdfRanges.set(cacheKey, regPromise);
+        regPromise.finally(() => {
+          if (inFlightPdfRanges.get(cacheKey) === regPromise) {
+            inFlightPdfRanges.delete(cacheKey);
+          }
+        });
+      }
+
       const { upstream, errorCode } = await openExternalPdfStream(pdfUrl, 'GET', rangeReq);
       if (errorCode === 'DRIVE_NOT_PUBLIC') {
+        resolveInFlightRange?.(null);
         res.setHeader('X-Proxy-Error-Code', 'DRIVE_NOT_PUBLIC');
         return res.status(403).send('Google Drive file is private or restricted. Please change sharing to Anyone with the link.');
       }
       if (!upstream.ok && upstream.status !== 206) {
+        resolveInFlightRange?.(null);
         try { await upstream.body?.cancel(); } catch {}
         return res.status(upstream.status).send('Failed to fetch external PDF');
       }
       const ct = (upstream.headers.get('content-type') || 'application/pdf').toLowerCase();
       if (isDisallowedNonPdfContentType(ct)) {
+        resolveInFlightRange?.(null);
         try { await upstream.body?.cancel(); } catch {}
         return res.status(422).send('External URL returned an HTML confirmation or non-PDF page instead of a direct PDF file');
       }
       const cl = Number(upstream.headers.get('content-length') || '0');
       if (cl > MAX_PROXY_PDF_BYTES) {
+        resolveInFlightRange?.(null);
         try { await upstream.body?.cancel(); } catch {}
         return res.status(413).send('PDF exceeds 500 MB proxy limit');
       }
 
       const contentRange = upstream.headers.get('content-range');
+      const parsedBounds = parseContentRangeBounds(contentRange);
       const acceptRanges = upstream.headers.get('accept-ranges') || (upstream.status === 206 ? 'bytes' : '');
-      const startsAtZero = !rangeReq || /^bytes=0-/i.test(rangeReq.trim());
+      const startsAtZero = !rangeReq || /^bytes=0-/i.test(rangeReq);
+
+      // Kick off parallel tail prefetch + full SSD disk cache warm on initial probe so subsequent reads/downloads take ~2ms
+      if (startsAtZero && upstream.status === 206 && parsedBounds && parsedBounds.total > 1024 * 1024) {
+        prefetchTailChunkInBackground(pdfUrl, parsedBounds.total);
+        if (parsedBounds.total <= MAX_WARMABLE_PDF_BYTES) {
+          void warmExternalPdfToDisk(pdfUrl);
+        }
+      }
 
       if (!upstream.body) {
         const buf = Buffer.from(await upstream.arrayBuffer());
-        if (buf.length > MAX_PROXY_PDF_BYTES) return res.status(413).end();
+        if (buf.length > MAX_PROXY_PDF_BYTES) {
+          resolveInFlightRange?.(null);
+          return res.status(413).end();
+        }
         if (startsAtZero && !hasPdfSignature(buf) && !ct.includes('application/pdf')) {
+          resolveInFlightRange?.(null);
           return res.status(422).send('External URL did not return a valid PDF document');
+        }
+        if (cacheKey && upstream.status === 206 && parsedBounds) {
+          const entry = {
+            url: pdfUrl,
+            start: parsedBounds.start,
+            end: parsedBounds.start + buf.length - 1,
+            total: parsedBounds.total,
+            buf,
+            acceptRanges: acceptRanges || 'bytes',
+            expiresAt: Date.now() + 15 * 60 * 1000,
+          };
+          putPdfChunkCache(cacheKey, entry);
+          resolveInFlightRange?.(entry);
+        } else {
+          resolveInFlightRange?.(null);
         }
         res.status(upstream.status === 206 ? 206 : 200);
         res.setHeader('Content-Type', 'application/pdf');
@@ -3308,6 +4025,7 @@ async function startServer() {
       res.on('close', () => {
         if (!res.writableEnded) {
           aborted = true;
+          resolveInFlightRange?.(null);
           try { reader.cancel(); } catch {}
         }
       });
@@ -3328,12 +4046,25 @@ async function startServer() {
         }
         firstChunk = peekChunks.length > 0 ? Buffer.concat(peekChunks) : Buffer.alloc(0);
         if (firstChunk.length > 0 && !hasPdfSignature(firstChunk)) {
+          resolveInFlightRange?.(null);
           try { await reader.cancel(); } catch {}
           return res.status(422).send('External URL did not return a valid PDF document');
         }
       }
 
-      if (aborted) return res.end();
+      if (aborted) {
+        resolveInFlightRange?.(null);
+        return res.end();
+      }
+
+      const shouldCacheChunk = Boolean(
+        cacheKey &&
+          upstream.status === 206 &&
+          contentRange &&
+          cl > 0 &&
+          cl <= MAX_SINGLE_CACHED_CHUNK_BYTES
+      );
+      const cachedParts: Buffer[] = [];
 
       res.status(upstream.status === 206 ? 206 : 200);
       res.setHeader('Content-Type', 'application/pdf');
@@ -3347,6 +4078,7 @@ async function startServer() {
       let streamedBytes = 0;
       if (firstChunk && firstChunk.length > 0) {
         streamedBytes += firstChunk.length;
+        if (shouldCacheChunk) cachedParts.push(firstChunk);
         res.write(firstChunk);
       }
 
@@ -3354,674 +4086,73 @@ async function startServer() {
         const { done, value } = await reader.read();
         if (done) break;
         if (value && value.byteLength > 0) {
-          streamedBytes += value.byteLength;
+          const chunkBuf = Buffer.from(value);
+          streamedBytes += chunkBuf.byteLength;
           if (streamedBytes > MAX_PROXY_PDF_BYTES) {
             try { await reader.cancel(); } catch {}
             break;
           }
-          res.write(Buffer.from(value));
+          if (shouldCacheChunk && streamedBytes <= MAX_SINGLE_CACHED_CHUNK_BYTES) {
+            cachedParts.push(chunkBuf);
+          }
+          if (!res.write(chunkBuf)) {
+            await new Promise<void>((resolve) => {
+              const cleanup = () => {
+                res.off('drain', onDrain);
+                res.off('close', onClose);
+              };
+              const onDrain = () => { cleanup(); resolve(); };
+              const onClose = () => { cleanup(); resolve(); };
+              res.once('drain', onDrain);
+              res.once('close', onClose);
+            });
+          }
         }
+      }
+      if (!aborted && shouldCacheChunk && parsedBounds && cachedParts.length > 0 && streamedBytes <= MAX_SINGLE_CACHED_CHUNK_BYTES) {
+        const mergedBuf = Buffer.concat(cachedParts);
+        const entry = {
+          url: pdfUrl,
+          start: parsedBounds.start,
+          end: parsedBounds.start + mergedBuf.length - 1,
+          total: parsedBounds.total,
+          buf: mergedBuf,
+          acceptRanges: acceptRanges || 'bytes',
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        };
+        putPdfChunkCache(cacheKey, entry);
+        resolveInFlightRange?.(entry);
+      } else {
+        resolveInFlightRange?.(null);
       }
       return res.end();
-    } catch (err: any) {
-      if (!res.headersSent) {
-        return res.status(502).send(err?.message || 'Error proxying PDF');
-      }
-      return res.end();
-    }
-  });
-
-  // API endpoint to fetch YouTube video or channel metadata automatically
-  app.get('/api/youtube-meta', async (req, res) => {
-    const targetUrl = (req.query.url as string || '').trim();
-    const requestedType = (req.query.type as string || 'auto').toLowerCase();
-
-    if (!targetUrl) {
-      return res.status(400).json({ success: false, error: 'URL is required' });
-    }
-
-    const videoId = extractYoutubeVideoId(targetUrl);
-    const isChannel = requestedType === 'channel' || (!videoId && (targetUrl.includes('/@') || targetUrl.includes('/channel/') || targetUrl.includes('/c/') || targetUrl.startsWith('@')));
-
-    const fetchHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      'Accept-Language': 'ar,en-US,en;q=0.9',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    };
-
-    // ──────────────── Handle Channel Metadata ────────────────
-    if (isChannel) {
-      let channelUrl = targetUrl;
-      if (channelUrl.startsWith('@')) {
-        channelUrl = `https://www.youtube.com/${channelUrl}`;
-      } else if (!channelUrl.startsWith('http')) {
-        channelUrl = `https://www.youtube.com/@${channelUrl}`;
-      }
-
-      if (!isAllowedYoutubeUrl(channelUrl)) {
-        return res.status(400).json({ success: false, error: 'Only official YouTube URLs are allowed' });
-      }
-
-      try {
-        const response = await fetch(channelUrl, {
-          headers: fetchHeaders,
-          signal: AbortSignal.timeout(10000),
-        });
-        const html = await response.text();
-
-        // Extract channel name
-        let name = '';
-        const titleMatch = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i) ||
-                           html.match(/<meta\s+name="title"\s+content="([^"]+)"/i) ||
-                           html.match(/<title>([^<]+?)(?:\s*-\s*YouTube)?<\/title>/i);
-        if (titleMatch) {
-          name = decodeHtml(titleMatch[1]);
-        }
-
-        // Extract channel logo/avatar
-        let channel_logo = '';
-        const imageMatch = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i) ||
-                           html.match(/<link\s+rel="image_src"\s+href="([^"]+)"/i) ||
-                           html.match(/"channelMetadataRenderer":[\s\S]*?"avatar":\s*\{\s*"thumbnails":\s*\[\s*\{\s*"url":\s*"([^"]+)"/i) ||
-                           html.match(/"avatar":\s*\{\s*"thumbnails":\s*\[\s*\{\s*"url":\s*"([^"]+)"/i) ||
-                           html.match(/\\?"avatar\\?":\s*\{\s*\\?"thumbnails\\?":\s*\[\s*\{\s*\\?"url\\?":\s*\\?"([^"\\]+)\\?"/i) ||
-                           html.match(/"thumbnail":\s*\{\s*"thumbnails":\s*\[\s*\{\s*"url":\s*"([^"]+)"/i);
-        if (imageMatch) {
-          channel_logo = imageMatch[1].replace(/\\u0026/g, '&');
-          if (channel_logo.startsWith('//')) {
-            channel_logo = 'https:' + channel_logo;
-          }
-          // Upgrade thumbnail resolution if it has =s88 or =s48 to high quality =s512
-          channel_logo = channel_logo.replace(/=s\d+(-c-k-c0x[0-9a-f]+-no-rj)?/i, '=s512-c-k-c0x00ffffff-no-rj');
-        }
-
-        // Extract description
-        let description = '';
-        const descMatch = html.match(/<meta\s+property="og:description"\s+content="([^"]+)"/i) ||
-                          html.match(/<meta\s+name="description"\s+content="([^"]+)"/i);
-        if (descMatch) {
-          description = decodeHtml(descMatch[1]);
-        }
-
-        return res.json({
-          success: true,
-          type: 'channel',
-          name: name || '',
-          channel_logo: channel_logo || '',
-          description: description || '',
-          youtube_url: channelUrl,
-        });
-      } catch (err: any) {
-        console.error('Failed to fetch channel meta:', err?.message);
-        const handleMatch = channelUrl.match(/@([a-zA-Z0-9_.-]+)/);
-        const guessedName = handleMatch ? handleMatch[1] : '';
-        return res.json({
-          success: true,
-          type: 'channel',
-          name: guessedName,
-          channel_logo: '',
-          description: '',
-          youtube_url: channelUrl,
-          fallback: true,
-        });
-      }
-    }
-
-    // ──────────────── Handle Video Metadata ────────────────
-    if (!videoId) {
-      return res.status(400).json({ success: false, error: 'Invalid YouTube URL or ID' });
-    }
-
-    const isShort = targetUrl.includes('/shorts/');
-    const canonicalVideoUrl = `https://www.youtube.com/watch?v=${videoId}`;
-    const defaultThumbnail = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
-    const hqThumbnail = `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg`;
-
-    let title = '';
-    let channel_name = '';
-    let channel_url = '';
-    let duration = '';
-    let duration_seconds = 0;
-    let description = '';
-
-    // Step 1: Query YouTube oEmbed (fast, reliable, official)
-    try {
-      const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalVideoUrl)}&format=json`, {
-        headers: fetchHeaders,
-        signal: AbortSignal.timeout(8000),
-      });
-      if (oembedRes.ok) {
-        const oembedData: any = await oembedRes.json();
-        title = oembedData.title || '';
-        channel_name = oembedData.author_name || '';
-        channel_url = oembedData.author_url || '';
-      }
-    } catch (e: any) {
-      console.warn('oEmbed fetch error:', e?.message);
-    }
-
-    // Step 2: Fetch watch page HTML to extract duration, description and channel if missing
-    try {
-      const pageRes = await fetch(canonicalVideoUrl, {
-        headers: fetchHeaders,
-        signal: AbortSignal.timeout(10000),
-      });
-      if (pageRes.ok) {
-        const pageHtml = await pageRes.text();
-
-        // 1. Duration extraction
-        const isoMatch = pageHtml.match(/itemprop="duration"\s+content="([^"]+)"/i);
-        if (isoMatch && isoMatch[1]) {
-          duration = parseIsoDuration(isoMatch[1]);
-        }
-
-        if (!duration) {
-          const lenMatch = pageHtml.match(/"lengthSeconds":"(\d+)"/i);
-          if (lenMatch && lenMatch[1]) {
-            duration_seconds = parseInt(lenMatch[1], 10);
-            duration = formatSeconds(duration_seconds);
-          }
-        }
-
-        if (!duration) {
-          const msMatch = pageHtml.match(/"approxDurationMs":"(\d+)"/i);
-          if (msMatch && msMatch[1]) {
-            duration_seconds = Math.round(parseInt(msMatch[1], 10) / 1000);
-            duration = formatSeconds(duration_seconds);
-          }
-        }
-
-        // 2. Title fallback
-        if (!title) {
-          const tMatch = pageHtml.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i) ||
-                         pageHtml.match(/<meta\s+name="title"\s+content="([^"]+)"/i);
-          if (tMatch) title = decodeHtml(tMatch[1]);
-        }
-
-        // 3. Channel name fallback
-        if (!channel_name) {
-          const chMatch = pageHtml.match(/<link\s+itemprop="name"\s+content="([^"]+)"/i) ||
-                          pageHtml.match(/"ownerChannelName":"([^"]+)"/i) ||
-                          pageHtml.match(/"author":"([^"]+)"/i);
-          if (chMatch) channel_name = decodeHtml(chMatch[1]);
-        }
-
-        // 4. Description
-        const descMatch = pageHtml.match(/<meta\s+property="og:description"\s+content="([^"]+)"/i) ||
-                          pageHtml.match(/"shortDescription":"([^"]+)"/i);
-        if (descMatch) {
-          description = decodeHtml(descMatch[1].replace(/\\n/g, '\n'));
-        }
-      }
-    } catch (e: any) {
-      console.warn('Watch page fetch error:', e?.message);
-    }
-
-    const detectedShort = isShort || (duration_seconds > 0 && duration_seconds <= 60);
-
-    return res.json({
-      success: true,
-      type: 'video',
-      videoId,
-      title: title || '',
-      channel_name: channel_name || '',
-      channel_url: channel_url || '',
-      duration: duration || (detectedShort ? '0:60' : ''),
-      duration_seconds,
-      description: description || '',
-      thumbnail: defaultThumbnail,
-      thumbnail_hq: hqThumbnail,
-      video_type: detectedShort ? 'short' : 'normal',
-      youtube_url: detectedShort ? `https://www.youtube.com/shorts/${videoId}` : canonicalVideoUrl,
-    });
-  });
-
-  // API endpoint to extract videos and/or Shorts from a YouTube channel
-  app.get('/api/youtube-channel-videos', async (req, res) => {
-    const rawUrl = (req.query.url as string || '').trim();
-    const limitParam = (req.query.limit as string || '30').trim().toLowerCase();
-    const typeParam = (req.query.type as string || 'all').trim().toLowerCase();
-    const isAll = limitParam === 'all' || limitParam === 'جميع' || limitParam === '0' || limitParam === 'كل';
-    const parsedLimit = parseInt(limitParam, 10);
-    const limit = isAll ? 500 : (isNaN(parsedLimit) ? 30 : Math.min(Math.max(parsedLimit, 1), 500));
-
-    if (!rawUrl) {
-      return res.status(400).json({ success: false, error: 'Channel URL is required' });
-    }
-
-    let channelUrl = rawUrl;
-    if (channelUrl.startsWith('@')) {
-      channelUrl = `https://www.youtube.com/${channelUrl}`;
-    } else if (!channelUrl.startsWith('http')) {
-      channelUrl = `https://www.youtube.com/@${channelUrl}`;
-    }
-
-    if (!isAllowedYoutubeUrl(channelUrl)) {
-      return res.status(400).json({ success: false, error: 'Only official YouTube channel URLs are allowed' });
-    }
-
-    const urlImpliesShorts = /\/shorts\/?$/i.test(channelUrl);
-    const contentType = typeParam === 'shorts' || typeParam === 'short' || (typeParam === 'all' && urlImpliesShorts)
-      ? 'shorts'
-      : typeParam === 'videos' || typeParam === 'normal'
-      ? 'videos'
-      : 'all';
-
-    const baseUrl = channelUrl.replace(/\/(videos|featured|shorts|playlists|community|streams|live)\/?$/i, '');
-    const videosPageUrl = `${baseUrl}/videos`;
-    const shortsPageUrl = `${baseUrl}/shorts`;
-
-    const fetchHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      'Accept-Language': 'ar,en-US,en;q=0.9',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    };
-
-    try {
-      let channelName = '';
-      let channelId = '';
-      const videos: any[] = [];
-      const seenVideoIds = new Set<string>();
-
-      const extractChannelIdentity = (htmlStr: string) => {
-        if (!channelName) {
-          const titleMatch = htmlStr.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i) ||
-                             htmlStr.match(/<meta\s+name="title"\s+content="([^"]+)"/i) ||
-                             htmlStr.match(/<title>([^<]+?)(?:\s*-\s*YouTube)?<\/title>/i);
-          if (titleMatch) {
-            channelName = decodeHtml(titleMatch[1]);
-          }
-        }
-        if (!channelId) {
-          const channelIdMatch = htmlStr.match(/"channelId":"(UC[a-zA-Z0-9_-]+)"/i) ||
-                                 htmlStr.match(/<meta\s+itemprop="channelId"\s+content="(UC[a-zA-Z0-9_-]+)"/i) ||
-                                 htmlStr.match(/"externalId":"(UC[a-zA-Z0-9_-]+)"/i);
-          if (channelIdMatch) {
-            channelId = channelIdMatch[1];
-          }
-        }
-      };
-
-      // Strategy A: Regular Videos (when contentType is 'videos' or 'all')
-      if (contentType === 'videos' || contentType === 'all') {
-        try {
-          const response = await fetch(videosPageUrl, {
-            headers: fetchHeaders,
-            signal: AbortSignal.timeout(10000),
-          });
-          if (response.ok) {
-            const html = await response.text();
-            extractChannelIdentity(html);
-
-            const videoRendererRegex = /"videoRenderer":\s*\{([\s\S]*?)(?="videoRenderer"|"continuationItemRenderer"|\}\}\]\}|\}\]\}|,\s*"trackingParams")/g;
-            let match;
-            while ((match = videoRendererRegex.exec(html)) !== null && videos.length < limit) {
-              const block = match[1];
-              const idMatch = block.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-              if (!idMatch) continue;
-              const vId = idMatch[1];
-              if (seenVideoIds.has(vId)) continue;
-              seenVideoIds.add(vId);
-
-              let vTitle = '';
-              const titleM = block.match(/"title":\s*\{\s*"runs":\s*\[\s*\{\s*"text":"([^"]+)"/i) ||
-                             block.match(/"title":\s*\{\s*"simpleText":"([^"]+)"/i);
-              if (titleM) {
-                vTitle = decodeHtml(titleM[1]);
-              }
-
-              let vDuration = '';
-              const lenM = block.match(/"lengthText":\s*\{\s*"simpleText":"([^"]+)"/i) ||
-                           block.match(/"lengthText":\s*\{\s*"accessibility":\s*\{\s*"accessibilityData":\s*\{\s*"label":"([^"]+)"/i);
-              if (lenM) {
-                vDuration = lenM[1];
-              }
-
-              let vDesc = '';
-              const descM = block.match(/"descriptionSnippet":\s*\{\s*"runs":\s*\[\s*\{\s*"text":"([^"]+)"/i);
-              if (descM) {
-                vDesc = decodeHtml(descM[1]);
-              }
-
-              videos.push({
-                videoId: vId,
-                youtube_url: `https://www.youtube.com/watch?v=${vId}`,
-                title: vTitle || '',
-                duration: vDuration,
-                thumbnail: `https://img.youtube.com/vi/${vId}/hqdefault.jpg`,
-                channel_name: channelName,
-                video_type: 'normal',
-                description: vDesc,
-              });
-            }
-          }
-        } catch (vidErr) {
-          console.warn('Regular videos page fetch error:', vidErr);
-        }
-      }
-
-      // Strategy B: Fetch Shorts page (when contentType is 'shorts' or 'all')
-      if ((contentType === 'shorts' || contentType === 'all') && videos.length < limit) {
-        try {
-          const shortsRes = await fetch(shortsPageUrl, {
-            headers: fetchHeaders,
-            signal: AbortSignal.timeout(10000),
-          });
-          if (shortsRes.ok) {
-            const shortsHtml = await shortsRes.text();
-            extractChannelIdentity(shortsHtml);
-
-            // 1. Modern YouTube shortsLockupViewModel format
-            const lockupRegex = /"shortsLockupViewModel":\s*\{([\s\S]*?)(?="shortsLockupViewModel"|"continuationItemRenderer"|\}\}\}\}\])/g;
-            let lockupMatch;
-            while ((lockupMatch = lockupRegex.exec(shortsHtml)) !== null && videos.length < limit) {
-              const lBlock = lockupMatch[1];
-              const idMatch =
-                lBlock.match(/"videoId":"([a-zA-Z0-9_-]{11})"/) ||
-                lBlock.match(/shorts-shelf-item-([a-zA-Z0-9_-]{11})/) ||
-                lBlock.match(/\/shorts\/([a-zA-Z0-9_-]{11})/);
-              if (!idMatch) continue;
-              const rId = idMatch[1];
-              if (seenVideoIds.has(rId)) continue;
-              seenVideoIds.add(rId);
-
-              let rTitle = '';
-              const primaryTextM = lBlock.match(/"overlayMetadata":\s*\{\s*"primaryText":\s*\{\s*"content":"([^"]+)"/i) ||
-                                   lBlock.match(/"primaryText":\s*\{\s*"content":"([^"]+)"/i);
-              if (primaryTextM) {
-                rTitle = decodeHtml(primaryTextM[1]);
-              } else {
-                const accM = lBlock.match(/"accessibilityText":"([^"]+)"/i);
-                if (accM) {
-                  rTitle = decodeHtml(
-                    accM[1]
-                      .replace(/,\s*[\d.,]+\s*(?:ألف|مليون|ألف مشاهدة|مشاهدة|views|K views|M views).*$/i, '')
-                      .replace(/\s*-\s*(?:play Short|تشغيل Short).*$/i, '')
-                      .trim()
-                  );
-                }
-              }
-
-              let rThumb = `https://img.youtube.com/vi/${rId}/hqdefault.jpg`;
-              const thumbM = lBlock.match(/"url":"(https:\/\/i\.ytimg\.com\/vi\/[^"]+)"/i);
-              if (thumbM && thumbM[1]) {
-                rThumb = thumbM[1].replace(/\\u0026/g, '&');
-              }
-
-              videos.push({
-                videoId: rId,
-                youtube_url: `https://www.youtube.com/shorts/${rId}`,
-                title: rTitle || '',
-                duration: '0:60',
-                thumbnail: rThumb,
-                channel_name: channelName,
-                video_type: 'short',
-                description: '',
-              });
-            }
-
-            // 2. Legacy reelItemRenderer format
-            const reelRegex = /"reelItemRenderer":\s*\{([\s\S]*?)(?="reelItemRenderer"|"continuationItemRenderer"|\}\}\]\}|\}\]\}|,\s*"trackingParams")/g;
-            let reelMatch;
-            while ((reelMatch = reelRegex.exec(shortsHtml)) !== null && videos.length < limit) {
-              const rBlock = reelMatch[1];
-              const rIdMatch = rBlock.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-              if (!rIdMatch) continue;
-              const rId = rIdMatch[1];
-              if (seenVideoIds.has(rId)) continue;
-              seenVideoIds.add(rId);
-
-              let rTitle = '';
-              const rTitleM = rBlock.match(/"headline":\s*\{\s*"simpleText":"([^"]+)"/i) ||
-                              rBlock.match(/"headline":\s*\{\s*"runs":\s*\[\s*\{\s*"text":"([^"]+)"/i);
-              if (rTitleM) rTitle = decodeHtml(rTitleM[1]);
-
-              videos.push({
-                videoId: rId,
-                youtube_url: `https://www.youtube.com/shorts/${rId}`,
-                title: rTitle || '',
-                duration: '0:60',
-                thumbnail: `https://img.youtube.com/vi/${rId}/hqdefault.jpg`,
-                channel_name: channelName,
-                video_type: 'short',
-                description: '',
-              });
-            }
-
-            // 3. Fallback: scan reelWatchEndpoint if still empty
-            if (videos.length < limit) {
-              const endpointRegex = /"reelWatchEndpoint":\s*\{\s*"videoId":"([a-zA-Z0-9_-]{11})"/g;
-              let epMatch;
-              while ((epMatch = endpointRegex.exec(shortsHtml)) !== null && videos.length < limit) {
-                const rId = epMatch[1];
-                if (seenVideoIds.has(rId)) continue;
-                seenVideoIds.add(rId);
-                videos.push({
-                  videoId: rId,
-                  youtube_url: `https://www.youtube.com/shorts/${rId}`,
-                  title: '',
-                  duration: '0:60',
-                  thumbnail: `https://img.youtube.com/vi/${rId}/hqdefault.jpg`,
-                  channel_name: channelName,
-                  video_type: 'short',
-                  description: '',
-                });
-              }
-            }
-          }
-        } catch (shortsErr) {
-          console.warn('Shorts page fetch error:', shortsErr);
-        }
-      }
-
-      // Strategy C: If regular videos requested and still < limit, check RSS feed
-      if (contentType !== 'shorts' && videos.length < limit && channelId) {
-        try {
-          const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {
-            headers: fetchHeaders,
-            signal: AbortSignal.timeout(10000),
-          });
-          if (rssRes.ok) {
-            const xml = await rssRes.text();
-            const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
-            let entryMatch;
-            while ((entryMatch = entryRegex.exec(xml)) !== null && videos.length < limit) {
-              const entry = entryMatch[1];
-              const idM = entry.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/);
-              if (!idM) continue;
-              const vId = idM[1];
-              if (seenVideoIds.has(vId)) continue;
-              seenVideoIds.add(vId);
-
-              const titleM = entry.match(/<title>([^<]+)<\/title>/);
-              const descM = entry.match(/<media:description>([\s\S]*?)<\/media:description>/);
-
-              videos.push({
-                videoId: vId,
-                youtube_url: `https://www.youtube.com/watch?v=${vId}`,
-                title: titleM ? decodeHtml(titleM[1]) : '',
-                duration: '',
-                thumbnail: `https://img.youtube.com/vi/${vId}/hqdefault.jpg`,
-                channel_name: channelName,
-                video_type: 'normal',
-                description: descM ? decodeHtml(descM[1]).slice(0, 300) : '',
-              });
-            }
-          }
-        } catch (rssErr) {
-          console.warn('RSS feed fetch error:', rssErr);
-        }
-      }
-
-      // Enrich any items missing title or channel_name via YouTube oEmbed
-      const itemsNeedingMeta = videos.filter((v) => !v.title || !v.channel_name).slice(0, 40);
-      if (itemsNeedingMeta.length > 0) {
-        await Promise.all(
-          itemsNeedingMeta.map(async (item) => {
-            try {
-              const oRes = await fetch(
-                `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${item.videoId}`)}&format=json`,
-                { headers: fetchHeaders, signal: AbortSignal.timeout(7000) }
-              );
-              if (oRes.ok) {
-                const oData: any = await oRes.json();
-                if (!item.title && oData.title) item.title = oData.title;
-                if (!item.channel_name && oData.author_name) {
-                  item.channel_name = oData.author_name;
-                  if (!channelName) channelName = oData.author_name;
-                }
-              }
-            } catch {}
-            if (!item.title) {
-              item.title = item.video_type === 'short' ? `مقطع قصير ${item.videoId}` : `فيديو ${item.videoId}`;
-            }
-            if (!item.channel_name && channelName) {
-              item.channel_name = channelName;
-            }
-          })
-        );
-      }
-
-      for (const item of videos) {
-        if (!item.channel_name && channelName) item.channel_name = channelName;
-        if (!item.title) {
-          item.title = item.video_type === 'short' ? `مقطع قصير ${item.videoId}` : `فيديو ${item.videoId}`;
-        }
-      }
-
-      return res.json({
-        success: true,
-        channel_name: channelName,
-        channel_id: channelId,
-        channel_url: baseUrl,
-        count: videos.length,
-        is_all: isAll,
-        videos,
-      });
-    } catch (err: any) {
-      console.error('Error fetching channel videos:', err?.message);
-      return res.status(500).json({ success: false, error: err?.message || 'Failed to fetch channel videos' });
-    }
-  });
-
-  // API endpoint to check if any of the given YouTube channels are currently LIVE
-  app.post('/api/check-live-streams', async (req, res) => {
-    if (!checkProxyRateLimit(`live:${getClientIp(req)}`, 20)) {
-      return res.status(429).json({ success: false, error: 'Too many live stream checks. Please wait.' });
-    }
-    const rawChannels = req.body?.channels;
-    if (!Array.isArray(rawChannels) || rawChannels.length === 0) {
-      return res.json({ success: true, liveStreams: [] });
-    }
-    const channels = rawChannels.slice(0, 15);
-
-    const fetchHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      'Accept-Language': 'ar,en-US,en;q=0.9',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    };
-
-    const liveStreams: any[] = [];
-
-    const checkChannelLive = async (ch: { id?: string; name?: string; youtube_url?: string }) => {
-      const chName = (ch.name || '').trim();
-      const isDemo = chName.includes('تجريبي') || chName.includes('Demo') || (ch.youtube_url || '').includes('demo');
-      if (isDemo) {
-        const demoVideoId = 'jfKfPfyJRdk';
-        return {
-          id: `live_demo_${ch.id || '1'}`,
-          videoId: demoVideoId,
-          title: `${chName} - بث تجريبي مباشر الآن`,
-          channel_id: ch.id || '',
-          channel_name: chName || 'قناة البث التجريبي',
-          youtube_url: ch.youtube_url || `https://www.youtube.com/watch?v=${demoVideoId}`,
-          thumbnail: `https://img.youtube.com/vi/${demoVideoId}/hqdefault.jpg`,
-          video_type: 'live',
-          is_live: true,
-          duration: 'مباشر',
-        };
-      }
-
-      let channelUrl = (ch.youtube_url || '').trim();
-      if (!channelUrl) return null;
-
-      if (channelUrl.startsWith('@')) {
-        channelUrl = `https://www.youtube.com/${channelUrl}`;
-      } else if (!channelUrl.startsWith('http')) {
-        channelUrl = `https://www.youtube.com/@${channelUrl}`;
-      }
-
-      if (!isAllowedYoutubeUrl(channelUrl)) return null;
-
-      const baseUrl = channelUrl.replace(/\/(videos|featured|shorts|playlists|community|live)\/?$/, '');
-      const livePageUrl = `${baseUrl}/live`;
-
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 6000);
-
-        const response = await fetch(livePageUrl, {
-          headers: fetchHeaders,
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
-
-        if (!response.ok) return null;
-
-        const html = await response.text();
-
-        const isLive =
-          html.includes('"isLive":true') ||
-          html.includes('"isLiveContent":true') ||
-          html.includes('BADGE_STYLE_TYPE_LIVE_NOW') ||
-          html.includes('"status":"LIVE"') ||
-          html.includes('"LIVE_NOW"');
-
-        if (!isLive) return null;
-
-        const finalUrl = response.url || '';
-        const vIdMatch =
-          finalUrl.match(/[?&]v=([a-zA-Z0-9_-]{11})/) ||
-          html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-
-        if (!vIdMatch) return null;
-        const videoId = vIdMatch[1];
-
-        let title = '';
-        const titleMatch =
-          html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i) ||
-          html.match(/<title>([^<]+?)(?:\s*-\s*YouTube)?<\/title>/i) ||
-          html.match(/"title":\s*\{\s*"runs":\s*\[\s*\{\s*"text":"([^"]+)"/i);
-        if (titleMatch) title = decodeHtml(titleMatch[1]);
-
-        return {
-          id: `live_${videoId}`,
-          videoId,
-          title: title || `${ch.name || 'بث مباشر'} - مباشر الآن`,
-          channel_id: ch.id || '',
-          channel_name: ch.name || '',
-          youtube_url: `https://www.youtube.com/watch?v=${videoId}`,
-          thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
-          video_type: 'live',
-          is_live: true,
-          duration: 'مباشر',
-        };
-      } catch {
-        return null;
-      }
-    };
-
-    try {
-      const results = await Promise.all(channels.map((ch) => checkChannelLive(ch)));
-      for (const item of results) {
-        if (item) liveStreams.push(item);
-      }
-      return res.json({ success: true, liveStreams });
     } catch {
-      return res.json({ success: true, liveStreams: [] });
+      try {
+        resolveInFlightRange?.(null);
+      } catch {}
+      if (!res.headersSent) {
+        return res.status(502).send('Error proxying PDF');
+      }
+      return res.end();
     }
   });
+
+  // Staggered background warming of published external PDFs so first reader open & downloads hit local SSD cache
+  setTimeout(() => {
+    (async () => {
+      const books = Array.isArray(liveCatalogCache.collections?.books)
+        ? liveCatalogCache.collections.books
+        : [];
+      const externalUrls = books
+        .filter((b: any) => b && (!b.status || b.status === 'published') && typeof b.pdf_url === 'string' && /^https?:\/\//i.test(b.pdf_url))
+        .map((b: any) => canonicalizeProxyPdfUrl(b.pdf_url))
+        .filter((u: string) => Boolean(u) && isSafeExternalUrl(u))
+        .slice(0, 6);
+      for (const target of externalUrls) {
+        await warmExternalPdfToDisk(target).catch(() => null);
+      }
+    })().catch(() => {});
+  }, 1500);
 
   // Resolve latest signed AAB bundle on disk
   const AAB_CANDIDATE_PATHS = [
@@ -4070,12 +4201,48 @@ async function startServer() {
     return 'jarsigner';
   };
 
+  const extractSigningCertPemFromAab = async (aabFilePath: string): Promise<string> => {
+    const { execFile } = await import('child_process');
+    const { promisify } = await import('util');
+    const execFileAsync = promisify(execFile);
+    const { stdout: listOut } = await execFileAsync('unzip', ['-Z1', aabFilePath], { timeout: 6000 });
+    const sigEntry = listOut
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((name) => /^META-INF\/[^/]+\.(RSA|DSA|EC)$/i.test(name));
+    if (!sigEntry) return '';
+    const { stdout: derBuf } = await execFileAsync('unzip', ['-p', aabFilePath, sigEntry], {
+      encoding: 'buffer',
+      maxBuffer: 2 * 1024 * 1024,
+      timeout: 8000,
+    });
+    const { spawn } = await import('child_process');
+    return await new Promise<string>((resolve) => {
+      const proc = spawn('openssl', ['pkcs7', '-inform', 'DER', '-print_certs'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+      const outChunks: Buffer[] = [];
+      const timer = setTimeout(() => {
+        try { proc.kill(); } catch {}
+        resolve('');
+      }, 6000);
+      proc.stdout.on('data', (c: Buffer) => outChunks.push(c));
+      proc.on('error', () => { clearTimeout(timer); resolve(''); });
+      proc.on('close', () => {
+        clearTimeout(timer);
+        const raw = Buffer.concat(outChunks).toString('utf-8');
+        const m = raw.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/);
+        resolve(m ? `${m[0]}\n` : '');
+      });
+      proc.stdin.end(derBuf);
+    });
+  };
+
   const getAabSigningFingerprint = async (aabFilePath: string): Promise<{ sha1: string; sha256: string }> => {
     try {
-      const { execFile, exec } = await import('child_process');
+      const { execFile, spawn } = await import('child_process');
       const { promisify } = await import('util');
       const execFileAsync = promisify(execFile);
-      const execAsync = promisify(exec);
       try {
         const { stdout } = await execFileAsync(resolveKeytoolBin(), ['-printcert', '-jarfile', aabFilePath], {
           timeout: 8000,
@@ -4090,18 +4257,34 @@ async function startServer() {
         }
       } catch {}
 
-      // Fallback using unzip + openssl (always installed in Linux containers)
-      const { stdout: sslOut } = await execAsync(
-        `unzip -p "${aabFilePath}" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" 2>/dev/null | openssl pkcs7 -inform DER -print_certs 2>/dev/null | openssl x509 -noout -fingerprint -sha1 -sha256 2>/dev/null`,
-        { timeout: 8000 }
-      );
-      const s1 = sslOut.match(/sha1 Fingerprint=([0-9A-F:]{59})/i);
-      const s256 = sslOut.match(/sha256 Fingerprint=([0-9A-F:]{95})/i);
-      if (s1) {
-        return {
-          sha1: s1[1].toUpperCase(),
-          sha256: s256 ? s256[1].toUpperCase() : '',
-        };
+      // Fallback using shell-free unzip + openssl (always installed in Linux containers)
+      const certPem = await extractSigningCertPemFromAab(aabFilePath);
+      if (certPem) {
+        const sslOut = await new Promise<string>((resolve) => {
+          const proc = spawn('openssl', ['x509', '-noout', '-fingerprint', '-sha1', '-sha256'], {
+            stdio: ['pipe', 'pipe', 'ignore'],
+          });
+          const chunks: Buffer[] = [];
+          const timer = setTimeout(() => {
+            try { proc.kill(); } catch {}
+            resolve('');
+          }, 5000);
+          proc.stdout.on('data', (c: Buffer) => chunks.push(c));
+          proc.on('error', () => { clearTimeout(timer); resolve(''); });
+          proc.on('close', () => {
+            clearTimeout(timer);
+            resolve(Buffer.concat(chunks).toString('utf-8'));
+          });
+          proc.stdin.end(certPem);
+        });
+        const s1 = sslOut.match(/sha1 Fingerprint=([0-9A-F:]{59})/i);
+        const s256 = sslOut.match(/sha256 Fingerprint=([0-9A-F:]{95})/i);
+        if (s1) {
+          return {
+            sha1: s1[1].toUpperCase(),
+            sha256: s256 ? s256[1].toUpperCase() : '',
+          };
+        }
       }
     } catch {}
     if (fs.existsSync(PERSISTENT_KEYSTORE_JSON)) {
@@ -4255,14 +4438,9 @@ async function startServer() {
       }
       const foundAab = resolveAabFile();
       if (foundAab) {
-        const { exec } = await import('child_process');
-        const { promisify } = await import('util');
-        const execAsync = promisify(exec);
-        await execAsync(
-          `unzip -p "${foundAab.filePath}" "META-INF/*.RSA" 2>/dev/null | openssl pkcs7 -inform DER -print_certs 2>/dev/null | sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' > "${PERSISTENT_PEM_FILE}"`,
-          { timeout: 8000 }
-        );
-        if (fs.existsSync(PERSISTENT_PEM_FILE) && fs.statSync(PERSISTENT_PEM_FILE).size > 100) {
+        const certPem = await extractSigningCertPemFromAab(foundAab.filePath);
+        if (certPem.length > 100) {
+          fs.writeFileSync(PERSISTENT_PEM_FILE, certPem, { encoding: 'utf-8', mode: 0o600 });
           res.setHeader('Content-Type', 'application/x-pem-file');
           res.setHeader('Content-Disposition', 'attachment; filename="upload_certificate.pem"');
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -4501,6 +4679,28 @@ async function startServer() {
       },
     ]);
   });
+
+  // Independent, server-authoritative Competitions System API
+  app.use(
+    '/api/competitions',
+    createCompetitionsRouter({
+      runtimeDataDir,
+      extractVerifiedEmailFromRequest,
+      isAdminRequest,
+      getClientIp,
+      checkProxyRateLimit,
+      logAuditEvent: (req, action, details) => {
+        logAuditEvent({
+          event: `comp_${action}`,
+          actor: extractVerifiedEmailFromRequest(req) || 'anonymous',
+          outcome: 'success',
+          resource: 'competitions',
+          ip: getClientIp(req),
+          details,
+        });
+      },
+    })
+  );
 
   // Unmatched /api/* endpoints should return JSON 404 instead of SPA index.html
   app.use('/api', (_req, res) => {

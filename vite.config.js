@@ -12,11 +12,24 @@ export default defineConfig({
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },
-    dedupe: ["react", "react-dom", "react/jsx-runtime"],
+    dedupe: ["react", "react-dom", "react/jsx-runtime", "react-router", "react-router-dom"],
   },
   optimizeDeps: {
     entries: ["index.html"],
-    include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"],
+    include: [
+      "react",
+      "react-dom",
+      "react-dom/client",
+      "react/jsx-runtime",
+      "react-router-dom",
+      "lucide-react",
+      "three",
+      "three/examples/jsm/controls/OrbitControls.js",
+      "three/examples/jsm/environments/RoomEnvironment.js",
+      "qrcode",
+      "d3-geo",
+      "topojson-client",
+    ],
   },
   server: {
     host: "0.0.0.0",

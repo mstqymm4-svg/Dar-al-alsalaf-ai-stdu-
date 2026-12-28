@@ -42,7 +42,7 @@ export default function BookDetails() {
     setLoading(false);
 
     if (b?.pdf_url) {
-      isPdfDownloaded(b.pdf_url)
+      isPdfDownloaded(b.pdf_url, b.id, b.title)
         .then((downloaded) => { if (isActive()) setPdfDownloaded(downloaded); })
         .catch(() => {});
       import("@/lib/pdfLoader")

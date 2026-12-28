@@ -2,7 +2,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { apiUrl, getApiCandidateUrls, getAuthHeaders } from "@/lib/apiBase";
 import { fetchFirestorePdfBuffer, repairTruncatedPdfBuffer } from "@/api/appClient";
-import { findCachedPdfForBook, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
+import { findCachedPdfForBook, findCachedPdfMeta, cachePdf, isLikelyPdfBuffer } from "./offlineDB";
 import { getAccountEmail, addDownloadedBookId } from "./activeUser";
 import { getCurrentT } from "./i18n";
 import { normalizeCloudAssetUrl, isMultipartManifestUrl, shouldPreferPdfProxy } from "./cloudLinks";
@@ -29,6 +29,276 @@ function configurePdfWorker() {
 configurePdfWorker();
 
 export { pdfjsLib };
+
+class FetchRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+  constructor(fetchUrl, totalLength, initialData = null) {
+    super(totalLength, initialData);
+    this._fetchUrl = fetchUrl;
+    this._totalLength = totalLength;
+    this._aborted = false;
+    this._controllers = new Set();
+    this._cachedSlices = [];
+    this._inFlight = new Map();
+    if (initialData && initialData.byteLength > 0) {
+      this._storeSlice(0, initialData);
+    }
+    // Immediately warm the tail 1MB (xref/trailer/catalog) in parallel with PDF.js startup
+    const TAIL_SIZE = 1024 * 1024;
+    if (totalLength > TAIL_SIZE) {
+      const tailStart = Math.max(0, totalLength - TAIL_SIZE);
+      this._fetchAndCacheRange(tailStart, totalLength).catch(() => {});
+    }
+  }
+
+  _isSameOrigin() {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        new URL(this._fetchUrl, window.location.href).origin === window.location.origin
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  _storeSlice(begin, bytes) {
+    if (!bytes || bytes.byteLength === 0) return;
+    const end = begin + bytes.byteLength;
+    // Keep at most 12 recent slices (~12MB max) to protect mobile RAM
+    this._cachedSlices.push({ begin, end, bytes });
+    if (this._cachedSlices.length > 12) {
+      this._cachedSlices.shift();
+    }
+  }
+
+  _findCoveringSlice(begin, clampedEnd) {
+    for (let i = this._cachedSlices.length - 1; i >= 0; i--) {
+      const s = this._cachedSlices[i];
+      if (s.begin <= begin && s.end >= clampedEnd) {
+        if (s.begin === begin && s.end === clampedEnd) return s.bytes;
+        return s.bytes.subarray(begin - s.begin, clampedEnd - s.begin);
+      }
+    }
+    return null;
+  }
+
+  async _fetchAndCacheRange(begin, clampedEnd) {
+    const existing = this._findCoveringSlice(begin, clampedEnd);
+    if (existing) return existing;
+
+    // Deduplicate against any in-flight range that fully covers [begin, clampedEnd)
+    for (const entry of this._inFlight.values()) {
+      if (entry.begin <= begin && entry.end >= clampedEnd) {
+        try {
+          const full = await entry.promise;
+          if (full && full.byteLength >= clampedEnd - entry.begin) {
+            return full.subarray(begin - entry.begin, clampedEnd - entry.begin);
+          }
+        } catch {}
+      }
+    }
+
+    const key = `${begin}-${clampedEnd}`;
+    const rangeHeader = `bytes=${begin}-${clampedEnd - 1}`;
+    const isSameOrigin = this._isSameOrigin();
+
+    const promise = (async () => {
+      for (let attempt = 0; attempt < 3 && !this._aborted; attempt++) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
+        if (controller) this._controllers.add(controller);
+        try {
+          const res = await fetch(this._fetchUrl, {
+            method: "GET",
+            headers: { Range: rangeHeader },
+            credentials: isSameOrigin ? "same-origin" : "omit",
+            signal: controller ? controller.signal : undefined,
+          });
+          if (timer) clearTimeout(timer);
+          if (controller) this._controllers.delete(controller);
+          if (res.status === 206 || res.ok) {
+            const buf = await res.arrayBuffer();
+            if (this._aborted) return null;
+            let bytes = new Uint8Array(buf);
+            if (res.status === 200 && begin > 0 && bytes.byteLength >= clampedEnd) {
+              bytes = bytes.subarray(begin, clampedEnd);
+            } else if (res.status === 200 && begin === 0 && bytes.byteLength > clampedEnd) {
+              bytes = bytes.subarray(0, clampedEnd);
+            }
+            if (bytes.byteLength > 0) {
+              this._storeSlice(begin, bytes);
+              return bytes;
+            }
+          }
+          if (res.status === 403 || res.status === 404 || res.status === 422) {
+            break;
+          }
+        } catch {
+          if (timer) clearTimeout(timer);
+          if (controller) this._controllers.delete(controller);
+        }
+        if (attempt < 2 && !this._aborted) {
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        }
+      }
+      return null;
+    })();
+
+    this._inFlight.set(key, { begin, end: clampedEnd, promise });
+    try {
+      return await promise;
+    } finally {
+      this._inFlight.delete(key);
+    }
+  }
+
+  async requestDataRange(begin, end) {
+    if (this._aborted) return;
+    const clampedEnd = Math.min(this._totalLength, end);
+    if (begin >= clampedEnd) return;
+
+    const cached = this._findCoveringSlice(begin, clampedEnd);
+    if (cached && cached.byteLength > 0) {
+      try {
+        this.onDataRange(begin, cached.slice());
+        return;
+      } catch {}
+    }
+
+    try {
+      const bytes = await this._fetchAndCacheRange(begin, clampedEnd);
+      if (this._aborted) return;
+      if (bytes && bytes.byteLength > 0) {
+        this.onDataRange(begin, bytes.slice());
+        return;
+      }
+    } catch {}
+
+    if (!this._aborted) {
+      try {
+        this.onDataRange(begin, new Uint8Array(clampedEnd - begin));
+      } catch {
+        try {
+          this.onDataRange(begin, new Uint8Array(0));
+        } catch {}
+      }
+    }
+  }
+
+  abort() {
+    this._aborted = true;
+    for (const c of this._controllers) {
+      try {
+        c.abort();
+      } catch {}
+    }
+    this._controllers.clear();
+    this._inFlight.clear();
+    this._cachedSlices.length = 0;
+  }
+}
+
+const inFlightProbeMap = new Map();
+
+async function probeRemotePdf(targetUrl, timeoutMs = 25000) {
+  const existingProbe = inFlightProbeMap.get(targetUrl);
+  if (existingProbe) return existingProbe;
+
+  const isSameOrigin = (() => {
+    try {
+      return typeof window !== "undefined" && new URL(targetUrl, window.location.href).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  })();
+
+  const probePromise = (async () => {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(targetUrl, {
+        method: "GET",
+        headers: { Range: "bytes=0-524287" },
+        credentials: isSameOrigin ? "same-origin" : "omit",
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (res.status === 403 && res.headers.get("x-proxy-error-code") === "DRIVE_NOT_PUBLIC") {
+        return { errorCode: "DRIVE_NOT_PUBLIC", status: 403 };
+      }
+      if (!res.ok && res.status !== 206) {
+        return { errorCode: `HTTP_${res.status}`, status: res.status };
+      }
+      const contentRange = res.headers.get("content-range") || "";
+      const totalMatch = contentRange.match(/\/(\d+)$/);
+      if (res.status === 206) {
+        if (totalMatch) {
+          const totalLength = Number(totalMatch[1]);
+          const initialBuf = await res.arrayBuffer();
+          const initialData = new Uint8Array(initialBuf);
+          if (totalLength > 0 && initialData.byteLength > 0) {
+            return { mode: "range", totalLength, initialData, status: 206 };
+          }
+        }
+        // CORS hid Content-Range on a 206 partial slice — never pass a partial slice as a full PDF!
+        try {
+          await res.body?.cancel();
+        } catch {}
+        return { errorCode: "RANGE_HEADER_HIDDEN", status: 206 };
+      }
+      const fullBuf = await res.arrayBuffer();
+      if (fullBuf && fullBuf.byteLength > 0 && isLikelyPdfBuffer(fullBuf)) {
+        return { mode: "full", buffer: fullBuf, status: res.status };
+      }
+      return { errorCode: "NOT_PDF", status: res.status };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      return { errorCode: "FETCH_ERROR", error: err };
+    }
+  })();
+
+  inFlightProbeMap.set(targetUrl, probePromise);
+  probePromise.finally(() => {
+    if (inFlightProbeMap.get(targetUrl) === probePromise) {
+      inFlightProbeMap.delete(targetUrl);
+    }
+  });
+  return probePromise;
+}
+
+async function fetchFullPdfBuffer(targetUrl, timeoutMs = 60000) {
+  const isSameOrigin = (() => {
+    try {
+      return typeof window !== "undefined" && new URL(targetUrl, window.location.href).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  })();
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(targetUrl, {
+      method: "GET",
+      credentials: isSameOrigin ? "same-origin" : "omit",
+      signal: controller ? controller.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    if (!res.ok) {
+      throw Object.assign(new Error(`HTTP ${res.status}`), {
+        status: res.status,
+        code: res.headers.get("x-proxy-error-code") || undefined,
+      });
+    }
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength === 0 || !isLikelyPdfBuffer(buf)) {
+      throw new Error("Response is not a valid PDF");
+    }
+    return buf;
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    throw err;
+  }
+}
 
 const syncedServerFileIds = new Set();
 const inFlightSyncFileIds = new Set();
@@ -122,7 +392,7 @@ function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
   checkSize
     .then(({ length }) => {
       // Avoid forcing full-book download or OOM spikes on huge/unknown-size streamed PDFs
-      if (!length || length > 35 * 1024 * 1024) return null;
+      if (!length || length > 45 * 1024 * 1024) return null;
       return pdfDocument.getData();
     })
     .then((uint8) => {
@@ -139,6 +409,42 @@ function persistDocumentOfflineInBackground(pdfDocument, url, metadata = {}) {
       }
     })
     .catch(() => {});
+}
+
+const inFlightWarmCaches = new Set();
+function scheduleIdleFullBookCache(fetchUrl, cacheUrl, totalLength, metadata = {}) {
+  if (!fetchUrl || !cacheUrl || !totalLength || totalLength > 45 * 1024 * 1024) return;
+  if (inFlightWarmCaches.has(cacheUrl)) return;
+  try {
+    const conn = typeof navigator !== "undefined" ? navigator.connection : null;
+    if (conn?.saveData) return;
+  } catch {}
+  inFlightWarmCaches.add(cacheUrl);
+  const run = () => {
+    fetchFullPdfBuffer(fetchUrl, 90000)
+      .then((buf) => {
+        if (buf && buf.byteLength > 0 && isLikelyPdfBuffer(buf)) {
+          return cachePdf(cacheUrl, buf, metadata.bookId, metadata.title).then(() => {
+            if (metadata.bookId) {
+              addDownloadedBookId(getAccountEmail(), metadata.bookId);
+            }
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlightWarmCaches.delete(cacheUrl);
+      });
+  };
+  if (typeof window !== "undefined") {
+    setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(run, { timeout: 6000 });
+      } else {
+        run();
+      }
+    }, 12000);
+  }
 }
 
 export async function loadPdfDocument(rawUrl, _metadata = {}) {
@@ -180,15 +486,11 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
   let loadingTask;
   let source = "remote";
   let loadedRawBuffer = null;
-  const online = typeof navigator === "undefined" ? true : navigator.onLine;
-  const fontOpts = online
-    ? {
-        cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/cmaps/",
-        cMapPacked: true,
-        standardFontDataUrl:
-          "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/standard_fonts/",
-      }
-    : {};
+  const fontOpts = {
+    cMapUrl: apiUrl("/pdfjs/cmaps/"),
+    cMapPacked: true,
+    standardFontDataUrl: apiUrl("/pdfjs/standard_fonts/"),
+  };
 
   // 1.5 Support base64 data:application/pdf URLs directly
   if (!loadingTask && url.startsWith("data:application/pdf")) {
@@ -316,7 +618,10 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
     }
 
     if (!loadingTask) {
-      const cloudBuffer = await fetchFirestorePdfBuffer(url, undefined, _metadata);
+      const cloudBuffer = await fetchFirestorePdfBuffer(url, undefined, _metadata, {
+        skipIdbCheck: true,
+        skipDiskCheck: Boolean(fileId),
+      });
       loadedRawBuffer = cloudBuffer.slice(0);
       loadingTask = pdfjsLib.getDocument({
         data: cloudBuffer,
@@ -326,7 +631,7 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
     }
   }
 
-  // 4. Network Load with Progressive Streaming & Range Requests
+  // 4. Network Load — Unified Range Transport + Direct/Proxy ArrayBuffer Engine (identical to small books)
   const toAbsoluteUrl = (candidate) => {
     const s = String(candidate || "").trim();
     if (!s) return s;
@@ -343,22 +648,136 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
     url && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)
       ? getApiCandidateUrls(`/api/proxy-pdf?url=${encodeURIComponent(url)}`).map(toAbsoluteUrl)
       : [];
-  const chunkBytes = preferProxyFirst ? 1024 * 1024 : 65536 * 4;
+  const multipartProxyUrl = isMultipartManifestUrl(url)
+    ? toAbsoluteUrl(apiUrl(`/api/multipart-media?m=${encodeURIComponent(url)}`))
+    : "";
+
+  const tryOpenWithFetchRangeTransport = async (targetUrl, useFonts = true) => {
+    const probe = await probeRemotePdf(targetUrl, 28000);
+    if (probe.errorCode === "DRIVE_NOT_PUBLIC") {
+      throw Object.assign(new Error("DRIVE_NOT_PUBLIC"), { code: "DRIVE_NOT_PUBLIC", status: 403 });
+    }
+    if (probe.mode === "range") {
+      configurePdfWorker();
+      const transport = new FetchRangeTransport(targetUrl, probe.totalLength, probe.initialData);
+      const task = pdfjsLib.getDocument({
+        range: transport,
+        length: probe.totalLength,
+        rangeChunkSize: 512 * 1024,
+        ...(useFonts ? fontOpts : {}),
+      });
+      return { doc: await task.promise, mode: "range", targetUrl, totalLength: probe.totalLength };
+    }
+    if (probe.mode === "full" && probe.buffer) {
+      configurePdfWorker();
+      const repaired = await repairTruncatedPdfBuffer(probe.buffer);
+      loadedRawBuffer = repaired.slice(0);
+      const task = pdfjsLib.getDocument({
+        data: repaired,
+        ...(useFonts ? fontOpts : {}),
+      });
+      return { doc: await task.promise, mode: "full" };
+    }
+    throw Object.assign(new Error(probe.errorCode || "PROBE_FAILED"), {
+      status: probe.status,
+      cause: probe.error,
+    });
+  };
+
+  if (!loadingTask && /^https?:\/\//i.test(url)) {
+    const rangeTargets = isMultipartManifestUrl(url)
+      ? [multipartProxyUrl]
+      : preferProxyFirst
+      ? [...proxyCandidates, url]
+      : [url, ...proxyCandidates];
+
+    let lastNetErr = null;
+
+    // 4A. Primary path: Main-thread fetch() PDFDataRangeTransport (1MB chunks + parallel tail prefetch)
+    for (const target of rangeTargets) {
+      if (!target) continue;
+      try {
+        const opened = await tryOpenWithFetchRangeTransport(target, true);
+        if (opened?.doc) {
+          if (opened.mode === "full") {
+            persistDocumentOfflineInBackground(opened.doc, url, _metadata);
+          } else if (opened.mode === "range" && opened.totalLength) {
+            scheduleIdleFullBookCache(opened.targetUrl, url, opened.totalLength, _metadata);
+          }
+          cacheActiveDocument(url, opened.doc);
+          return opened.doc;
+        }
+      } catch (err) {
+        if (err?.code === "DRIVE_NOT_PUBLIC") {
+          throw new Error(getArabicPdfErrorMessage(err));
+        }
+        lastNetErr = err;
+        console.warn("Range transport failed for", target.slice(0, 80), err?.name, err?.message);
+      }
+    }
+
+    // 4B. Secondary path (EXACT same engine as small books): full fetch() -> ArrayBuffer -> repair -> getDocument({ data })
+    if (!isMultipartManifestUrl(url)) {
+      const fullTargets = Array.from(new Set([url, ...proxyCandidates].filter(Boolean)));
+      for (const target of fullTargets) {
+        try {
+          const rawBuf = await fetchFullPdfBuffer(target, 60000);
+          const repaired = await repairTruncatedPdfBuffer(rawBuf);
+          loadedRawBuffer = repaired.slice(0);
+          configurePdfWorker();
+          try {
+            const task = pdfjsLib.getDocument({ data: repaired.slice(0), ...fontOpts });
+            const doc = await task.promise;
+            persistDocumentOfflineInBackground(doc, url, _metadata);
+            cacheActiveDocument(url, doc);
+            return doc;
+          } catch {
+            const plainTask = pdfjsLib.getDocument({ data: repaired.slice(0) });
+            const doc = await plainTask.promise;
+            persistDocumentOfflineInBackground(doc, url, _metadata);
+            cacheActiveDocument(url, doc);
+            return doc;
+          }
+        } catch (err) {
+          if (err?.code === "DRIVE_NOT_PUBLIC") {
+            throw new Error(getArabicPdfErrorMessage(err));
+          }
+          lastNetErr = err;
+          console.warn("Full fetch fallback failed for", target.slice(0, 80), err?.name, err?.message);
+        }
+      }
+    }
+
+    // 4C. Final fallback: standard PDF.js URL loader without external fonts
+    for (const target of rangeTargets) {
+      if (!target) continue;
+      try {
+        configurePdfWorker();
+        const task = pdfjsLib.getDocument({
+          url: target,
+          disableAutoFetch: true,
+          disableStream: true,
+          disableRange: true,
+        });
+        const doc = await task.promise;
+        cacheActiveDocument(url, doc);
+        return doc;
+      } catch (err) {
+        lastNetErr = err;
+      }
+    }
+
+    throw new Error(getArabicPdfErrorMessage(lastNetErr));
+  }
 
   if (!loadingTask) {
-    const streamTargetUrl = isMultipartManifestUrl(url)
-      ? toAbsoluteUrl(apiUrl(`/api/multipart-media?m=${encodeURIComponent(url)}`))
-      : preferProxyFirst && proxyCandidates.length > 0
-      ? proxyCandidates[0]
-      : url;
-    if (preferProxyFirst) source = "remote-proxy";
     loadingTask = pdfjsLib.getDocument({
-      url: streamTargetUrl,
+      url,
       ...fontOpts,
       disableAutoFetch: false,
       disableStream: false,
       disableRange: false,
-      rangeChunkSize: chunkBytes, // 1MB for Drive proxy (4x fewer round trips), 256KB for direct hosts
+      rangeChunkSize: 65536 * 4,
     });
   }
 
@@ -407,97 +826,10 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
         }
         return pdfDocument;
       } catch {
-        // Proceed to next fallback
+        // Proceed to error handler below
       }
     }
 
-    // Progressive Range + Non-Range Fallbacks for any external URL & Android APK/AAB WebViews
-    if ((source === "remote" || source === "remote-proxy") && /^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)) {
-      if (proxyCandidates.length > 0 && /drive\.google\.com|googleusercontent\.com/i.test(url)) {
-        try {
-          const diag = await fetch(proxyCandidates[0], { method: "HEAD" });
-          if (diag.status === 403 && diag.headers.get("x-proxy-error-code") === "DRIVE_NOT_PUBLIC") {
-            throw Object.assign(new Error("DRIVE_NOT_PUBLIC"), { code: "DRIVE_NOT_PUBLIC" });
-          }
-        } catch (diagErr) {
-          if (diagErr?.code === "DRIVE_NOT_PUBLIC") {
-            throw new Error(getArabicPdfErrorMessage(diagErr));
-          }
-        }
-      }
-      const attemptPlans = [];
-      if (source === "remote") {
-        // First try progressive Range streaming through each /api/proxy-pdf candidate (crucial for >50MB CORS-blocked PDFs)
-        for (const candidateProxy of proxyCandidates) {
-          attemptPlans.push({
-            url: candidateProxy,
-            disableAutoFetch: false,
-            disableStream: false,
-            disableRange: false,
-            rangeChunkSize: 1024 * 1024,
-            withFonts: true,
-          });
-        }
-      } else if (proxyCandidates.length > 1) {
-        for (let i = 1; i < proxyCandidates.length; i++) {
-          attemptPlans.push({
-            url: proxyCandidates[i],
-            disableAutoFetch: false,
-            disableStream: false,
-            disableRange: false,
-            rangeChunkSize: 1024 * 1024,
-            withFonts: true,
-          });
-        }
-      }
-
-      // Direct non-Range fallback (works directly for drive.usercontent.google.com which sends Access-Control-Allow-Origin: *)
-      attemptPlans.push({
-        url,
-        disableAutoFetch: true,
-        disableStream: true,
-        disableRange: true,
-        withFonts: true,
-      });
-
-      // Finally try proxied URL with non-Range fallback and without external CDN fontOpts
-      for (const candidateProxy of proxyCandidates) {
-        attemptPlans.push({
-          url: candidateProxy,
-          disableAutoFetch: true,
-          disableStream: true,
-          disableRange: true,
-          withFonts: true,
-        });
-        attemptPlans.push({
-          url: candidateProxy,
-          disableAutoFetch: true,
-          disableStream: true,
-          disableRange: true,
-          withFonts: false,
-        });
-      }
-
-      for (const plan of attemptPlans) {
-        try {
-          configurePdfWorker();
-          const retryTask = pdfjsLib.getDocument({
-            url: plan.url,
-            ...(plan.withFonts ? fontOpts : {}),
-            disableAutoFetch: plan.disableAutoFetch,
-            disableStream: plan.disableStream,
-            disableRange: plan.disableRange,
-            ...(plan.rangeChunkSize ? { rangeChunkSize: plan.rangeChunkSize } : {}),
-          });
-          const pdfDocument = await retryTask.promise;
-          persistDocumentOfflineInBackground(pdfDocument, url, _metadata);
-          cacheActiveDocument(url, pdfDocument);
-          return pdfDocument;
-        } catch (retryErr) {
-          console.warn("PDF fallback attempt failed:", plan.url.slice(0, 60), retryErr?.name, retryErr?.message);
-        }
-      }
-    }
     console.warn("PDF Load Warning:", error?.name, error?.message || error);
     throw new Error(getArabicPdfErrorMessage(error));
   }
@@ -547,8 +879,47 @@ export function clearPageCache() {
   pageTextCache.clear();
 }
 
-export function prefetchPdf(_url) {
-  // Lightweight no-op to avoid background worker contention before reader opens
+export function prefetchPdf(rawUrl, metadata = {}) {
+  if (!rawUrl || typeof window === "undefined") return;
+  try {
+    const conn = navigator.connection;
+    if (conn?.saveData || (navigator.onLine === false)) return;
+  } catch {}
+  const trimmed = String(rawUrl || "").trim();
+  const url = /^https?:\/\//i.test(trimmed) ? normalizeCloudAssetUrl(trimmed, "pdf") : trimmed;
+  if (!url || activeDocuments.has(url) || inFlightDocumentLoads.has(url)) return;
+
+  // Coalesced lightweight 512KB head warm-up: warms client probe promise + server tail prefetch + server SSD disk cache
+  (async () => {
+    const cachedMeta = await findCachedPdfMeta({
+      url,
+      bookId: metadata?.bookId,
+      title: metadata?.title,
+    }).catch(() => null);
+    if (cachedMeta) return;
+
+    if (url.startsWith("firestore://book_files/")) {
+      const fileId = url.replace("firestore://book_files/", "").split("/")[0].trim();
+      if (fileId) {
+        const cleanTitle = String(metadata?.title || "")
+          .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+          .replace(/\.pdf$/i, "")
+          .trim();
+        const querySuffix = cleanTitle ? `?title=${encodeURIComponent(cleanTitle)}` : "";
+        const diskUrl = getApiCandidateUrls(`/api/book-pdf/${encodeURIComponent(fileId)}${querySuffix}`)[0];
+        if (diskUrl) {
+          await fetch(diskUrl, { method: "HEAD" }).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    if (/^https?:\/\//i.test(url) && !isMultipartManifestUrl(url)) {
+      const proxyUrl = apiUrl(`/api/proxy-pdf?url=${encodeURIComponent(url)}`);
+      const target = shouldPreferPdfProxy(url) ? proxyUrl : url;
+      await probeRemotePdf(target, 25000).catch(() => {});
+    }
+  })().catch(() => {});
 }
 
 export function releasePdfDocument(url) {
@@ -757,5 +1128,9 @@ function getArabicPdfErrorMessage(error) {
     return t.pdfErrPassword;
   }
 
-  return t.pdfErrOpenFailed;
+  const shortDetail = String(error.code || error.status || error.name || error.message || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  return shortDetail ? `${t.pdfErrOpenFailed} (${shortDetail})` : t.pdfErrOpenFailed;
 }

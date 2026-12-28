@@ -2,11 +2,8 @@ import { useState } from "react";
 import { appClient } from "@/api/appClient";
 import {
   getCachedBooks,
-  getCachedVideos,
-  getCachedVideoChannels,
   getCachedSocialChannels,
   getCachedSettings,
-  getSavedOfflineVideoIds,
   getStorageEstimate,
 } from "@/lib/offlineDB";
 import {
@@ -26,28 +23,12 @@ import {
   Wrench,
   ShieldCheck,
   Database,
-  Film,
   BookOpen,
   Globe,
   Smartphone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-
-function extractYouTubeId(url) {
-  if (!url || typeof url !== "string") return "";
-  const clean = url.trim();
-  const patterns = [
-    /(?:youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/live\/)([a-zA-Z0-9_-]{11})/,
-    /^([a-zA-Z0-9_-]{11})$/,
-  ];
-  for (const p of patterns) {
-    const m = clean.match(p);
-    if (m && m[1]) return m[1];
-  }
-  return "";
-}
 
 export default function DevTesting() {
   const t = useT();
@@ -78,99 +59,18 @@ export default function DevTesting() {
       },
     },
     {
-      id: "db_videos",
-      category: "database",
-      name: "فهرس الفيديوهات المرئية",
-      icon: "🎥",
-      run: async () => {
-        const t0 = performance.now();
-        const videos = await appClient.entities.Video.filter({ is_short: false }, "-created_date", 100);
-        const ms = Math.round(performance.now() - t0);
-        return {
-          pass: Array.isArray(videos),
-          ms,
-          detail: `${Array.isArray(videos) ? videos.length : 0} فيديو عادي (${ms}ms)`,
-        };
-      },
-    },
-    {
-      id: "db_shorts",
-      category: "shorts",
-      name: "فهرس مقاطع الشورتس (Shorts)",
-      icon: "⚡",
-      run: async () => {
-        const t0 = performance.now();
-        const shorts = await appClient.entities.Video.filter({ is_short: true }, "-created_date", 100);
-        const ms = Math.round(performance.now() - t0);
-        return {
-          pass: Array.isArray(shorts),
-          ms,
-          detail: `${Array.isArray(shorts) ? shorts.length : 0} مقطع شورت متاح (${ms}ms)`,
-        };
-      },
-    },
-    {
-      id: "shorts_crud_roundtrip",
-      category: "shorts",
-      name: "فحص سلامة وبنية مقاطع الشورتس (بدون تعديل بيانات الإنتاج)",
-      icon: "🧪",
-      run: async () => {
-        const t0 = performance.now();
-        const videos = await appClient.entities.Video.list("-created_date", 200);
-        const shorts = Array.isArray(videos)
-          ? videos.filter((v) => v && (v.video_type === "short" || v.is_short))
-          : [];
-        const validStructure = shorts.every(
-          (v) => typeof v.id === "string" && typeof v.title === "string"
-        );
-        const ms = Math.round(performance.now() - t0);
-        return {
-          pass: Array.isArray(videos) && validStructure,
-          ms,
-          detail: validStructure
-            ? `فحص آمن بدون تعديل الإنتاج: ${shorts.length} شورت سليم البنية (${ms}ms)`
-            : "يوجد سجل شورت ببنية غير مكتملة",
-        };
-      },
-    },
-    {
-      id: "youtube_parser",
-      category: "shorts",
-      name: "محلل روابط يوتيوب والشورتس (YouTube & Shorts Parser)",
-      icon: "🔗",
-      run: () => {
-        const samples = [
-          { url: "https://www.youtube.com/shorts/abc123XYZ89", expected: "abc123XYZ89" },
-          { url: "https://youtu.be/abc123XYZ89?si=123", expected: "abc123XYZ89" },
-          { url: "https://www.youtube.com/watch?v=abc123XYZ89", expected: "abc123XYZ89" },
-          { url: "https://www.youtube.com/embed/abc123XYZ89", expected: "abc123XYZ89" },
-        ];
-        const allOk = samples.every((s) => extractYouTubeId(s.url) === s.expected);
-        return {
-          pass: allOk,
-          ms: 1,
-          detail: allOk
-            ? "يستخرج معرفات الشورتس والروابط المختصرة والمباشرة بدقة 100%"
-            : "فشل في تحليل بعض صيغ روابط يوتيوب",
-        };
-      },
-    },
-    {
       id: "db_channels",
       category: "database",
-      name: "قنوات الفيديو وقنوات التواصل",
-      icon: "📺",
+      name: "قنوات التواصل",
+      icon: "📡",
       run: async () => {
         const t0 = performance.now();
-        const [vChannels, sChannels] = await Promise.all([
-          appClient.entities.VideoChannel.list("-created_date", 50),
-          appClient.entities.SocialChannel.list("sort_order", 50),
-        ]);
+        const sChannels = await appClient.entities.SocialChannel.list("sort_order", 50);
         const ms = Math.round(performance.now() - t0);
         return {
-          pass: Array.isArray(vChannels) && Array.isArray(sChannels),
+          pass: Array.isArray(sChannels),
           ms,
-          detail: `${vChannels?.length || 0} قناة فيديو • ${sChannels?.length || 0} قناة تواصل (${ms}ms)`,
+          detail: `${sChannels?.length || 0} قناة تواصل (${ms}ms)`,
         };
       },
     },
@@ -261,21 +161,18 @@ export default function DevTesting() {
       icon: "💾",
       run: async () => {
         const t0 = performance.now();
-        const [b, v, vc, sc, st, est] = await Promise.all([
+        const [b, sc, st, est] = await Promise.all([
           getCachedBooks(),
-          getCachedVideos(),
-          getCachedVideoChannels(),
           getCachedSocialChannels(),
           getCachedSettings(),
           getStorageEstimate(),
         ]);
-        const ov = getSavedOfflineVideoIds();
         const ms = Math.round(performance.now() - t0);
         const usedMB = est?.usage ? (est.usage / (1024 * 1024)).toFixed(1) : "0.0";
         return {
-          pass: Array.isArray(b) && Array.isArray(v) && Array.isArray(vc) && Array.isArray(sc) && Array.isArray(st),
+          pass: Array.isArray(b) && Array.isArray(sc) && Array.isArray(st),
           ms,
-          detail: `كتب: ${b.length} • فيديوهات: ${v.length} • محفوظ بلا إنترنت: ${ov.length} • المساحة: ${usedMB}MB (${ms}ms)`,
+          detail: `كتب: ${b.length} • قنوات تواصل: ${sc.length} • المساحة: ${usedMB}MB (${ms}ms)`,
         };
       },
     },
@@ -402,29 +299,10 @@ export default function DevTesting() {
   const handleAutoRepair = async () => {
     setRepairing(true);
     try {
-      // 1. Clean any leftover diagnostic test shorts/videos
-      const allVids = await appClient.entities.Video.list("-created_date", 300);
-      let cleaned = 0;
-      if (Array.isArray(allVids)) {
-        for (const v of allVids) {
-          if (
-            v?._diag_test ||
-            v?.title === "__اختبار_شورت_تلقائي__" ||
-            v?.title === "__اختبار_شورت_محدث__"
-          ) {
-            await appClient.entities.Video.delete(v.id);
-            cleaned++;
-          }
-        }
-      }
-      // 2. Clean temporary test annotations
+      // 1. Clean temporary test annotations
       clearPageAnnotations("__diag_test_book__", 9999);
-      // 3. Re-run tests to confirm 100% health
-      toast.success(
-        cleaned > 0
-          ? `تم تنظيف ${cleaned} سجل اختباري وإصلاح الفهارس بنجاح`
-          : "تم فحص وإصلاح الفهارس والطوابير المحلية بنجاح"
-      );
+      // 2. Re-run tests to confirm 100% health
+      toast.success("تم فحص وإصلاح الفهارس والطوابير المحلية بنجاح");
       await runAllTests();
     } catch (err) {
       toast.error("حدث خطأ أثناء الإصلاح التلقائي: " + (err?.message || ""));
@@ -443,7 +321,6 @@ export default function DevTesting() {
   const categories = [
     { id: "all", label: "الكل", icon: FlaskConical },
     { id: "database", label: "قاعدة البيانات", icon: Database },
-    { id: "shorts", label: "الشورتس والفيديو", icon: Film },
     { id: "viewer", label: "العارض والقلم", icon: BookOpen },
     { id: "offline", label: "التخزين المحلي", icon: ShieldCheck },
     { id: "i18n", label: "اللغات الست", icon: Globe },
@@ -458,7 +335,7 @@ export default function DevTesting() {
             <FlaskConical className="w-5 h-5 text-primary" /> مركز الفحص والاختبار والإصلاح الذاتي
           </h2>
           <p className="text-xs sm:text-sm text-muted-foreground">
-            فحص عميق لجميع أنظمة التطبيق: الشورتس، الكتب، العارض، القلم، التخزين، واللغات الست
+            فحص عميق لجميع أنظمة التطبيق: الكتب، العارض، القلم، التخزين، واللغات الست
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -539,10 +416,10 @@ export default function DevTesting() {
           <div className="p-12 text-center space-y-3">
             <FlaskConical className="w-12 h-12 text-muted-foreground/30 mx-auto" />
             <p className="text-sm font-bold text-foreground">
-              جاهز لفحص 14 نظاماً فرعياً في التطبيق
+              جاهز لفحص {tests.length} أنظمة فرعية في التطبيق
             </p>
             <p className="text-xs text-muted-foreground max-w-md mx-auto">
-              يتضمن الفحص اختباراً حياً لرفع وتعديل وحذف الشورتس، وفحص العارض والقلم، ومخازن IndexedDB، واللغات الست.
+              يتضمن الفحص قاعدة البيانات، العارض والقلم، مخازن IndexedDB، اللغات الست، وتوافق الأجهزة.
             </p>
           </div>
         ) : (

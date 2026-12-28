@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { appClient, deleteFirestorePdfChunks } from "@/api/appClient";
+import { appClient, deleteFirestorePdfChunks, getCloudStorageStatus } from "@/api/appClient";
 import { BookPlus, Pencil, Trash2, Upload, Check, Search, RefreshCw, BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,12 +45,19 @@ export default function DevBooks() {
   const [pdfSpeed, setPdfSpeed]             = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [uploadProvider, setUploadProvider] = useState("auto");
+  const [cloudProviders, setCloudProviders] = useState({});
 
   const categories = (() => { try { return JSON.parse(getSetting("categories") || "[]"); } catch(e) { return []; } })().length > 0
     ? (() => { try { return JSON.parse(getSetting("categories")); } catch(e) { return DEFAULT_CATS; } })()
     : DEFAULT_CATS;
 
-  useEffect(() => { loadBooks(); }, []);
+  useEffect(() => {
+    loadBooks();
+    getCloudStorageStatus().then((st) => {
+      if (st?.providers) setCloudProviders(st.providers);
+    }).catch(() => {});
+  }, []);
 
   const loadBooks = async () => {
     setLoading(true);
@@ -203,6 +210,7 @@ export default function DevBooks() {
       // 1. Upload & cache the file immediately so form.pdf_url is set right away (<200ms)
       const uploadRes = await appClient.integrations.Core.UploadFile({
         file,
+        provider: isPdf ? uploadProvider : "auto",
         onProgress: isPdf
           ? ({ percent, speedText }) => {
               setPdfProgress(percent || 0);
@@ -238,6 +246,12 @@ export default function DevBooks() {
         setPdfSpeed("");
         if (uploadRes?.warning) {
           toast.warning(uploadRes.warning);
+        } else if (uploadRes?.storage === "archive_org") {
+          toast.success("تم رفع ملف PDF إلى Archive.org (تخزين دائم غير محدود) ✓");
+        } else if (uploadRes?.storage === "appwrite") {
+          toast.success("تم رفع ملف PDF إلى Appwrite Cloud بنجاح ✓");
+        } else if (uploadRes?.storage === "mega") {
+          toast.success("تم رفع ملف PDF إلى Mega.nz (20 جيجابايت) بنجاح ✓");
         } else if (uploadRes?.storage === "supabase_multipart") {
           toast.success(`تم تقسيم ورفع الكتاب الضخم (${uploadRes.partsCount || ""} أجزاء) إلى Supabase بنجاح ✓`);
         } else if (uploadRes?.storage === "supabase") {
@@ -517,6 +531,32 @@ export default function DevBooks() {
               </div>
             </div>
             <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs text-muted-foreground">مزود التخزين السحابي للرفع:</Label>
+                <select
+                  value={uploadProvider}
+                  onChange={(e) => setUploadProvider(e.target.value)}
+                  disabled={pdfUploading}
+                  className="h-7 rounded-lg border border-input bg-background text-foreground px-2 text-xs"
+                >
+                  <option value="auto">تلقائي (الأفضل مجاناً)</option>
+                  <option value="archive_org">
+                    Archive.org — غير محدود {cloudProviders.archiveOrg ? "✓" : ""}
+                  </option>
+                  <option value="github_releases">
+                    GitHub Releases — حتى 1.9 جيجا {cloudProviders.githubReleases ? "✓" : ""}
+                  </option>
+                  <option value="appwrite">
+                    Appwrite Cloud — 2 جيجابايت {cloudProviders.appwrite ? "✓" : ""}
+                  </option>
+                  <option value="mega">
+                    Mega.nz — 20 جيجابايت {cloudProviders.mega ? "✓" : ""}
+                  </option>
+                  <option value="supabase">
+                    Supabase Storage — 1 جيجابايت {cloudProviders.supabase ? "✓" : ""}
+                  </option>
+                </select>
+              </div>
               <div className="flex gap-2 items-center">
                 <Input
                   value={form.pdf_url}
@@ -534,7 +574,7 @@ export default function DevBooks() {
                       setForm(p=>({...p, pdf_url: val, title: p.title || titleFromPdfUrl(val)}));
                     }
                   }}
-                  placeholder="رابط PDF أو رابط Google Drive / Dropbox / Archive.org"
+                  placeholder="رابط PDF أو رابط Drive / Archive.org / Mega.nz / Dropbox"
                   className="text-xs h-8 flex-1"
                   dir="ltr"
                 />
@@ -542,7 +582,7 @@ export default function DevBooks() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!form.pdf_url || pdfUploading || form.pdf_url.startsWith("blob:") || form.pdf_url.includes("base44") || form.pdf_url.startsWith("firestore://") || form.pdf_url.startsWith("https://firebasestorage.googleapis.com/") || form.pdf_url.startsWith("https://local.daraluloom.app/") || form.pdf_url.includes(".supabase.") || form.pdf_url.includes("github.com/")}
+                  disabled={!form.pdf_url || pdfUploading || form.pdf_url.startsWith("blob:") || form.pdf_url.includes("base44") || form.pdf_url.startsWith("firestore://") || form.pdf_url.startsWith("https://firebasestorage.googleapis.com/") || form.pdf_url.startsWith("https://local.daraluloom.app/") || form.pdf_url.includes(".supabase.") || form.pdf_url.includes("github.com/") || form.pdf_url.includes("archive.org/") || form.pdf_url.includes(".appwrite.io") || form.pdf_url.includes("mega.nz/") || form.pdf_url.includes("mega.co.nz/")}
                   onClick={() => handleAutoUploadFromUrl(form.pdf_url)}
                   className="text-xs h-8 shrink-0 gap-1 rounded-lg"
                 >
@@ -563,14 +603,18 @@ export default function DevBooks() {
                 (String(form.pdf_url || "").includes(".supabase.co/storage/") ||
                 String(form.pdf_url || "").includes(".supabase.in/storage/") ||
                 String(form.pdf_url || "").includes("github.com/") ||
-                String(form.pdf_url || "").includes("objects.githubusercontent.com"))) && (
+                String(form.pdf_url || "").includes("objects.githubusercontent.com") ||
+                String(form.pdf_url || "").includes("archive.org/download/") ||
+                String(form.pdf_url || "").includes(".appwrite.io/") ||
+                String(form.pdf_url || "").includes("mega.nz/") ||
+                String(form.pdf_url || "").includes("mega.co.nz/"))) && (
                 <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  ✓ الكتاب الضخم محفوظ في التخزين السحابي المجاني الدائم ويعمل في كل الأجهزة ✓
+                  ✓ الكتاب محفوظ في التخزين السحابي المجاني الدائم ويعمل في كل الأجهزة ✓
                 </p>
               )}
               {String(form.pdf_url || "").startsWith("firestore://book_files/") && (
                 <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  ✓ الملف محفوظ عبر التخزين المجاني في Firestore (حتى 15 ميجا دائماً في السحابة، ويدعم الكتب الأكبر عبر Supabase أو رابط Drive/Archive المباشر).
+                  ✓ الملف محفوظ عبر التخزين المجاني في Firestore (حتى 15 ميجا دائماً في السحابة، ويدعم الكتب الأكبر عبر Archive.org / GitHub / Appwrite / Mega).
                 </p>
               )}
               {String(form.pdf_url || "").startsWith("https://local.daraluloom.app/") && (

@@ -29,7 +29,7 @@ import {
   saveReadingPosition,
   computeFileFingerprint,
 } from "@/lib/intelligentReader/positionManager";
-import { useT } from "@/lib/i18n";
+import { useT, ensureReaderTranslations } from "@/lib/i18n";
 
 const READER_THEMES = {
   light: {
@@ -67,6 +67,15 @@ const READER_THEMES = {
     border: "#1E293B",
     pageBg: "#12151C",
     pageFilter: "invert(1) hue-rotate(180deg) contrast(0.90) brightness(0.95)",
+  },
+  amoled: {
+    id: "amoled",
+    bg: "#000000",
+    text: "#F5F5F5",
+    toolbar: "#050505",
+    border: "#262626",
+    pageBg: "#000000",
+    pageFilter: "invert(1) hue-rotate(180deg) contrast(0.96) brightness(0.92)",
   },
 };
 
@@ -122,6 +131,9 @@ export default function ProBookViewer({
   onBack,
 }) {
   const t = useT();
+  useEffect(() => {
+    ensureReaderTranslations();
+  }, []);
   const bookId = book?.id || bookIdProp || "default_book";
   const pdfUrl =
     book?.pdf_url ||
@@ -185,8 +197,41 @@ export default function ProBookViewer({
       return "vertical";
     }
   });
-  const [brightness, setBrightness] = useState(100);
+  const [brightness, setBrightness] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem("dau_reader_brightness"));
+      return Number.isFinite(v) && v >= 45 && v <= 100 ? v : 100;
+    } catch {
+      return 100;
+    }
+  });
+  const [warmth, setWarmth] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem("dau_reader_warmth"));
+      return Number.isFinite(v) && v >= 0 && v <= 45 ? v : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [contrastBoost, setContrastBoost] = useState(() => {
+    try {
+      return localStorage.getItem("dau_reader_contrast") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Brief non-blocking feedback toast
+  const [viewerToast, setViewerToast] = useState(null);
+  const viewerToastTimerRef = useRef(null);
+  const showViewerToast = useCallback((msg) => {
+    setViewerToast(msg);
+    if (viewerToastTimerRef.current) clearTimeout(viewerToastTimerRef.current);
+    viewerToastTimerRef.current = setTimeout(() => {
+      setViewerToast(null);
+    }, 2200);
+  }, []);
 
   // Panels & Drawers
   const [activePanel, setActivePanel] = useState(null); // null | "toc" | "search" | "settings" | "goto"
@@ -200,6 +245,8 @@ export default function ProBookViewer({
   const [annotationTool, setAnnotationTool] = useState("pen");
   const [annotationColor, setAnnotationColor] = useState("#EF4444");
   const [annotationStrokeWidth, setAnnotationStrokeWidth] = useState(4);
+  const [annotationOpacity, setAnnotationOpacity] = useState(1);
+  const [annotationStylusOnly, setAnnotationStylusOnly] = useState(false);
   const [pageAnnotationCount, setPageAnnotationCount] = useState(0);
   const [canRedoAnnot, setCanRedoAnnot] = useState(false);
   const [annotationRevision, setAnnotationRevision] = useState(0);
@@ -239,16 +286,29 @@ export default function ProBookViewer({
   });
   const flipLockRef = useRef(false);
   const flipTimerRef = useRef(null);
+  const outlineTimerRef = useRef(null);
+  const activeBookIdRef = useRef(bookId);
+  activeBookIdRef.current = bookId;
 
   useEffect(() => {
     return () => {
       if (flipTimerRef.current) clearTimeout(flipTimerRef.current);
+      if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current);
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      if (viewerToastTimerRef.current) clearTimeout(viewerToastTimerRef.current);
       if (gestureRef.current.rafId) cancelAnimationFrame(gestureRef.current.rafId);
     };
   }, []);
 
-  const themeCfg = READER_THEMES[theme] || READER_THEMES.light;
+  const isDarkTheme = theme === "dark" || theme === "dusk" || theme === "amoled";
+  const baseThemeCfg = READER_THEMES[theme] || READER_THEMES.light;
+  const themeCfg = useMemo(() => {
+    if (!contrastBoost) return baseThemeCfg;
+    const baseFilter = baseThemeCfg.pageFilter && baseThemeCfg.pageFilter !== "none"
+      ? `${baseThemeCfg.pageFilter} contrast(1.12)`
+      : "contrast(1.12)";
+    return { ...baseThemeCfg, pageFilter: baseFilter };
+  }, [baseThemeCfg, contrastBoost]);
 
   // Keep parent ReadBook header progress badge synchronized
   useEffect(() => {
@@ -324,13 +384,23 @@ export default function ProBookViewer({
       setCurrentPage(validInit);
       setScrollTriggerPage({ page: validInit, seq: Date.now() });
 
-      extractRealPdfOutline(doc)
-        .then((outline) => {
-          if (Array.isArray(outline) && outline.length > 0) {
-            setRealPdfOutline(outline);
-          }
-        })
-        .catch(() => {});
+      const requestedBookId = bookId;
+      if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current);
+      outlineTimerRef.current = setTimeout(() => {
+        outlineTimerRef.current = null;
+        if (activeBookIdRef.current !== requestedBookId) return;
+        extractRealPdfOutline(doc)
+          .then((outline) => {
+            if (
+              activeBookIdRef.current === requestedBookId &&
+              Array.isArray(outline) &&
+              outline.length > 0
+            ) {
+              setRealPdfOutline(outline);
+            }
+          })
+          .catch(() => {});
+      }, 150);
     } catch (err) {
       setError(err?.message || t.readerLoadError || t.pdfErrOpenFailed);
     } finally {
@@ -426,13 +496,39 @@ export default function ProBookViewer({
     }
   }, [viewMode, currentPage, updateCurrentPage, triggerSinglePageTransition, isBookRtl]);
 
-  // Theme & FitMode persistence
-  const handleChangeTheme = (newTheme) => {
+  // Theme & Eye Comfort persistence
+  const handleChangeTheme = useCallback((newTheme) => {
     setTheme(newTheme);
     try {
       localStorage.setItem("dau_reader_theme", newTheme);
     } catch {}
-  };
+  }, []);
+
+  const handleChangeBrightness = useCallback((val) => {
+    const clamped = Math.min(100, Math.max(45, Number(val) || 100));
+    setBrightness(clamped);
+    try {
+      localStorage.setItem("dau_reader_brightness", String(clamped));
+    } catch {}
+  }, []);
+
+  const handleChangeWarmth = useCallback((val) => {
+    const clamped = Math.min(45, Math.max(0, Number(val) || 0));
+    setWarmth(clamped);
+    try {
+      localStorage.setItem("dau_reader_warmth", String(clamped));
+    } catch {}
+  }, []);
+
+  const handleToggleContrastBoost = useCallback(() => {
+    setContrastBoost((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("dau_reader_contrast", next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const handleSelectFitMode = (newFit) => {
     setFitMode(newFit);
@@ -460,31 +556,30 @@ export default function ProBookViewer({
   );
 
   const toggleBookmark = useCallback(() => {
-    setBookmarks((prev) => {
-      const exists = prev.some(
-        (b) => (typeof b === "number" ? b : b.page) === currentPageRef.current
-      );
-      let updated;
-      if (exists) {
-        updated = prev.filter(
-          (b) => (typeof b === "number" ? b : b.page) !== currentPageRef.current
-        );
-      } else {
-        updated = [
-          ...prev,
+    const targetPage = currentPageRef.current;
+    const exists = bookmarks.some(
+      (b) => (typeof b === "number" ? b : b.page) === targetPage
+    );
+    const updated = exists
+      ? bookmarks.filter((b) => (typeof b === "number" ? b : b.page) !== targetPage)
+      : [
+          ...bookmarks,
           {
-            page: currentPageRef.current,
-            label: `${t.pageNo || "ص"} ${currentPageRef.current}`,
+            page: targetPage,
+            label: `${t.pageNo || "ص"} ${targetPage}`,
             timestamp: Date.now(),
           },
         ].sort((a, b) => (a.page || a) - (b.page || b));
-      }
-      try {
-        localStorage.setItem(`dau_bookmarks_${bookId}`, JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-  }, [bookId, t.pageNo]);
+    setBookmarks(updated);
+    try {
+      localStorage.setItem(`dau_bookmarks_${bookId}`, JSON.stringify(updated));
+    } catch {}
+    showViewerToast(
+      exists
+        ? (t.toastBookmarkRemoved || "تمت إزالة العلامة المرجعية من الصفحة {page}").replace("{page}", String(targetPage))
+        : (t.toastBookmarkAdded || "تم حفظ الصفحة {page} في العلامات المرجعية").replace("{page}", String(targetPage))
+    );
+  }, [bookmarks, bookId, t.pageNo, t.toastBookmarkRemoved, t.toastBookmarkAdded, showViewerToast]);
 
   const removeBookmark = useCallback(
     (page) => {
@@ -892,16 +987,6 @@ export default function ProBookViewer({
     applyLiveTransform(1, 0, 0);
   }, [applyLiveTransform]);
 
-  const handleFitPage = useCallback(() => {
-    setFitMode("page");
-    setZoom(1.0);
-    panRef.current = { x: 0, y: 0 };
-    applyLiveTransform(1, 0, 0);
-    try {
-      localStorage.setItem("dau_reader_fitmode", "page");
-    } catch {}
-  }, [applyLiveTransform]);
-
   const handleOpenGoTo = useCallback(() => {
     setGoToInput(String(currentPageRef.current));
     togglePanel("goto");
@@ -911,7 +996,7 @@ export default function ProBookViewer({
     <div
       ref={viewerRootRef}
       dir={t.dir || "rtl"}
-      className="fixed inset-0 flex flex-col overflow-hidden select-none z-50"
+      className="fixed inset-0 flex flex-col overflow-hidden select-none z-[60]"
       style={{
         backgroundColor: themeCfg.bg,
         color: themeCfg.text,
@@ -921,6 +1006,7 @@ export default function ProBookViewer({
       <TopHeaderBar
         title={effectiveBook?.title}
         themeCfg={themeCfg}
+        isDarkTheme={isDarkTheme}
         currentPage={currentPage}
         totalPages={totalPages}
         isBookmarked={isCurrentBookmarked}
@@ -943,9 +1029,36 @@ export default function ProBookViewer({
         onMouseDown={handleMouseDown}
         onMouseUp={handleMouseUp}
       >
+        {/* Warm Blue-Light Eye Comfort Overlay */}
+        {warmth > 0 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[55]"
+            style={{
+              backgroundColor: `rgba(255, 168, 76, ${Math.min(0.28, (warmth / 45) * 0.28).toFixed(3)})`,
+              mixBlendMode: "multiply",
+            }}
+          />
+        )}
+
+        {/* Brief Action Feedback Toast */}
+        {viewerToast && (
+          <div
+            role="status"
+            data-viewer-ui="true"
+            className="pointer-events-none fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-[110] px-4 py-2 rounded-xl border shadow-lg text-xs font-bold whitespace-nowrap"
+            style={{
+              backgroundColor: themeCfg.toolbar,
+              borderColor: themeCfg.border,
+              color: themeCfg.text,
+            }}
+          >
+            {viewerToast}
+          </div>
+        )}
         {loading ? (
           <div className="flex flex-col items-center justify-center gap-3 p-6">
-            <Loader2 className="w-9 h-9 animate-spin text-emerald-600" />
+            <Loader2 className="w-9 h-9 animate-spin text-primary" />
             <p className="text-xs font-bold opacity-80">
               {t.readerLoading || "جاري تحميل الكتاب..."}
             </p>
@@ -957,7 +1070,7 @@ export default function ProBookViewer({
             <button
               type="button"
               onClick={initPdf}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{t.readerRetry || "إعادة المحاولة"}</span>
@@ -977,6 +1090,8 @@ export default function ProBookViewer({
             annotationTool={annotationTool}
             annotationColor={annotationColor}
             annotationStrokeWidth={annotationStrokeWidth}
+            annotationOpacity={annotationOpacity}
+            annotationStylusOnly={annotationStylusOnly}
             annotationRevision={annotationRevision}
             onAnnotationChange={syncAnnotationMeta}
             bookId={bookId}
@@ -1015,6 +1130,8 @@ export default function ProBookViewer({
                     tool={annotationTool}
                     color={annotationColor}
                     size={annotationStrokeWidth}
+                    opacity={annotationOpacity}
+                    stylusOnly={annotationStylusOnly}
                     theme={theme}
                     revision={annotationRevision}
                     onAnnotationChange={syncAnnotationMeta}
@@ -1030,7 +1147,7 @@ export default function ProBookViewer({
           <TocPanel
             show={true}
             isRTL={isBookRtl}
-            darkMode={theme === "dark" || theme === "dusk"}
+            darkMode={isDarkTheme}
             theme={theme}
             outline={
               realPdfOutline.length > 0
@@ -1057,21 +1174,30 @@ export default function ProBookViewer({
         )}
 
         {activePanel === "search" && (
-          <div
-            dir={t.dir || "rtl"}
-            data-viewer-ui="true"
-            className="absolute top-2 right-2 sm:right-4 w-80 sm:w-96 max-w-[94vw] max-h-[75vh] flex flex-col rounded-2xl border shadow-2xl z-40 overflow-hidden"
-            style={{
-              backgroundColor: themeCfg.toolbar,
-              borderColor: themeCfg.border,
-              color: themeCfg.text,
-            }}
-          >
-            <div className="p-3 border-b border-current/10 flex items-center justify-between gap-2">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => handleSearchChange(e.target.value)}
+          <>
+            <div
+              data-viewer-ui="true"
+              onClick={() => setActivePanel(null)}
+              className="absolute inset-0 z-[80] bg-black/15"
+            />
+            <div
+              dir={t.dir || "rtl"}
+              data-viewer-ui="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-2 end-2 sm:end-4 w-80 sm:w-96 max-w-[calc(100vw-16px)] max-h-[75vh] flex flex-col rounded-2xl border shadow-2xl z-[85] overflow-hidden"
+              style={{
+                backgroundColor: themeCfg.toolbar,
+                borderColor: themeCfg.border,
+                color: themeCfg.text,
+              }}
+            >
+              <div className="p-3 border-b border-current/10 flex items-center justify-between gap-2">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => handleSearchChange(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && searchResults.length > 0) {
                     jumpToSearchResult(
@@ -1081,12 +1207,13 @@ export default function ProBookViewer({
                 }}
                 placeholder={t.idxSearchPlaceholder || "ابحث في الكتاب..."}
                 autoFocus
-                className="flex-1 px-3 py-1.5 rounded-xl border border-emerald-600 bg-transparent text-xs font-medium focus:outline-none"
+                className="flex-1 px-3 py-1.5 rounded-xl border border-primary bg-transparent text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/30"
               />
               <button
                 type="button"
                 onClick={() => setActivePanel(null)}
-                className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label={t.close || "إغلاق"}
+                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer touch-manipulation shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1133,11 +1260,11 @@ export default function ProBookViewer({
                     }}
                     className={`w-full text-start p-2.5 rounded-xl border transition-colors space-y-1 ${
                       idx === activeSearchIndex
-                        ? "border-emerald-600 bg-emerald-600/10"
-                        : "border-current/10 hover:border-emerald-600"
+                        ? "border-primary bg-primary/10"
+                        : "border-current/10 hover:border-primary"
                     }`}
                   >
-                    <div className="text-[11px] font-bold text-emerald-600">
+                    <div className="text-[11px] font-bold text-primary dark:text-cyan-400">
                       {t.pageNo || "ص"} {res.page}
                     </div>
                     <div className="text-xs opacity-85 line-clamp-2">
@@ -1166,6 +1293,7 @@ export default function ProBookViewer({
               )}
             </div>
           </div>
+          </>
         )}
 
         {activePanel === "settings" && (
@@ -1175,10 +1303,12 @@ export default function ProBookViewer({
             onSelectTheme={handleChangeTheme}
             fitMode={fitMode}
             onSelectFitMode={handleSelectFitMode}
-            viewMode={viewMode}
-            onSelectViewMode={handleSelectViewMode}
             brightness={brightness}
-            onChangeBrightness={setBrightness}
+            onChangeBrightness={handleChangeBrightness}
+            warmth={warmth}
+            onChangeWarmth={handleChangeWarmth}
+            contrastBoost={contrastBoost}
+            onToggleContrastBoost={handleToggleContrastBoost}
             onClose={() => setActivePanel(null)}
           />
         )}
@@ -1189,7 +1319,7 @@ export default function ProBookViewer({
             value={goToInput}
             setValue={setGoToInput}
             totalPages={totalPages || 1}
-            darkMode={theme === "dark" || theme === "dusk"}
+            darkMode={isDarkTheme}
             theme={theme}
             onGo={() => {
               const num = parseInt(goToInput, 10);
@@ -1203,25 +1333,33 @@ export default function ProBookViewer({
           />
         )}
 
+        {/* 3. Vertical Left-Side Pen / Annotation Rail */}
+        {isAnnotationActive && (
+          <AnnotationDock
+            themeCfg={themeCfg}
+            isDarkTheme={isDarkTheme}
+            activeTool={annotationTool}
+            onSelectTool={setAnnotationTool}
+            activeColor={annotationColor}
+            onSelectColor={setAnnotationColor}
+            strokeWidth={annotationStrokeWidth}
+            onChangeStrokeWidth={setAnnotationStrokeWidth}
+            opacity={annotationOpacity}
+            onChangeOpacity={setAnnotationOpacity}
+            stylusOnly={annotationStylusOnly}
+            onToggleStylusOnly={() => setAnnotationStylusOnly((v) => !v)}
+            onUndo={handleUndoAnnotation}
+            onRedo={handleRedoAnnotation}
+            canRedo={canRedoAnnot}
+            onClearPage={() => {
+              handleClearPageAnnotations();
+              showViewerToast(t.toastAnnotationsCleared || "تم مسح رسومات هذه الصفحة");
+            }}
+            hasAnnotations={pageAnnotationCount > 0}
+            onClose={handleCloseAnnotation}
+          />
+        )}
       </div>
-
-      {/* 3. Docked Pen / Annotation Bar (Stacks cleanly above Reader Bar & Bottom Bar with ZERO overlap) */}
-      {isAnnotationActive && (
-        <AnnotationDock
-          activeTool={annotationTool}
-          onSelectTool={setAnnotationTool}
-          activeColor={annotationColor}
-          onSelectColor={setAnnotationColor}
-          strokeWidth={annotationStrokeWidth}
-          onChangeStrokeWidth={setAnnotationStrokeWidth}
-          onUndo={handleUndoAnnotation}
-          onRedo={handleRedoAnnotation}
-          canRedo={canRedoAnnot}
-          onClearPage={handleClearPageAnnotations}
-          hasAnnotations={pageAnnotationCount > 0}
-          onClose={handleCloseAnnotation}
-        />
-      )}
 
       {/* 4. Clean Bottom Viewer Bar */}
       <BottomControlBar
@@ -1238,7 +1376,6 @@ export default function ProBookViewer({
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onResetZoom={handleResetZoom}
-        onFitPage={handleFitPage}
         onToggleFullscreen={toggleFullscreen}
         onToggleAnnotation={handleToggleAnnotation}
         isAnnotationActive={isAnnotationActive}

@@ -372,5 +372,48 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isAdmin() && isValidId(chunkId);
     }
+
+    // ── Competitions System (Server-Authoritative via /api/competitions) ──
+    // All remote & in-person competition data, venues, registrations,
+    // attendance records, staff roles, awards, certificates, notifications,
+    // settings, and immutable audit logs are managed exclusively by the
+    // trusted Express backend. Clients are strictly denied direct Firestore access.
+    match /competitions/{competitionId} {
+      allow read, write: if false;
+    }
+    match /competition_categories/{categoryId} {
+      allow read, write: if false;
+    }
+    match /competition_venues/{venueId} {
+      allow read, write: if false;
+    }
+    match /competition_registrations/{registrationId} {
+      allow read, write: if false;
+    }
+    match /competition_attendance/{attendanceId} {
+      allow read, write: if false;
+    }
+    match /competition_participants/{participantId} {
+      allow read, write: if false;
+    }
+    match /competition_roles/{roleId} {
+      allow read, write: if false;
+    }
+    match /competition_awards/{awardId} {
+      allow read, write: if false;
+    }
+    match /competition_certificates/{certId} {
+      allow read, write: if false;
+    }
+    match /competition_notifications/{notificationId} {
+      allow read, write: if false;
+    }
+    match /competition_settings/{settingId} {
+      allow read, write: if false;
+    }
+    match /competition_audit_logs/{logId} {
+      allow read, write: if false;
+    }
   }
 }
+
