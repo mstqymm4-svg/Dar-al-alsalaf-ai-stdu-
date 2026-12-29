@@ -15,6 +15,7 @@ const StreamPageSlot = React.memo(function StreamPageSlot({
   fitMode,
   theme,
   onAspectRatio,
+  onLinkNavigate,
   bookId,
   isAnnotationActive,
   annotationTool,
@@ -44,6 +45,8 @@ const StreamPageSlot = React.memo(function StreamPageSlot({
             themeFilter={pageFilter}
             themeBg={pageBg}
             onAspectRatio={onAspectRatio}
+            onLinkNavigate={onLinkNavigate}
+            disableLinks={isAnnotationActive}
           >
             <PageAnnotationLayer
               bookId={bookId}
@@ -104,6 +107,7 @@ function VerticalPageStream({
   annotationStylusOnly = false,
   annotationRevision = 0,
   onAnnotationChange,
+  onLinkNavigate,
   bookId,
   scrollTriggerPage,
 }) {
@@ -112,6 +116,8 @@ function VerticalPageStream({
   const pageRefs = useRef({});
   const onVisiblePageChangeRef = useRef(onVisiblePageChange);
   onVisiblePageChangeRef.current = onVisiblePageChange;
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
 
   const [visibleSet, setVisibleSet] = useState(
     () => new Set([Math.max(1, currentPage - 1), currentPage, Math.min(totalPages || 1, currentPage + 1)])
@@ -144,29 +150,64 @@ function VerticalPageStream({
     });
   }, [currentPage, totalPages]);
 
-  // Scroll to target page when triggered by toolbar/TOC/search/prev/next
+  // Scroll to target page when triggered by toolbar/TOC/search/links/prev/next
   useEffect(() => {
     const targetPage =
       typeof scrollTriggerPage === "object"
         ? Number(scrollTriggerPage?.page || 0)
         : Number(scrollTriggerPage || 0);
     if (!targetPage || !pageRefs.current[targetPage]) return;
+    const container = containerRef.current;
     const targetEl = pageRefs.current[targetPage];
-    if (targetEl && containerRef.current) {
-      isProgrammaticScroll.current = true;
-      targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
-      setVisibleSet(() => {
-        const next = new Set();
-        const lo = Math.max(1, targetPage - 2);
-        const hi = Math.min(totalPages || targetPage, targetPage + 2);
-        for (let p = lo; p <= hi; p++) next.add(p);
-        return next;
+    if (!targetEl || !container) return;
+
+    const jumpDistance = Math.abs(targetPage - (currentPageRef.current || 1));
+    const useInstant = jumpDistance > 3;
+
+    const scrollToTarget = (behavior) => {
+      const el = pageRefs.current[targetPage];
+      if (!el || !containerRef.current) return;
+      if (behavior === "auto") {
+        const cRect = containerRef.current.getBoundingClientRect();
+        const eRect = el.getBoundingClientRect();
+        const nextTop = Math.max(0, containerRef.current.scrollTop + (eRect.top - cRect.top) - 8);
+        containerRef.current.scrollTo({ top: nextTop, behavior: "auto" });
+      } else {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+
+    isProgrammaticScroll.current = true;
+    setVisibleSet(() => {
+      const next = new Set();
+      const lo = Math.max(1, targetPage - 2);
+      const hi = Math.min(totalPages || targetPage, targetPage + 2);
+      for (let p = lo; p <= hi; p++) next.add(p);
+      return next;
+    });
+
+    scrollToTarget(useInstant ? "auto" : "smooth");
+
+    let settleTimer = null;
+    let rafId = null;
+    if (useInstant) {
+      rafId = requestAnimationFrame(() => {
+        scrollToTarget("auto");
       });
-      const timer = setTimeout(() => {
-        isProgrammaticScroll.current = false;
-      }, 420);
-      return () => clearTimeout(timer);
+      settleTimer = setTimeout(() => {
+        scrollToTarget("auto");
+      }, 140);
     }
+
+    const unlockTimer = setTimeout(() => {
+      isProgrammaticScroll.current = false;
+    }, useInstant ? 650 : 480);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (settleTimer) clearTimeout(settleTimer);
+      clearTimeout(unlockTimer);
+    };
   }, [scrollTriggerPage, totalPages]);
 
   // IntersectionObserver + passive rAF scroll tracking with true sliding-window eviction
@@ -310,6 +351,7 @@ function VerticalPageStream({
             fitMode={fitMode}
             theme={theme}
             onAspectRatio={handlePageAspectRatio}
+            onLinkNavigate={onLinkNavigate}
             bookId={bookId}
             isAnnotationActive={isAnnotationActive}
             annotationTool={annotationTool}

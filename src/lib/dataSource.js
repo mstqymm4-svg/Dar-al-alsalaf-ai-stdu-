@@ -187,11 +187,16 @@ function createResilientEntities(primary, fallback) {
           const fbFn = fbModel[fnName];
           if (typeof priFn !== "function") return fbFn;
           return async (...args) => {
+            const opName = String(fnName);
+            const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+            // Instant offline read path: serve IndexedDB immediately without waiting for network timeouts
+            if (!isOnline && !WRITE_OPS.has(opName) && typeof fbFn === "function") {
+              return await fbFn.apply(fbModel, args);
+            }
             try {
               return await priFn.apply(mTarget, args);
             } catch (err) {
-              const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-              if (WRITE_OPS.has(String(fnName)) && isOnline) {
+              if (WRITE_OPS.has(opName) && isOnline) {
                 throw err;
               }
               if (typeof fbFn === "function") {

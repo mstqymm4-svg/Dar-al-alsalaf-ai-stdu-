@@ -13,6 +13,7 @@ import {
   MoveHorizontal,
   FileText,
   ChevronLeft,
+  PenTool,
 } from "lucide-react";
 import { useT } from "@/lib/i18n";
 
@@ -174,7 +175,9 @@ function OutlineNode({
 }) {
   const hasChildren = Array.isArray(item.items) && item.items.length > 0;
   const [expanded, setExpanded] = useState(depth < 1);
-  const isCurrent = Boolean(item.pageNumber && item.pageNumber === currentPage);
+  const pageNum = Number(item.pageNumber ?? item.page ?? 0);
+  const hasValidPage = Number.isFinite(pageNum) && pageNum >= 1;
+  const isCurrent = hasValidPage && pageNum === Number(currentPage);
   return (
     <div>
       <div className="flex items-center gap-0.5">
@@ -199,13 +202,14 @@ function OutlineNode({
         ) : null}
         <button
           type="button"
-          onClick={() => item.pageNumber && onSelect(item.pageNumber)}
+          disabled={!hasValidPage}
+          onClick={() => hasValidPage && onSelect(pageNum)}
           style={{ paddingInlineStart: hasChildren ? "6px" : `${12 + depth * 14}px` }}
           className={`flex-1 min-w-0 text-start py-2.5 pe-3 rounded-xl text-xs transition-all flex items-center justify-between gap-2 ${
             isCurrent
               ? palette.itemActive
-              : item.pageNumber
-              ? palette.itemHover
+              : hasValidPage
+              ? `${palette.itemHover} cursor-pointer`
               : palette.itemDisabled
           }`}
         >
@@ -215,15 +219,15 @@ function OutlineNode({
                 isCurrent ? palette.itemIconActive : palette.itemIconIdle
               }`}
             />
-            <span className="truncate leading-relaxed">{item.title}</span>
+            <span dir="auto" className="truncate leading-relaxed">{item.title}</span>
           </div>
-          {item.pageNumber && (
+          {hasValidPage && (
             <span
               className={`text-[10px] font-mono tabular-nums shrink-0 px-2 py-0.5 rounded-md ${
                 isCurrent ? palette.badgeActive : palette.badgeIdle
               }`}
             >
-              {pageLabel} {item.pageNumber}
+              {pageLabel} {pageNum}
             </span>
           )}
         </button>
@@ -262,6 +266,7 @@ export function TocPanel({
   totalPages,
   currentPage,
   bookmarks = [],
+  annotatedPages = [],
   onClose,
   onPageClick,
   onToggleBookmark,
@@ -492,6 +497,7 @@ export function TocPanel({
               {pageNumbers.map((p) => {
                 const isCurrent = p === currentPage;
                 const isBm = bookmarks.includes(p);
+                const hasPen = annotatedPages.includes(p);
                 return (
                   <button
                     key={p}
@@ -512,6 +518,13 @@ export function TocPanel({
                     {isBm && (
                       <Bookmark className="w-2.5 h-2.5 fill-amber-500 text-amber-500 absolute top-1 right-1" />
                     )}
+                    {hasPen && (
+                      <PenTool
+                        className={`w-2.5 h-2.5 absolute top-1 left-1 ${
+                          isCurrent ? "text-white/90" : "text-primary dark:text-cyan-400"
+                        }`}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -524,14 +537,12 @@ export function TocPanel({
 }
 
 /**
- * Upgraded Night Theme & Eye Comfort Panel (Solid Opaque, Anchored Under Top Header)
+ * Clean, Compact Theme & Eye Comfort Panel (Minimal Text, Zero Redundant Controls)
  */
 export function ThemeComfortPanel({
   show,
   theme,
   onSelectTheme,
-  viewMode = "vertical",
-  onSelectViewMode,
   fitMode,
   onSelectFitMode,
   brightness = 100,
@@ -540,51 +551,44 @@ export function ThemeComfortPanel({
   onChangeWarmth,
   contrastBoost = false,
   onToggleContrastBoost,
+  onResetComfort,
   onClose,
 }) {
   const t = useT();
   const isDarkTheme = theme === "dark" || theme === "dusk" || theme === "amoled";
   const palette = getPanelPalette(theme, isDarkTheme);
+  const hasComfortChanges =
+    Number(brightness) !== 100 || Number(warmth) !== 0 || Boolean(contrastBoost);
 
   const themes = [
     {
       id: "light",
       label: t.themeLightLabel || "نهاري",
       bg: "bg-white text-stone-900 border-stone-300",
-      sampleBg: "#FFFFFF",
-      sampleText: "#1C1917",
       icon: Sun,
     },
     {
       id: "sepia",
-      label: t.themeSepiaLabel || t.themeSepia || "ورق دافئ",
+      label: t.themeSepiaShort || "دافئ",
       bg: "bg-[#F2E7D2] text-[#3D2E1E] border-[#D5C5A5]",
-      sampleBg: "#F2E7D2",
-      sampleText: "#3D2E1E",
       icon: BookOpen,
     },
     {
       id: "dusk",
       label: t.themeDuskLabel || "مسائي",
       bg: "bg-[#1A202B] text-[#E2E5EC] border-slate-600",
-      sampleBg: "#1A202B",
-      sampleText: "#E2E5EC",
       icon: Moon,
     },
     {
       id: "dark",
       label: t.themeDarkLabel || "ليلي",
       bg: "bg-[#12151C] text-[#EAE6DF] border-white/20",
-      sampleBg: "#12151C",
-      sampleText: "#EAE6DF",
       icon: Moon,
     },
     {
       id: "amoled",
       label: t.themeAmoledLabel || "أسود",
       bg: "bg-[#000000] text-[#F5F5F5] border-neutral-700",
-      sampleBg: "#000000",
-      sampleText: "#F5F5F5",
       icon: Moon,
     },
   ];
@@ -592,12 +596,12 @@ export function ThemeComfortPanel({
   const fitModes = [
     {
       id: "width",
-      label: t.fitWidth || "ملائمة العرض",
+      label: t.fitWidthShort || "العرض",
       icon: MoveHorizontal,
     },
     {
       id: "page",
-      label: t.fitPage || "صفحة كاملة",
+      label: t.fitPageShort || "الصفحة",
       icon: Maximize2,
     },
   ];
@@ -606,11 +610,10 @@ export function ThemeComfortPanel({
 
   return (
     <>
-      {/* Subtle tap-outside catcher */}
       <div
         data-viewer-ui="true"
         onClick={onClose}
-        className="absolute inset-0 z-[80] bg-black/20"
+        className="absolute inset-0 z-[80] bg-black/15"
       />
       <div
         data-viewer-ui="true"
@@ -618,192 +621,145 @@ export function ThemeComfortPanel({
         onTouchStart={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         dir={t.dir || "rtl"}
-        className={`absolute top-2 end-2 sm:end-4 z-[85] w-[360px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-120px)] overflow-y-auto border rounded-2xl shadow-2xl p-4 space-y-4 ${palette.drawerBg}`}
+        className={`absolute top-2 end-2 sm:end-4 z-[85] w-[296px] sm:w-[316px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-120px)] overflow-y-auto border rounded-2xl shadow-2xl p-3.5 space-y-3 ${palette.drawerBg}`}
       >
-        <div className={`flex items-center justify-between pb-2.5 border-b ${palette.headerBorder}`}>
-          <span className="text-sm font-bold flex items-center gap-2">
+        {/* Header */}
+        <div className={`flex items-center justify-between pb-2 border-b ${palette.headerBorder}`}>
+          <span className="text-xs font-bold flex items-center gap-1.5">
             {isDarkTheme ? (
-              <Moon className={`w-4 h-4 ${palette.accentIcon}`} />
+              <Moon className={`w-3.5 h-3.5 ${palette.accentIcon}`} />
             ) : (
-              <Sun className="w-4 h-4 text-amber-500" />
+              <Sun className="w-3.5 h-3.5 text-amber-500" />
             )}
-            {t.readingSettingsTitle || "المظهر الليلي وراحة العين"}
+            {t.tbThemeShort || "المظهر"}
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.close || "إغلاق"}
-            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${palette.closeBtn}`}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* 1. Theme Swatches (5 Eye-Comfort Themes incl. AMOLED) */}
-        <div className="space-y-2">
-          <label className={`text-xs font-bold ${palette.mutedText}`}>
-            {t.paperThemeLabel || "لون الورق والإضاءة"}
-          </label>
-          <div className="grid grid-cols-5 gap-1.5">
-            {themes.map((th) => {
-              const active = theme === th.id;
-              return (
-                <button
-                  key={th.id}
-                  type="button"
-                  onClick={() => onSelectTheme(th.id)}
-                  aria-pressed={active}
-                  className={`min-h-[64px] py-2 px-1 rounded-xl border text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer touch-manipulation ${
-                    th.bg
-                  } ${
-                    active
-                      ? "ring-2 ring-cyan-500 font-bold"
-                      : "opacity-85 hover:opacity-100"
-                  }`}
-                >
-                  <th.icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="text-[11px] leading-tight whitespace-nowrap">{th.label}</span>
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-1">
+            {onResetComfort && hasComfortChanges && (
+              <button
+                type="button"
+                onClick={onResetComfort}
+                className={`px-2 h-7 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${palette.closeBtn}`}
+              >
+                {t.resetBtn || "إعادة"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.close || "إغلاق"}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${palette.closeBtn}`}
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
-        {/* 2. Brightness Slider + Quick Presets */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className={`font-bold ${palette.mutedText}`}>
-              {t.pageBrightness || "سطوع الصفحة"}
-            </span>
-            <div className="flex items-center gap-1">
-              {[65, 80, 100].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => onChangeBrightness(preset)}
-                  className={`px-2 h-6 rounded-lg text-[10px] font-bold tabular-nums border transition-colors cursor-pointer touch-manipulation ${
-                    Number(brightness) === preset ? palette.cardActive : palette.cardIdle
-                  }`}
-                >
-                  {preset}%
-                </button>
-              ))}
-              <span className="font-mono text-xs font-bold tabular-nums ms-1 min-w-[36px] text-end">
-                {brightness}%
-              </span>
-            </div>
-          </div>
-          <input
-            type="range"
-            min={45}
-            max={100}
-            step={5}
-            value={Math.min(100, Math.max(45, brightness))}
-            onChange={(e) => onChangeBrightness(Number(e.target.value))}
-            className="w-full h-2 accent-primary cursor-pointer touch-manipulation"
-            aria-label={t.pageBrightness || "سطوع الصفحة"}
-          />
+        {/* 1. Themes */}
+        <div className="grid grid-cols-5 gap-1.5">
+          {themes.map((th) => {
+            const active = theme === th.id;
+            return (
+              <button
+                key={th.id}
+                type="button"
+                onClick={() => onSelectTheme(th.id)}
+                aria-pressed={active}
+                className={`h-12 px-1 rounded-xl border text-center transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer touch-manipulation ${
+                  th.bg
+                } ${active ? "ring-2 ring-cyan-500 font-bold" : "opacity-85 hover:opacity-100"}`}
+              >
+                <th.icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[10px] leading-none whitespace-nowrap">{th.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* 3. Warmth / Blue-Light Filter */}
-        {onChangeWarmth && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
+        {/* 2. Brightness & Warmth */}
+        <div className="space-y-2.5 pt-0.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
               <span className={`font-bold ${palette.mutedText}`}>
-                {t.warmthFilterLabel || "مرشح الإضاءة الدافئة (حماية العين)"}
+                {t.brightnessShort || "السطوع"}
               </span>
-              <span className="font-mono text-xs font-bold tabular-nums text-amber-500">
-                {warmth}%
-              </span>
+              <span className="font-mono font-bold tabular-nums">{brightness}%</span>
             </div>
             <input
               type="range"
-              min={0}
-              max={45}
+              min={45}
+              max={100}
               step={5}
-              value={Math.min(45, Math.max(0, warmth))}
-              onChange={(e) => onChangeWarmth(Number(e.target.value))}
-              className="w-full h-2 accent-amber-500 cursor-pointer touch-manipulation"
-              aria-label={t.warmthFilterShort || "مرشح الإضاءة الدافئة"}
+              value={Math.min(100, Math.max(45, brightness))}
+              onChange={(e) => onChangeBrightness(Number(e.target.value))}
+              className="w-full h-1.5 accent-primary cursor-pointer touch-manipulation"
+              aria-label={t.brightnessShort || "السطوع"}
             />
           </div>
-        )}
 
-        {/* 4. Crisp Text Contrast Toggle */}
+          {onChangeWarmth && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className={`font-bold ${palette.mutedText}`}>
+                  {t.warmthShort || "الدفء"}
+                </span>
+                <span className="font-mono font-bold tabular-nums text-amber-500">
+                  {warmth}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={45}
+                step={5}
+                value={Math.min(45, Math.max(0, warmth))}
+                onChange={(e) => onChangeWarmth(Number(e.target.value))}
+                className="w-full h-1.5 accent-amber-500 cursor-pointer touch-manipulation"
+                aria-label={t.warmthShort || "الدفء"}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* 3. Contrast Switch */}
         {onToggleContrastBoost && (
           <button
             type="button"
             onClick={onToggleContrastBoost}
             aria-pressed={contrastBoost}
-            className={`w-full min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-between text-xs font-bold transition-colors cursor-pointer touch-manipulation ${
+            className={`w-full h-9 px-3 rounded-xl border flex items-center justify-between text-[11px] font-bold transition-colors cursor-pointer touch-manipulation ${
               contrastBoost ? palette.cardActive : palette.cardIdle
             }`}
           >
-            <span>{t.contrastBoostLabel || "تعزيز وضوح الحبر والنص"}</span>
+            <span>{t.contrastShort || "وضوح النص"}</span>
             <span
-              className={`px-2 py-0.5 rounded-lg text-[10px] ${
-                contrastBoost ? "bg-primary text-primary-foreground" : "bg-current/10"
+              className={`w-9 h-5 rounded-full relative transition-colors flex items-center px-0.5 ${
+                contrastBoost ? "bg-primary justify-end" : "bg-current/20 justify-start"
               }`}
             >
-              {contrastBoost ? t.statusEnabled || "مفعل" : t.statusNormal || "عادي"}
+              <span className="w-3.5 h-3.5 rounded-full bg-white shadow-sm block" />
             </span>
           </button>
         )}
 
-        {/* 5. Page View Mode */}
-        {onSelectViewMode && (
-          <div className="space-y-1.5">
-            <label className={`text-xs font-bold ${palette.mutedText}`}>
-              {t.viewModeLabel || "نمط عرض الصفحات"}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: "vertical", label: t.viewModeScroll || "تمرير عمودي" },
-                { id: "single", label: t.viewModeSingle || "صفحة مفردة" },
-              ].map((vm) => {
-                const active = viewMode === vm.id;
-                return (
-                  <button
-                    key={vm.id}
-                    type="button"
-                    onClick={() => onSelectViewMode(vm.id)}
-                    aria-pressed={active}
-                    className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
-                      active ? palette.cardActive + " font-bold" : palette.cardIdle
-                    }`}
-                  >
-                    <span>{vm.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* 6. Page Fit Mode */}
-        <div className="space-y-1.5">
-          <label className={`text-xs font-bold ${palette.mutedText}`}>
-            {t.fitModeLabel || "مقاس الصفحة"}
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            {fitModes.map((fm) => {
-              const active = fitMode === fm.id;
-              return (
-                <button
-                  key={fm.id}
-                  type="button"
-                  onClick={() => onSelectFitMode(fm.id)}
-                  aria-pressed={active}
-                  className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
-                    active ? palette.cardActive + " font-bold" : palette.cardIdle
-                  }`}
-                >
-                  <fm.icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{fm.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        {/* 4. Fit Mode */}
+        <div className="grid grid-cols-2 gap-1.5">
+          {fitModes.map((fm) => {
+            const active = fitMode === fm.id;
+            return (
+              <button
+                key={fm.id}
+                type="button"
+                onClick={() => onSelectFitMode(fm.id)}
+                aria-pressed={active}
+                className={`h-9 px-2.5 rounded-xl border text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
+                  active ? `${palette.cardActive} font-bold` : palette.cardIdle
+                }`}
+              >
+                <fm.icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{fm.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </>

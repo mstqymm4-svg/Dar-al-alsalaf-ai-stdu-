@@ -70,6 +70,8 @@ function PdfPageRenderer({
   themeFilter = undefined,
   themeBg = undefined,
   onAspectRatio = undefined,
+  onLinkNavigate = undefined,
+  disableLinks = false,
   children,
 }) {
   const pdf = pdfProp || pdfDoc;
@@ -86,6 +88,7 @@ function PdfPageRenderer({
   const [hasRenderedOnce, setHasRenderedOnce] = useState(false);
   const [error, setError] = useState(false);
   const [pageDimensions, setPageDimensions] = useState({ width: 0, height: 0 });
+  const [linkHotspots, setLinkHotspots] = useState([]);
   const winSize = useSyncExternalStore(_subscribeViewport, _getViewportSnap, _getViewportSnap);
 
   // Release GPU backing buffer when this page unmounts outside the virtualized window
@@ -132,6 +135,7 @@ function PdfPageRenderer({
       lastRenderedKeyRef.current = "";
       setHasRenderedOnce(false);
       setPageDimensions({ width: 0, height: 0 });
+      setLinkHotspots([]);
       const canvas = canvasRef.current;
       if (canvas) {
         try {
@@ -243,6 +247,54 @@ function PdfPageRenderer({
           setHasRenderedOnce(true);
           setError(false);
           setRendering(false);
+
+          // Extract internal PDF link annotations (e.g. printed Table of Contents entries)
+          if (onLinkNavigate && !disableLinks && typeof page.getAnnotations === "function") {
+            page
+              .getAnnotations({ intent: "display" })
+              .then(async (anns) => {
+                if (cancelled || !Array.isArray(anns) || anns.length === 0) return;
+                const hotspots = [];
+                for (let i = 0; i < anns.length; i++) {
+                  const ann = anns[i];
+                  if (!ann || ann.subtype !== "Link" || !ann.dest || !Array.isArray(ann.rect)) continue;
+                  let targetPage = null;
+                  try {
+                    let dest = ann.dest;
+                    if (typeof dest === "string") {
+                      dest = await pdf.getDestination(dest);
+                    }
+                    if (Array.isArray(dest) && dest[0] != null) {
+                      if (typeof dest[0] === "number") {
+                        targetPage = dest[0] + 1;
+                      } else {
+                        const idx = await pdf.getPageIndex(dest[0]);
+                        if (typeof idx === "number" && idx >= 0) targetPage = idx + 1;
+                      }
+                    }
+                  } catch {}
+                  if (!targetPage || targetPage < 1 || targetPage > (pdf.numPages || 999999)) continue;
+                  const r = baseVp.convertToViewportRectangle(ann.rect);
+                  const x1 = Math.min(r[0], r[2]);
+                  const x2 = Math.max(r[0], r[2]);
+                  const y1 = Math.min(r[1], r[3]);
+                  const y2 = Math.max(r[1], r[3]);
+                  const w = x2 - x1;
+                  const h = y2 - y1;
+                  if (w < 4 || h < 4) continue;
+                  hotspots.push({
+                    id: ann.id || `${pageNumber}_${i}`,
+                    targetPage,
+                    left: `${((x1 / baseVp.width) * 100).toFixed(3)}%`,
+                    top: `${((y1 / baseVp.height) * 100).toFixed(3)}%`,
+                    width: `${((w / baseVp.width) * 100).toFixed(3)}%`,
+                    height: `${((h / baseVp.height) * 100).toFixed(3)}%`,
+                  });
+                }
+                if (!cancelled) setLinkHotspots(hotspots);
+              })
+              .catch(() => {});
+          }
         } finally {
           offscreen.width = 0;
           offscreen.height = 0;
@@ -322,6 +374,32 @@ function PdfPageRenderer({
                 : "rgba(254, 243, 199, 0.025)",
           }}
         />
+      )}
+
+      {/* Internal PDF link hotspots (e.g. clickable printed Table of Contents entries) */}
+      {!disableLinks && onLinkNavigate && linkHotspots.length > 0 && (
+        <div className="absolute inset-0 z-[5] pointer-events-none">
+          {linkHotspots.map((link) => (
+            <button
+              key={link.id}
+              type="button"
+              data-viewer-ui="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                onLinkNavigate(link.targetPage);
+              }}
+              aria-label={`${t.pageNo || "ص"} ${link.targetPage}`}
+              title={`${t.pageNo || "ص"} ${link.targetPage}`}
+              style={{
+                left: link.left,
+                top: link.top,
+                width: link.width,
+                height: link.height,
+              }}
+              className="pointer-events-auto absolute rounded-sm bg-transparent hover:bg-cyan-500/15 active:bg-cyan-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer transition-colors"
+            />
+          ))}
+        </div>
       )}
 
       {/* Overlay layers (PageAnnotationLayer, etc.) */}

@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, Laptop, MapPin, Save } from "lucide-react";
+import { ChevronDown, ChevronUp, Laptop, MapPin, Save } from "lucide-react";
 import { toast } from "sonner";
 import {
   competitionsApi,
-  getGoogleMapsDirectionsUrl,
   makeIdempotencyKey,
   normalizeCoordinateValue,
   normalizeNumericText,
@@ -13,6 +12,7 @@ import {
   STATUS_LABELS,
   toDatetimeLocalValue,
 } from "@/lib/competitionsApi";
+import QuickLocationPicker from "./QuickLocationPicker";
 
 const INITIAL = {
   mode: "remote",
@@ -74,6 +74,7 @@ export default function AdminCompetitionFormSection({
   const [form, setForm] = useState(INITIAL);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const [showMore, setShowMore] = useState(false);
   const idempKeyRef = useRef(makeIdempotencyKey());
   const errorRef = useRef(null);
   const initKeyRef = useRef("");
@@ -86,8 +87,6 @@ export default function AdminCompetitionFormSection({
     }, 20);
   };
 
-  // Initialize form ONLY when switching target competition or defaultMode
-  // (never wipe user input just because the categories array reference updated!)
   useEffect(() => {
     const nextKey = initialCompetition?.id
       ? `edit:${initialCompetition.id}`
@@ -96,6 +95,7 @@ export default function AdminCompetitionFormSection({
     initKeyRef.current = nextKey;
 
     setFormError("");
+    setShowMore(false);
     idempKeyRef.current = makeIdempotencyKey();
 
     if (initialCompetition) {
@@ -147,7 +147,6 @@ export default function AdminCompetitionFormSection({
     }
   }, [initialCompetition, defaultMode, categories]);
 
-  // If categories arrive asynchronously after mount, ensure categoryId matches a real option
   useEffect(() => {
     if (!categories.length) return;
     setForm((prev) => {
@@ -178,11 +177,25 @@ export default function AdminCompetitionFormSection({
   const handleCoordinateChange = (field, raw) => {
     const pair = parseCoordinatePair(raw);
     if (pair) {
-      setForm((prev) => ({ ...prev, lat: pair.lat, lng: pair.lng }));
+      setForm((prev) => ({ ...prev, lat: pair.lat, lng: pair.lng, venueId: "" }));
       setFormError("");
       return;
     }
-    setForm((prev) => ({ ...prev, [field]: raw }));
+    setForm((prev) => ({ ...prev, [field]: raw, venueId: "" }));
+  };
+
+  const handlePickedLocation = (loc) => {
+    setFormError("");
+    setForm((prev) => ({
+      ...prev,
+      venueId: "",
+      lat: loc.lat ?? prev.lat,
+      lng: loc.lng ?? prev.lng,
+      venueName: loc.name && !prev.venueName.trim() ? loc.name : prev.venueName,
+      city: loc.city || prev.city,
+      country: loc.country || prev.country,
+      address: loc.address || prev.address,
+    }));
   };
 
   const handleSubmit = async (e) => {
@@ -192,13 +205,13 @@ export default function AdminCompetitionFormSection({
 
     const title = form.title.trim();
     if (title.length < 3) {
-      showError("يجب إدخال عنوان واضح للمسابقة (3 أحرف على الأقل)");
+      showError("أدخل عنوان المسابقة");
       return;
     }
 
     const coverImageUrl = normalizeUrlInput(form.coverImageUrl);
     if (coverImageUrl && !/^https?:\/\//i.test(coverImageUrl) && !coverImageUrl.startsWith("/")) {
-      showError("رابط صورة الغلاف غير صالح (يجب أن يبدأ بـ https:// أو http://)");
+      showError("رابط صورة الغلاف غير صالح");
       return;
     }
 
@@ -206,7 +219,7 @@ export default function AdminCompetitionFormSection({
     if (String(form.maxSeats).trim() !== "") {
       const seatsNum = Number(normalizeNumericText(form.maxSeats));
       if (!Number.isFinite(seatsNum) || seatsNum < 1) {
-        showError("الحد الأقصى للمقاعد يجب أن يكون رقماً صحيحاً أكبر من 0");
+        showError("عدد المقاعد غير صالح");
         return;
       }
       maxSeats = Math.round(seatsNum);
@@ -215,7 +228,7 @@ export default function AdminCompetitionFormSection({
     const startAt = safeLocalDatetimeToIso(form.startAt);
     const endAt = safeLocalDatetimeToIso(form.endAt);
     if (startAt && endAt && Date.parse(endAt) < Date.parse(startAt)) {
-      showError("تاريخ ووقت النهاية يجب أن يكون بعد تاريخ البداية");
+      showError("تاريخ النهاية يجب أن يكون بعد البداية");
       return;
     }
 
@@ -226,7 +239,7 @@ export default function AdminCompetitionFormSection({
       registrationDeadline &&
       Date.parse(registrationDeadline) < Date.parse(registrationOpenAt)
     ) {
-      showError("الموعد النهائي للتسجيل يجب أن يكون بعد تاريخ فتح التسجيل");
+      showError("موعد إغلاق التسجيل يجب أن يكون بعد فتحه");
       return;
     }
 
@@ -257,13 +270,13 @@ export default function AdminCompetitionFormSection({
     if (form.mode === "remote") {
       const participationUrl = normalizeUrlInput(form.participationUrl);
       if (participationUrl && !/^https?:\/\//i.test(participationUrl)) {
-        showError("رابط المشاركة غير صالح (يجب أن يبدأ بـ https:// أو http://)");
+        showError("رابط المشاركة غير صالح");
         return;
       }
       const windowStartAt = safeLocalDatetimeToIso(form.windowStartAt);
       const windowEndAt = safeLocalDatetimeToIso(form.windowEndAt);
       if (windowStartAt && windowEndAt && Date.parse(windowEndAt) < Date.parse(windowStartAt)) {
-        showError("نهاية فترة المشاركة يجب أن تكون بعد بدايتها");
+        showError("نهاية الفترة يجب أن تكون بعد بدايتها");
         return;
       }
       payload.remoteDetails = {
@@ -277,22 +290,25 @@ export default function AdminCompetitionFormSection({
       };
     } else {
       if (!form.venueName.trim() || !form.country.trim() || !form.city.trim()) {
-        showError("يجب تحديد اسم المكان والدولة والمدينة للمسابقة الحضورية");
+        showError("حدد اسم المكان والدولة والمدينة");
         return;
       }
       const latNum = normalizeCoordinateValue(form.lat);
       const lngNum = normalizeCoordinateValue(form.lng);
-      if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
-        showError("يرجى إدخال خط عرض صحيح بين -90 و 90 (أو لصق الإحداثيتين معاً مثل 24.7136, 46.6753)");
-        return;
-      }
-      if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
-        showError("يرجى إدخال خط طول صحيح بين -180 و 180 (أو لصق الإحداثيتين معاً مثل 24.7136, 46.6753)");
+      if (
+        !Number.isFinite(latNum) ||
+        latNum < -90 ||
+        latNum > 90 ||
+        !Number.isFinite(lngNum) ||
+        lngNum < -180 ||
+        lngNum > 180
+      ) {
+        showError("اختر الموقع من البحث أو الصق رابط خرائط Google أو اضغط «موقعي الحالي»");
         return;
       }
       const venueImageUrl = normalizeUrlInput(form.venueImageUrl);
       if (venueImageUrl && !/^https?:\/\//i.test(venueImageUrl) && !venueImageUrl.startsWith("/")) {
-        showError("رابط صورة الموقع غير صالح (يجب أن يبدأ بـ https:// أو http://)");
+        showError("رابط صورة الموقع غير صالح");
         return;
       }
       payload.inPersonDetails = {
@@ -314,88 +330,75 @@ export default function AdminCompetitionFormSection({
     try {
       if (initialCompetition?.id) {
         await competitionsApi.admin.updateCompetition(initialCompetition.id, payload);
-        toast.success("تم حفظ تعديلات المسابقة بنجاح");
+        toast.success("تم الحفظ");
       } else {
         await competitionsApi.admin.createCompetition(payload, idempKeyRef.current);
         idempKeyRef.current = makeIdempotencyKey();
         initKeyRef.current = "";
-        toast.success("تم إنشاء المسابقة وحفظها في قاعدة البيانات");
+        toast.success("تم إنشاء المسابقة");
       }
       await onSaved?.();
     } catch (err) {
-      showError(err?.message || "تعذر حفظ المسابقة");
+      showError(err?.message || "تعذر الحفظ");
     } finally {
       setSaving(false);
     }
   };
 
-  const previewLat = normalizeCoordinateValue(form.lat);
-  const previewLng = normalizeCoordinateValue(form.lng);
-  const hasValidPreviewCoords =
-    Number.isFinite(previewLat) &&
-    previewLat >= -90 &&
-    previewLat <= 90 &&
-    Number.isFinite(previewLng) &&
-    previewLng >= -180 &&
-    previewLng <= 180;
-
   return (
-    <form onSubmit={handleSubmit} noValidate className="space-y-6">
+    <form onSubmit={handleSubmit} noValidate className="space-y-4">
       {formError && (
         <div
           ref={errorRef}
           role="alert"
-          className="p-3.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-xs font-semibold text-rose-700 dark:text-rose-300"
+          className="p-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-xs font-semibold text-rose-700 dark:text-rose-300"
         >
           {formError}
         </div>
       )}
 
-      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-        <div className="space-y-2">
-          <p className="text-xs font-bold text-foreground">نوع المسابقة *</p>
-          <div className="grid grid-cols-2 gap-3 max-w-md">
-            <button
-              type="button"
-              onClick={() => {
-                setFormError("");
-                setForm({ ...form, mode: "remote" });
-              }}
-              className={`h-12 rounded-xl border text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors ${
-                form.mode === "remote"
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-background text-foreground hover:bg-muted"
-              }`}
-            >
-              <Laptop className="w-4 h-4" />
-              عن بُعد
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFormError("");
-                setForm({ ...form, mode: "in_person" });
-              }}
-              className={`h-12 rounded-xl border text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors ${
-                form.mode === "in_person"
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-background text-foreground hover:bg-muted"
-              }`}
-            >
-              <MapPin className="w-4 h-4" />
-              حضوري
-            </button>
-          </div>
+      {/* Essentials only */}
+      <div className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-4">
+        <div className="grid grid-cols-2 gap-2 max-w-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setFormError("");
+              setForm({ ...form, mode: "remote" });
+            }}
+            className={`h-10 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              form.mode === "remote"
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-border bg-background text-foreground hover:bg-muted"
+            }`}
+          >
+            <Laptop className="w-4 h-4" />
+            عن بُعد
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFormError("");
+              setForm({ ...form, mode: "in_person" });
+            }}
+            className={`h-10 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              form.mode === "in_person"
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-border bg-background text-foreground hover:bg-muted"
+            }`}
+          >
+            <MapPin className="w-4 h-4" />
+            حضوري
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-            عنوان المسابقة *
+            العنوان *
             <input
               type="text"
               value={form.title}
               onChange={(e) => setForm({ ...form, title: e.target.value })}
-              placeholder="مثال: مسابقة حفظ جزء عم السنوية"
               className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
             />
           </label>
@@ -414,7 +417,7 @@ export default function AdminCompetitionFormSection({
                   </option>
                 ))
               ) : (
-                <option value="general">الثقافة الإسلامية العامة</option>
+                <option value="general">عام</option>
               )}
             </select>
           </label>
@@ -435,38 +438,120 @@ export default function AdminCompetitionFormSection({
           </label>
 
           <label className="space-y-1 text-xs font-semibold text-foreground">
-            الجهة المنظمة
+            البداية
             <input
-              type="text"
-              value={form.organizer}
-              onChange={(e) => setForm({ ...form, organizer: e.target.value })}
+              type="datetime-local"
+              value={form.startAt}
+              onChange={(e) => setForm({ ...form, startAt: e.target.value })}
               className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
             />
           </label>
 
           <label className="space-y-1 text-xs font-semibold text-foreground">
-            الحد الأقصى للمقاعد (فارغ = غير محدود)
+            النهاية
             <input
-              type="text"
-              inputMode="numeric"
-              value={form.maxSeats}
-              onChange={(e) => setForm({ ...form, maxSeats: e.target.value })}
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal tabular-nums"
+              type="datetime-local"
+              value={form.endAt}
+              onChange={(e) => setForm({ ...form, endAt: e.target.value })}
+              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
             />
           </label>
 
-          <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-            رابط صورة الغلاف (اختياري — https://...)
-            <input
-              type="text"
-              inputMode="url"
-              dir="ltr"
-              value={form.coverImageUrl}
-              onChange={(e) => setForm({ ...form, coverImageUrl: e.target.value })}
-              placeholder="https://..."
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal text-right"
-            />
-          </label>
+          {form.mode === "remote" ? (
+            <>
+              <label className="space-y-1 text-xs font-semibold text-foreground">
+                المنصة
+                <input
+                  type="text"
+                  placeholder="Zoom / YouTube..."
+                  value={form.platform}
+                  onChange={(e) => setForm({ ...form, platform: e.target.value })}
+                  className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs font-semibold text-foreground">
+                رابط المشاركة
+                <input
+                  type="text"
+                  inputMode="url"
+                  dir="ltr"
+                  value={form.participationUrl}
+                  onChange={(e) => setForm({ ...form, participationUrl: e.target.value })}
+                  placeholder="https://..."
+                  className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal text-right"
+                />
+              </label>
+            </>
+          ) : (
+            <div className="md:col-span-2 pt-2 border-t border-border space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-foreground">الموقع *</span>
+                {onOpenVenues && (
+                  <button
+                    type="button"
+                    onClick={onOpenVenues}
+                    className="text-[11px] font-semibold text-muted-foreground hover:text-primary"
+                  >
+                    المواقع المحفوظة
+                  </button>
+                )}
+              </div>
+
+              {venues.length > 0 && (
+                <select
+                  value={form.venueId}
+                  onChange={(e) => applyVenuePreset(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                >
+                  <option value="">اختر موقعاً محفوظاً أو أضف موقعاً جديداً</option>
+                  {venues.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} — {v.city}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <QuickLocationPicker
+                lat={form.lat}
+                lng={form.lng}
+                venueName={form.venueName}
+                onSelectLocation={handlePickedLocation}
+                onManualChange={handleCoordinateChange}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  اسم المكان *
+                  <input
+                    type="text"
+                    value={form.venueName}
+                    onChange={(e) => setForm({ ...form, venueName: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  الدولة *
+                  <input
+                    type="text"
+                    value={form.country}
+                    onChange={(e) => setForm({ ...form, country: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  المدينة *
+                  <input
+                    type="text"
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
 
           <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
             وصف مختصر
@@ -478,333 +563,233 @@ export default function AdminCompetitionFormSection({
               className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
             />
           </label>
-
-          <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-            الوصف الكامل
-            <textarea
-              rows={3}
-              value={form.fullDescription}
-              onChange={(e) => setForm({ ...form, fullDescription: e.target.value })}
-              className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-
-          <label className="space-y-1 text-xs font-semibold text-foreground">
-            تاريخ ووقت البدء
-            <input
-              type="datetime-local"
-              value={form.startAt}
-              onChange={(e) => setForm({ ...form, startAt: e.target.value })}
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-          <label className="space-y-1 text-xs font-semibold text-foreground">
-            تاريخ ووقت الانتهاء
-            <input
-              type="datetime-local"
-              value={form.endAt}
-              onChange={(e) => setForm({ ...form, endAt: e.target.value })}
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-          <label className="space-y-1 text-xs font-semibold text-foreground">
-            فتح التسجيل
-            <input
-              type="datetime-local"
-              value={form.registrationOpenAt}
-              onChange={(e) => setForm({ ...form, registrationOpenAt: e.target.value })}
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-          <label className="space-y-1 text-xs font-semibold text-foreground">
-            الموعد النهائي للتسجيل
-            <input
-              type="datetime-local"
-              value={form.registrationDeadline}
-              onChange={(e) => setForm({ ...form, registrationDeadline: e.target.value })}
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-
-          <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-            شروط المشاركة
-            <textarea
-              rows={2}
-              value={form.participationTerms}
-              onChange={(e) => setForm({ ...form, participationTerms: e.target.value })}
-              className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-
-          <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-            بيانات التواصل
-            <input
-              type="text"
-              value={form.contactDetails}
-              onChange={(e) => setForm({ ...form, contactDetails: e.target.value })}
-              className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-            />
-          </label>
-
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
-            <input
-              type="checkbox"
-              checked={form.requiresApproval}
-              onChange={(e) => setForm({ ...form, requiresApproval: e.target.checked })}
-              className="rounded border-border"
-            />
-            يتطلب موافقة الإدارة على التسجيل
-          </label>
-
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
-            <input
-              type="checkbox"
-              checked={form.featured}
-              onChange={(e) => setForm({ ...form, featured: e.target.checked })}
-              className="rounded border-border"
-            />
-            تمييز المسابقة في القائمة
-          </label>
         </div>
       </div>
 
-      {/* Conditional fields: REMOTE vs IN-PERSON */}
-      {form.mode === "remote" ? (
-        <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-          <h3 className="text-sm font-extrabold text-foreground flex items-center gap-2">
-            <Laptop className="w-4 h-4 text-primary" />
-            تفاصيل المسابقة عن بُعد
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Collapsible secondary options — keeps form crisp and fast */}
+      <div className="rounded-xl border border-border bg-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowMore((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-foreground hover:bg-muted/40 transition-colors"
+        >
+          <span>خيارات إضافية</span>
+          {showMore ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
+        </button>
+
+        {showMore && (
+          <div className="p-4 sm:p-5 pt-2 border-t border-border grid grid-cols-1 md:grid-cols-2 gap-3.5">
             <label className="space-y-1 text-xs font-semibold text-foreground">
-              طريقة المشاركة
+              الجهة المنظمة
               <input
                 type="text"
-                placeholder="مثال: اجتماع مرئي / بث مباشر / تسليم عمل"
-                value={form.method}
-                onChange={(e) => setForm({ ...form, method: e.target.value })}
+                value={form.organizer}
+                onChange={(e) => setForm({ ...form, organizer: e.target.value })}
                 className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
               />
             </label>
+
             <label className="space-y-1 text-xs font-semibold text-foreground">
-              المنصة المستخدمة
+              الحد الأقصى للمقاعد
               <input
                 type="text"
-                placeholder="مثال: Zoom / بوابة خارجية"
-                value={form.platform}
-                onChange={(e) => setForm({ ...form, platform: e.target.value })}
+                inputMode="numeric"
+                value={form.maxSeats}
+                onChange={(e) => setForm({ ...form, maxSeats: e.target.value })}
+                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal tabular-nums"
+              />
+            </label>
+
+            <label className="space-y-1 text-xs font-semibold text-foreground">
+              فتح التسجيل
+              <input
+                type="datetime-local"
+                value={form.registrationOpenAt}
+                onChange={(e) => setForm({ ...form, registrationOpenAt: e.target.value })}
                 className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
               />
             </label>
+
+            <label className="space-y-1 text-xs font-semibold text-foreground">
+              إغلاق التسجيل
+              <input
+                type="datetime-local"
+                value={form.registrationDeadline}
+                onChange={(e) => setForm({ ...form, registrationDeadline: e.target.value })}
+                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+              />
+            </label>
+
             <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-              رابط المشاركة (اختياري — https://)
+              صورة الغلاف
               <input
                 type="text"
                 inputMode="url"
                 dir="ltr"
-                value={form.participationUrl}
-                onChange={(e) => setForm({ ...form, participationUrl: e.target.value })}
+                value={form.coverImageUrl}
+                onChange={(e) => setForm({ ...form, coverImageUrl: e.target.value })}
                 placeholder="https://..."
                 className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal text-right"
               />
             </label>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground md:col-span-2">
-              <input
-                type="checkbox"
-                checked={form.showUrlOnlyWhenApproved}
-                onChange={(e) =>
-                  setForm({ ...form, showUrlOnlyWhenApproved: e.target.checked })
-                }
-              />
-              إظهار الرابط للمسجلين المقبولين فقط
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              بداية فترة المشاركة
-              <input
-                type="datetime-local"
-                value={form.windowStartAt}
-                onChange={(e) => setForm({ ...form, windowStartAt: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              نهاية فترة المشاركة
-              <input
-                type="datetime-local"
-                value={form.windowEndAt}
-                onChange={(e) => setForm({ ...form, windowEndAt: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              />
-            </label>
+
             <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-              تعليمات الدخول والمشاركة
+              الوصف الكامل
               <textarea
                 rows={3}
-                value={form.entryInstructions}
-                onChange={(e) => setForm({ ...form, entryInstructions: e.target.value })}
+                value={form.fullDescription}
+                onChange={(e) => setForm({ ...form, fullDescription: e.target.value })}
                 className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
               />
             </label>
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-extrabold text-foreground flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-primary" />
-              تفاصيل الموقع والحضور (تظهر على الكرة الأرضية ثلاثية الأبعاد)
-            </h3>
-            <div className="flex items-center gap-3">
-              {hasValidPreviewCoords && (
-                <a
-                  href={getGoogleMapsDirectionsUrl(previewLat, previewLng, form.venueName)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-primary hover:underline"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  معاينة الإحداثيات
-                </a>
-              )}
-              {onOpenVenues && (
-                <button
-                  type="button"
-                  onClick={onOpenVenues}
-                  className="text-[11px] font-bold text-muted-foreground hover:text-primary underline"
-                >
-                  إدارة المواقع المسجلة
-                </button>
-              )}
-            </div>
-          </div>
 
-          {venues.length > 0 && (
-            <label className="block space-y-1 text-xs font-semibold text-foreground">
-              اختيار من المواقع المسجلة مسبقاً (اختياري)
-              <select
-                value={form.venueId}
-                onChange={(e) => applyVenuePreset(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              >
-                <option value="">إدخال بيانات الموقع يدوياً</option>
-                {venues.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} — {v.city}، {v.country}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-              اسم المكان / القاعة *
-              <input
-                type="text"
-                value={form.venueName}
-                onChange={(e) => setForm({ ...form, venueName: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              الدولة *
-              <input
-                type="text"
-                value={form.country}
-                onChange={(e) => setForm({ ...form, country: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              المدينة *
-              <input
-                type="text"
-                value={form.city}
-                onChange={(e) => setForm({ ...form, city: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-              العنوان التفصيلي
-              <input
-                type="text"
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              خط العرض Latitude (-90 إلى 90) *
-              <input
-                type="text"
-                inputMode="decimal"
-                dir="ltr"
-                value={form.lat}
-                onChange={(e) => handleCoordinateChange("lat", e.target.value)}
-                placeholder="24.7136 أو 24.7136, 46.6753"
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal tabular-nums text-right"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              خط الطول Longitude (-180 إلى 180) *
-              <input
-                type="text"
-                inputMode="decimal"
-                dir="ltr"
-                value={form.lng}
-                onChange={(e) => handleCoordinateChange("lng", e.target.value)}
-                placeholder="46.6753"
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal tabular-nums text-right"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              طريقة تسجيل الحضور
-              <select
-                value={form.checkInMethod}
-                onChange={(e) => setForm({ ...form, checkInMethod: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
-              >
-                <option value="both">يدوي + رمز QR</option>
-                <option value="qr">رمز QR فقط</option>
-                <option value="manual">يدوي فقط</option>
-              </select>
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground">
-              صورة الموقع (اختياري)
-              <input
-                type="text"
-                inputMode="url"
-                dir="ltr"
-                value={form.venueImageUrl}
-                onChange={(e) => setForm({ ...form, venueImageUrl: e.target.value })}
-                placeholder="https://..."
-                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal text-right"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-              تعليمات الوصول والدخول
+              الشروط
               <textarea
                 rows={2}
-                value={form.accessInstructions}
-                onChange={(e) => setForm({ ...form, accessInstructions: e.target.value })}
+                value={form.participationTerms}
+                onChange={(e) => setForm({ ...form, participationTerms: e.target.value })}
                 className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
               />
             </label>
+
             <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
-              شروط الحضور
-              <textarea
-                rows={2}
-                value={form.attendanceConditions}
-                onChange={(e) => setForm({ ...form, attendanceConditions: e.target.value })}
-                className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
+              التواصل
+              <input
+                type="text"
+                value={form.contactDetails}
+                onChange={(e) => setForm({ ...form, contactDetails: e.target.value })}
+                className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
               />
+            </label>
+
+            {form.mode === "remote" ? (
+              <>
+                <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
+                  طريقة المشاركة
+                  <input
+                    type="text"
+                    value={form.method}
+                    onChange={(e) => setForm({ ...form, method: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  بداية فترة المشاركة
+                  <input
+                    type="datetime-local"
+                    value={form.windowStartAt}
+                    onChange={(e) => setForm({ ...form, windowStartAt: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  نهاية فترة المشاركة
+                  <input
+                    type="datetime-local"
+                    value={form.windowEndAt}
+                    onChange={(e) => setForm({ ...form, windowEndAt: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
+                  تعليمات الدخول
+                  <textarea
+                    rows={2}
+                    value={form.entryInstructions}
+                    onChange={(e) => setForm({ ...form, entryInstructions: e.target.value })}
+                    className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground md:col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={form.showUrlOnlyWhenApproved}
+                    onChange={(e) =>
+                      setForm({ ...form, showUrlOnlyWhenApproved: e.target.checked })
+                    }
+                  />
+                  إظهار الرابط للمقبولين فقط
+                </label>
+              </>
+            ) : (
+              <>
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  طريقة التحضير
+                  <select
+                    value={form.checkInMethod}
+                    onChange={(e) => setForm({ ...form, checkInMethod: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  >
+                    <option value="both">يدوي + QR</option>
+                    <option value="qr">QR فقط</option>
+                    <option value="manual">يدوي فقط</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground">
+                  صورة الموقع
+                  <input
+                    type="text"
+                    inputMode="url"
+                    dir="ltr"
+                    value={form.venueImageUrl}
+                    onChange={(e) => setForm({ ...form, venueImageUrl: e.target.value })}
+                    placeholder="https://..."
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal text-right"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
+                  العنوان
+                  <input
+                    type="text"
+                    value={form.address}
+                    onChange={(e) => setForm({ ...form, address: e.target.value })}
+                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
+                  إرشادات الوصول
+                  <textarea
+                    rows={2}
+                    value={form.accessInstructions}
+                    onChange={(e) => setForm({ ...form, accessInstructions: e.target.value })}
+                    className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-foreground md:col-span-2">
+                  شروط الحضور
+                  <textarea
+                    rows={2}
+                    value={form.attendanceConditions}
+                    onChange={(e) => setForm({ ...form, attendanceConditions: e.target.value })}
+                    className="w-full p-3 rounded-lg border border-border bg-background text-sm font-normal"
+                  />
+                </label>
+              </>
+            )}
+
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
+              <input
+                type="checkbox"
+                checked={form.requiresApproval}
+                onChange={(e) => setForm({ ...form, requiresApproval: e.target.checked })}
+                className="rounded border-border"
+              />
+              يتطلب موافقة الإدارة
+            </label>
+
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
+              <input
+                type="checkbox"
+                checked={form.featured}
+                onChange={(e) => setForm({ ...form, featured: e.target.checked })}
+                className="rounded border-border"
+              />
+              مميزة
             </label>
           </div>
-          <p className="text-[11px] text-muted-foreground">
-            يمكنك لصق الإحداثيتين معاً من خرائط Google داخل حقل خط العرض (مثل: 24.7136, 46.6753) وسيتم تعبئة الحقلين تلقائياً.
-          </p>
-        </div>
-      )}
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         {onCancel && (
@@ -822,11 +807,7 @@ export default function AdminCompetitionFormSection({
           className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:opacity-95 disabled:opacity-50"
         >
           <Save className="w-4 h-4" />
-          {saving
-            ? "جارٍ الحفظ..."
-            : initialCompetition
-            ? "حفظ التعديلات"
-            : "إنشاء المسابقة"}
+          {saving ? "جارٍ الحفظ..." : initialCompetition ? "حفظ" : "إنشاء"}
         </button>
       </div>
     </form>

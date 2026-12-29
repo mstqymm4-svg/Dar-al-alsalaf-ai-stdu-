@@ -12,6 +12,7 @@ import PageAnnotationLayer, {
   redoPageAnnotation,
   canRedoPageAnnotation,
   clearPageAnnotations,
+  getAnnotatedPageNumbers,
 } from "./PageAnnotationLayer";
 import VerticalPageStream from "./VerticalPageStream";
 import {
@@ -86,18 +87,81 @@ function normalizeSearchWithMap(input) {
   const src = String(input || "");
   let normalized = "";
   const map = [];
+  let prevSpace = false;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     // Skip Arabic diacritics & tatweel while keeping original character offsets mapped
     if (/[\u064B-\u065F\u0670\u0640]/.test(ch)) continue;
+    if (/\s/.test(ch)) {
+      if (prevSpace) continue;
+      normalized += " ";
+      map.push(i);
+      prevSpace = true;
+      continue;
+    }
+    prevSpace = false;
     let out = ch.toLowerCase();
     if (out === "أ" || out === "إ" || out === "آ" || out === "ٱ") out = "ا";
-    else if (out === "ى") out = "ي";
-    else if (out === "ة") out = "ه";
+    else if (out === "ى" || out === "ی") out = "ي";
+    else if (out === "ک") out = "ك";
+    else if (out === "ة" || out === "ۀ") out = "ه";
     normalized += out;
     map.push(i);
   }
   return { normalized, map };
+}
+
+function normalizeOutlineTree(items, maxPages = 0) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const result = [];
+  for (const raw of items) {
+    if (!raw || raw.isAuto) continue;
+    let title = String(raw.title || raw.label || "");
+    try {
+      title = title.normalize("NFKC");
+    } catch {}
+    title = title
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+      .replace(/\u0640+/g, "")
+      .replace(/[\s.·…•ـ_]{3,}/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!title) continue;
+    const rawPage = raw.pageNumber ?? raw.page ?? raw.pageNum ?? raw.p;
+    const parsedPage = Number(rawPage);
+    let pageNumber =
+      Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.floor(parsedPage) : null;
+    if (pageNumber && maxPages > 0 && pageNumber > maxPages) {
+      pageNumber = maxPages;
+    }
+    const nestedSource = Array.isArray(raw.items)
+      ? raw.items
+      : Array.isArray(raw.children)
+      ? raw.children
+      : [];
+    const children = normalizeOutlineTree(nestedSource, maxPages);
+    if (!pageNumber && children.length > 0 && children[0]?.pageNumber) {
+      pageNumber = children[0].pageNumber;
+    }
+    if (pageNumber || children.length > 0) {
+      result.push({ title, pageNumber, items: children });
+    }
+  }
+  return result;
+}
+
+function parseRawOutline(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 function detectBookIsRtl(book, fallbackDir) {
@@ -168,10 +232,12 @@ export default function ProBookViewer({
   const [currentPage, setCurrentPage] = useState(initialPage || 1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [realPdfOutline, setRealPdfOutline] = useState(
-    Array.isArray(initialOutline) && initialOutline.length > 0
-      ? initialOutline
-      : []
+  const parsedInitialOutline = useMemo(
+    () => normalizeOutlineTree(parseRawOutline(initialOutline), totalPages),
+    [initialOutline, totalPages]
+  );
+  const [realPdfOutline, setRealPdfOutline] = useState(() =>
+    normalizeOutlineTree(parseRawOutline(initialOutline))
   );
 
   // Display & Layout Preferences
@@ -250,6 +316,7 @@ export default function ProBookViewer({
   const [pageAnnotationCount, setPageAnnotationCount] = useState(0);
   const [canRedoAnnot, setCanRedoAnnot] = useState(false);
   const [annotationRevision, setAnnotationRevision] = useState(0);
+  const [annotatedPages, setAnnotatedPages] = useState([]);
 
   // Search System
   const [searchQuery, setSearchQuery] = useState("");
@@ -317,16 +384,13 @@ export default function ProBookViewer({
 
   // Reset book-scoped UI state cleanly when bookId changes
   useEffect(() => {
-    setRealPdfOutline(
-      Array.isArray(initialOutline) && initialOutline.length > 0
-        ? initialOutline
-        : []
-    );
+    setRealPdfOutline(normalizeOutlineTree(parseRawOutline(initialOutline)));
     ++searchAbortRef.current;
     setSearchQuery("");
     setSearchResults([]);
     setActiveSearchIndex(-1);
     setIsSearching(false);
+    setActivePanel(null);
     setIsAnnotationActive(false);
     setZoom(1.0);
     panRef.current = { x: 0, y: 0 };
@@ -396,7 +460,7 @@ export default function ProBookViewer({
               Array.isArray(outline) &&
               outline.length > 0
             ) {
-              setRealPdfOutline(outline);
+              setRealPdfOutline(normalizeOutlineTree(outline, count));
             }
           })
           .catch(() => {});
@@ -460,11 +524,12 @@ export default function ProBookViewer({
     const list = loadPageAnnotations(bookId, currentPage);
     setPageAnnotationCount(list.length);
     setCanRedoAnnot(canRedoPageAnnotation(bookId, currentPage));
+    setAnnotatedPages(getAnnotatedPageNumbers(bookId));
   }, [bookId, currentPage]);
 
   useEffect(() => {
     syncAnnotationMeta();
-  }, [syncAnnotationMeta, isAnnotationActive, annotationRevision]);
+  }, [syncAnnotationMeta, isAnnotationActive, annotationRevision, activePanel]);
 
   const triggerSinglePageTransition = useCallback((dir) => {
     if (viewMode !== "single") return;
@@ -643,30 +708,36 @@ export default function ProBookViewer({
     if (clearPageAnnotations(bookId, currentPageRef.current)) {
       setAnnotationRevision((r) => r + 1);
       syncAnnotationMeta();
+      return true;
     }
+    return false;
   }, [bookId, syncAnnotationMeta]);
 
-  // In-Book Full-Text Search (debounced + progressive batches + full Arabic/English normalization with offset mapping)
-  const handleSearchChange = (q) => {
-    setSearchQuery(q);
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current);
-      searchDebounceRef.current = null;
-    }
-    const trimmed = q.trim();
-    if (!trimmed || !pdfDoc || trimmed.length < 2) {
-      ++searchAbortRef.current;
-      setSearchResults([]);
+  const handleResetComfort = useCallback(() => {
+    handleChangeBrightness(100);
+    handleChangeWarmth(0);
+    setContrastBoost(false);
+    try {
+      localStorage.setItem("dau_reader_contrast", "0");
+    } catch {}
+  }, [handleChangeBrightness, handleChangeWarmth]);
+
+  // In-Book Full-Text Search (debounced + immediate on Enter, multi-match per page, full normalization)
+  const executeSearch = useCallback(
+    async (rawQuery) => {
+      const trimmed = String(rawQuery || "").trim();
+      if (!trimmed || !pdfDoc || trimmed.length < 2) {
+        ++searchAbortRef.current;
+        setSearchResults([]);
+        setActiveSearchIndex(-1);
+        setIsSearching(false);
+        return;
+      }
+
+      const runId = ++searchAbortRef.current;
+      setIsSearching(true);
       setActiveSearchIndex(-1);
-      setIsSearching(false);
-      return;
-    }
 
-    const runId = ++searchAbortRef.current;
-    setIsSearching(true);
-    setActiveSearchIndex(-1);
-
-    searchDebounceRef.current = setTimeout(async () => {
       const { normalized: normNeedle } = normalizeSearchWithMap(trimmed);
       if (!normNeedle) {
         if (searchAbortRef.current === runId) {
@@ -678,16 +749,23 @@ export default function ProBookViewer({
 
       const matches = [];
       const maxPagesToScan = totalPages || pdfDoc?.numPages || 0;
+      const MAX_TOTAL_MATCHES = 150;
+      const MAX_PER_PAGE = 3;
 
       for (let p = 1; p <= maxPagesToScan; p++) {
         if (searchAbortRef.current !== runId) return;
         const text = await extractPageText(pdfDoc, p);
         if (text) {
           const { normalized: normText, map } = normalizeSearchWithMap(text);
-          const idx = normText.indexOf(normNeedle);
-          if (idx >= 0) {
+          let searchFrom = 0;
+          let foundOnPage = 0;
+          while (foundOnPage < MAX_PER_PAGE && matches.length < MAX_TOTAL_MATCHES) {
+            const idx = normText.indexOf(normNeedle, searchFrom);
+            if (idx < 0) break;
             const origMatchStart = map[idx] ?? 0;
-            const origMatchEnd = (map[Math.min(map.length - 1, idx + normNeedle.length - 1)] ?? origMatchStart) + 1;
+            const origMatchEnd =
+              (map[Math.min(map.length - 1, idx + normNeedle.length - 1)] ??
+                origMatchStart) + 1;
             const start = Math.max(0, origMatchStart - 35);
             const end = Math.min(text.length, origMatchEnd + 45);
             const prefix = start > 0 ? "..." : "";
@@ -699,8 +777,10 @@ export default function ProBookViewer({
               after: text.slice(origMatchEnd, end) + suffix,
               snippet: prefix + text.slice(start, end) + suffix,
             });
-            if (matches.length >= 120) break;
+            foundOnPage++;
+            searchFrom = idx + Math.max(1, normNeedle.length);
           }
+          if (matches.length >= MAX_TOTAL_MATCHES) break;
         }
         // Stream intermediate matches & yield main thread every 12 pages
         if (p % 12 === 0) {
@@ -715,8 +795,42 @@ export default function ProBookViewer({
         setActiveSearchIndex(matches.length > 0 ? 0 : -1);
         setIsSearching(false);
       }
-    }, 240);
+    },
+    [pdfDoc, totalPages]
+  );
+
+  const handleSearchChange = (q) => {
+    setSearchQuery(q);
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    const trimmed = q.trim();
+    if (!trimmed || !pdfDoc || trimmed.length < 2) {
+      ++searchAbortRef.current;
+      setSearchResults([]);
+      setActiveSearchIndex(-1);
+      setIsSearching(false);
+      return;
+    }
+    setIsSearching(true);
+    searchDebounceRef.current = setTimeout(() => {
+      searchDebounceRef.current = null;
+      executeSearch(q);
+    }, 220);
   };
+
+  const handleClearSearch = useCallback(() => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    ++searchAbortRef.current;
+    setSearchQuery("");
+    setSearchResults([]);
+    setActiveSearchIndex(-1);
+    setIsSearching(false);
+  }, []);
 
   const jumpToSearchResult = useCallback((idx) => {
     if (!searchResults.length) return;
@@ -728,15 +842,40 @@ export default function ProBookViewer({
     }
   }, [searchResults, goToPage]);
 
-  // Keyboard shortcuts (respect actual book RTL/LTR reading direction)
+  // Keyboard shortcuts (respect actual book RTL/LTR reading direction, Escape closes active panel, Undo/Redo in pen mode)
   useEffect(() => {
     const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        if (activePanelRef.current) {
+          activePanelRef.current = null;
+          setActivePanel(null);
+          return;
+        }
+        if (isAnnotationActiveRef.current) {
+          isAnnotationActiveRef.current = false;
+          setIsAnnotationActive(false);
+          return;
+        }
+      }
       if (
         e.target.tagName === "INPUT" ||
         e.target.tagName === "TEXTAREA" ||
         e.target.tagName === "SELECT"
       )
         return;
+      if ((e.ctrlKey || e.metaKey) && isAnnotationActiveRef.current) {
+        const keyLower = e.key.toLowerCase();
+        if (keyLower === "z" && !e.shiftKey) {
+          e.preventDefault();
+          handleUndoAnnotation();
+          return;
+        }
+        if ((keyLower === "z" && e.shiftKey) || keyLower === "y") {
+          e.preventDefault();
+          handleRedoAnnotation();
+          return;
+        }
+      }
       if (e.key === "ArrowLeft") {
         if (isBookRtl) nextPage();
         else prevPage();
@@ -755,7 +894,7 @@ export default function ProBookViewer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [nextPage, prevPage, isBookRtl]);
+  }, [nextPage, prevPage, isBookRtl, handleUndoAnnotation, handleRedoAnnotation]);
 
   // rAF helper to apply smooth CSS transform during pinch / pan without re-rendering PDF canvas
   const applyLiveTransform = useCallback((scaleFactor, tx, ty) => {
@@ -945,8 +1084,19 @@ export default function ProBookViewer({
     }
   };
 
+  const activePanelRef = useRef(activePanel);
+  activePanelRef.current = activePanel;
+  const isAnnotationActiveRef = useRef(isAnnotationActive);
+  isAnnotationActiveRef.current = isAnnotationActive;
+
   const togglePanel = useCallback((panelName) => {
-    setActivePanel((prev) => (prev === panelName ? null : panelName));
+    const next = activePanelRef.current === panelName ? null : panelName;
+    if (next !== null) {
+      isAnnotationActiveRef.current = false;
+      setIsAnnotationActive(false);
+    }
+    activePanelRef.current = next;
+    setActivePanel(next);
   }, []);
 
   const handleVisiblePageChange = useCallback(
@@ -959,10 +1109,18 @@ export default function ProBookViewer({
   }, [viewMode, handleSelectViewMode]);
 
   const handleToggleAnnotation = useCallback(() => {
-    setIsAnnotationActive((v) => !v);
+    const next = !isAnnotationActiveRef.current;
+    if (next) {
+      activePanelRef.current = null;
+      setActivePanel(null);
+      setAnnotationTool((prev) => (prev === "pan" ? "pen" : prev));
+    }
+    isAnnotationActiveRef.current = next;
+    setIsAnnotationActive(next);
   }, []);
 
   const handleCloseAnnotation = useCallback(() => {
+    isAnnotationActiveRef.current = false;
     setIsAnnotationActive(false);
   }, []);
 
@@ -1094,6 +1252,7 @@ export default function ProBookViewer({
             annotationStylusOnly={annotationStylusOnly}
             annotationRevision={annotationRevision}
             onAnnotationChange={syncAnnotationMeta}
+            onLinkNavigate={goToPage}
             bookId={bookId}
             scrollTriggerPage={scrollTriggerPage}
           />
@@ -1122,6 +1281,8 @@ export default function ProBookViewer({
                   theme={theme}
                   themeFilter={themeCfg.pageFilter}
                   themeBg={themeCfg.pageBg}
+                  onLinkNavigate={goToPage}
+                  disableLinks={isAnnotationActive}
                 >
                   <PageAnnotationLayer
                     bookId={bookId}
@@ -1152,17 +1313,19 @@ export default function ProBookViewer({
             outline={
               realPdfOutline.length > 0
                 ? realPdfOutline
-                : (effectiveBook?.table_of_contents || []).map((it) => ({
-                    title: it.title,
-                    pageNumber: it.page || it.pageNumber,
-                    items: [],
-                  }))
+                : parsedInitialOutline.length > 0
+                ? parsedInitialOutline
+                : normalizeOutlineTree(
+                    parseRawOutline(effectiveBook?.table_of_contents || effectiveBook?.toc),
+                    totalPages
+                  )
             }
             totalPages={totalPages}
             currentPage={currentPage}
             bookmarks={bookmarks.map((b) =>
               typeof b === "number" ? b : b.page
             )}
+            annotatedPages={annotatedPages}
             onClose={() => setActivePanel(null)}
             onPageClick={(p) => {
               goToPage(p);
@@ -1194,61 +1357,82 @@ export default function ProBookViewer({
               }}
             >
               <div className="p-3 border-b border-current/10 flex items-center justify-between gap-2">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => handleSearchChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && searchResults.length > 0) {
-                    jumpToSearchResult(
-                      e.shiftKey ? activeSearchIndex - 1 : activeSearchIndex + 1
-                    );
-                  }
-                }}
-                placeholder={t.idxSearchPlaceholder || "ابحث في الكتاب..."}
-                autoFocus
-                className="flex-1 px-3 py-1.5 rounded-xl border border-primary bg-transparent text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-              <button
-                type="button"
-                onClick={() => setActivePanel(null)}
-                aria-label={t.close || "إغلاق"}
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer touch-manipulation shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {searchResults.length > 0 && (
-              <div className="px-3 py-1.5 border-b border-current/10 flex items-center justify-between text-[11px]">
-                <span className="font-bold opacity-80 tabular-nums">
-                  {activeSearchIndex >= 0 ? activeSearchIndex + 1 : 0} / {searchResults.length}
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => jumpToSearchResult(activeSearchIndex - 1)}
-                    className="p-1 rounded-lg hover:bg-current/10"
-                    title={t.tbPrev || "السابق"}
-                  >
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => jumpToSearchResult(activeSearchIndex + 1)}
-                    className="p-1 rounded-lg hover:bg-current/10"
-                    title={t.tbNext || "التالي"}
-                  >
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  </button>
+                <div className="relative flex-1 flex items-center">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        if (searchDebounceRef.current) {
+                          clearTimeout(searchDebounceRef.current);
+                          searchDebounceRef.current = null;
+                          executeSearch(searchQuery);
+                        } else if (searchResults.length > 0) {
+                          jumpToSearchResult(
+                            e.shiftKey ? activeSearchIndex - 1 : activeSearchIndex + 1
+                          );
+                        } else {
+                          executeSearch(searchQuery);
+                        }
+                      }
+                    }}
+                    placeholder={t.idxSearchPlaceholder || "ابحث في الكتاب..."}
+                    autoFocus
+                    className="w-full ps-3 pe-8 py-1.5 rounded-xl border border-primary bg-transparent text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={handleClearSearch}
+                      aria-label={t.clearBtn || "مسح"}
+                      className="absolute end-1.5 w-6 h-6 rounded-lg flex items-center justify-center opacity-60 hover:opacity-100 hover:bg-current/10 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel(null)}
+                  aria-label={t.close || "إغلاق"}
+                  className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer touch-manipulation shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            )}
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
-              {isSearching ? (
-                <div className="text-xs opacity-70 py-4 text-center">
-                  {t.searchingPages || "جاري البحث في صفحات الكتاب..."}
+              {searchResults.length > 0 && (
+                <div className="px-3 py-1.5 border-b border-current/10 flex items-center justify-between text-[11px]">
+                  <span className="font-bold opacity-80 tabular-nums">
+                    {activeSearchIndex >= 0 ? activeSearchIndex + 1 : 0} / {searchResults.length}
+                    {isSearching ? " ..." : ""}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => jumpToSearchResult(activeSearchIndex - 1)}
+                      className="p-1 rounded-lg hover:bg-current/10 cursor-pointer"
+                      title={t.tbPrev || "السابق"}
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpToSearchResult(activeSearchIndex + 1)}
+                      className="p-1 rounded-lg hover:bg-current/10 cursor-pointer"
+                      title={t.tbNext || "التالي"}
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              ) : searchResults.length > 0 ? (
+              )}
+              <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                {isSearching && searchResults.length === 0 ? (
+                  <div className="text-xs opacity-70 py-4 text-center">
+                    {t.searchingPages || "جاري البحث في صفحات الكتاب..."}
+                  </div>
+                ) : searchResults.length > 0 ? (
                 searchResults.map((res, idx) => (
                   <button
                     key={`sr-${res.page}-${idx}`}
@@ -1309,6 +1493,7 @@ export default function ProBookViewer({
             onChangeWarmth={handleChangeWarmth}
             contrastBoost={contrastBoost}
             onToggleContrastBoost={handleToggleContrastBoost}
+            onResetComfort={handleResetComfort}
             onClose={() => setActivePanel(null)}
           />
         )}
@@ -1352,8 +1537,9 @@ export default function ProBookViewer({
             onRedo={handleRedoAnnotation}
             canRedo={canRedoAnnot}
             onClearPage={() => {
-              handleClearPageAnnotations();
-              showViewerToast(t.toastAnnotationsCleared || "تم مسح رسومات هذه الصفحة");
+              if (handleClearPageAnnotations()) {
+                showViewerToast(t.toastAnnotationsCleared || "تم مسح رسومات هذه الصفحة");
+              }
             }}
             hasAnnotations={pageAnnotationCount > 0}
             onClose={handleCloseAnnotation}

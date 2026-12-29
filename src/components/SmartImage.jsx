@@ -51,7 +51,21 @@ const SmartImage = memo(function SmartImage({ src, alt = "", className = "", fal
       loading="lazy"
       decoding="async"
       className={className}
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (src && imgSrc === src) {
+          getCachedImageBlobUrl(src)
+            .then((blobUrl) => {
+              if (blobUrl) {
+                setImgSrc(blobUrl);
+              } else {
+                setFailed(true);
+              }
+            })
+            .catch(() => setFailed(true));
+          return;
+        }
+        setFailed(true);
+      }}
       {...props}
     />
   );

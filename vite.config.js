@@ -1,9 +1,60 @@
 import path from "path";
+import fs from "fs";
 import { fileURLToPath } from "url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function offlinePrecacheManifestPlugin() {
+  return {
+    name: "dau-offline-precache-manifest",
+    apply: "build",
+    writeBundle(options) {
+      const outDir = options.dir ? path.resolve(options.dir) : path.resolve(__dirname, "dist");
+      if (!fs.existsSync(outDir)) return;
+
+      const urls = new Set(["/", "/index.html", "/manifest.json"]);
+      const walk = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full);
+            continue;
+          }
+          const rel = "/" + path.relative(outDir, full).replace(/\\/g, "/");
+          if (
+            rel === "/sw.js" ||
+            rel === "/precache-manifest.json" ||
+            rel.endsWith(".map") ||
+            rel.includes("/.well-known/") ||
+            rel.endsWith("world-countries-50m.json")
+          ) {
+            continue;
+          }
+          if (
+            /\.(js|mjs|css|woff2?|ttf|otf|ico)$/i.test(rel) ||
+            /^\/icon-\d+\.png$/i.test(rel) ||
+            /^\/assets\/(app-logo|default-cover|splash-layer-|world-countries-110m)/i.test(rel)
+          ) {
+            urls.add(rel);
+          }
+        }
+      };
+
+      walk(outDir);
+      const manifest = {
+        version: Date.now().toString(36),
+        urls: Array.from(urls).sort(),
+      };
+      fs.writeFileSync(
+        path.join(outDir, "precache-manifest.json"),
+        JSON.stringify(manifest),
+        "utf8"
+      );
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -69,5 +120,5 @@ export default defineConfig({
       },
     },
   },
-  plugins: [react()],
+  plugins: [react(), offlinePrecacheManifestPlugin()],
 });

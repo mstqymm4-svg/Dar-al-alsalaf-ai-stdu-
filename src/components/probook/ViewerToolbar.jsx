@@ -84,7 +84,7 @@ const TopHeaderBarInner = function TopHeaderBar({
   return (
     <header
       data-viewer-ui="true"
-      className="relative shrink-0 z-[70] pointer-events-auto border-b select-none"
+      className="relative shrink-0 z-[75] pointer-events-auto border-b select-none"
       style={{
         backgroundColor: themeCfg?.toolbar || "#FFFFFF",
         borderColor: themeCfg?.border || "#E2E8F0",
@@ -92,24 +92,24 @@ const TopHeaderBarInner = function TopHeaderBar({
         paddingTop: "env(safe-area-inset-top, 0px)",
       }}
     >
-      <div className="max-w-7xl mx-auto px-2 sm:px-4 min-h-[60px] flex items-center justify-between gap-2">
+      <div className="max-w-5xl mx-auto px-2 sm:px-4 py-1.5 flex items-center justify-between gap-1.5 sm:gap-2">
         {/* RTL Start: Back + TOC + Book Title */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => onBack?.()}
-            className="relative z-10 inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-2.5 sm:px-3 rounded-xl border border-current/15 hover:bg-current/10 active:bg-current/15 text-xs font-bold transition-colors shrink-0 cursor-pointer touch-manipulation whitespace-nowrap"
+            className="relative z-10 inline-flex items-center justify-center gap-1 h-9 min-w-[36px] px-2 sm:px-2.5 rounded-xl border border-current/15 hover:bg-current/10 active:bg-current/15 text-xs font-bold transition-colors shrink-0 cursor-pointer touch-manipulation whitespace-nowrap"
             title={t.backToLib || "رجوع"}
             aria-label={t.backToLib || "رجوع"}
           >
-            <ArrowRight className="w-5 h-5 shrink-0 pointer-events-none" />
-            <span className="hidden sm:inline">{t.backBtn || "رجوع"}</span>
+            <ArrowRight className="w-4 h-4 shrink-0 pointer-events-none" />
+            <span className="hidden sm:inline text-[11px]">{t.backBtn || "رجوع"}</span>
           </button>
 
           <button
             type="button"
             onClick={() => onTogglePanel?.("toc")}
-            className={`relative z-10 inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-2.5 sm:px-3 rounded-xl border text-xs font-bold transition-colors shrink-0 cursor-pointer touch-manipulation whitespace-nowrap ${
+            className={`relative z-10 inline-flex items-center justify-center gap-1 h-9 min-w-[36px] px-2 sm:px-2.5 rounded-xl border text-xs font-bold transition-colors shrink-0 cursor-pointer touch-manipulation whitespace-nowrap ${
               activePanel === "toc"
                 ? "bg-primary text-primary-foreground border-primary"
                 : "bg-primary/10 hover:bg-primary/20 active:bg-primary/25 text-primary dark:text-cyan-300 border-primary/25"
@@ -118,8 +118,8 @@ const TopHeaderBarInner = function TopHeaderBar({
             aria-label={t.idxTitle || "الفهرس"}
             aria-pressed={activePanel === "toc"}
           >
-            <BookMarked className="w-5 h-5 shrink-0 pointer-events-none" />
-            <span className="hidden md:inline">{t.idxTitle || "الفهرس"}</span>
+            <BookMarked className="w-4 h-4 shrink-0 pointer-events-none" />
+            <span className="hidden md:inline text-[11px]">{t.idxTitle || "الفهرس"}</span>
           </button>
 
           <h1 className="text-xs sm:text-sm font-bold truncate leading-tight">
@@ -128,11 +128,11 @@ const TopHeaderBarInner = function TopHeaderBar({
         </div>
 
         {/* RTL End: Search, Bookmark, Eye Comfort / Theme (no duplicates) */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => onTogglePanel?.("search")}
-            className={`relative z-10 w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
+            className={`relative z-10 w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
               activePanel === "search"
                 ? "bg-primary text-primary-foreground"
                 : "hover:bg-current/10 active:bg-current/15"
@@ -141,13 +141,13 @@ const TopHeaderBarInner = function TopHeaderBar({
             aria-label={t.tbSearch || "بحث في الكتاب"}
             aria-pressed={activePanel === "search"}
           >
-            <Search className="w-5 h-5 pointer-events-none" />
+            <Search className="w-4 h-4 pointer-events-none" />
           </button>
 
           <button
             type="button"
             onClick={() => onToggleBookmark?.()}
-            className={`relative z-10 w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
+            className={`relative z-10 w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
               isBookmarked
                 ? "bg-amber-500/20 text-amber-500 border border-amber-500/35"
                 : "hover:bg-current/10 active:bg-current/15"
@@ -157,16 +157,16 @@ const TopHeaderBarInner = function TopHeaderBar({
             aria-pressed={isBookmarked}
           >
             {isBookmarked ? (
-              <BookmarkCheck className="w-5 h-5 fill-amber-500 text-amber-500 pointer-events-none" />
+              <BookmarkCheck className="w-4 h-4 fill-amber-500 text-amber-500 pointer-events-none" />
             ) : (
-              <Bookmark className="w-5 h-5 pointer-events-none" />
+              <Bookmark className="w-4 h-4 pointer-events-none" />
             )}
           </button>
 
           <button
             type="button"
             onClick={() => onTogglePanel?.("settings")}
-            className={`relative z-10 w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
+            className={`relative z-10 w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
               activePanel === "settings"
                 ? "bg-primary text-primary-foreground"
                 : "hover:bg-current/10 active:bg-current/15 text-primary dark:text-cyan-300"
@@ -176,9 +176,9 @@ const TopHeaderBarInner = function TopHeaderBar({
             aria-pressed={activePanel === "settings"}
           >
             {isDarkTheme ? (
-              <Moon className="w-5 h-5 pointer-events-none" />
+              <Moon className="w-4 h-4 pointer-events-none" />
             ) : (
-              <Sun className="w-5 h-5 text-amber-500 pointer-events-none" />
+              <Sun className="w-4 h-4 text-amber-500 pointer-events-none" />
             )}
           </button>
         </div>
@@ -940,7 +940,7 @@ const BottomControlBarInner = function BottomControlBar({
     <footer
       dir={t.dir || "rtl"}
       data-viewer-ui="true"
-      className="relative shrink-0 z-[65] pointer-events-auto border-t px-2 sm:px-4 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] select-none"
+      className="relative shrink-0 z-[75] pointer-events-auto border-t px-2 sm:px-4 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] select-none"
       style={{
         backgroundColor: themeCfg?.toolbar || "#FFFFFF",
         borderColor: themeCfg?.border || "#E2E8F0",

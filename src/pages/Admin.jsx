@@ -224,6 +224,11 @@ export default function Admin() {
         setForm((prev) => ({ ...prev, title: prev.title || derivedTitle }));
       }
 
+      const tocExtractionPromise =
+        type !== "cover"
+          ? inspectPdfFileForBook(file).catch(() => ({ numPages: 0, outline: [] }))
+          : null;
+
       const uploadRes = await appClient.integrations.Core.UploadFile({ file });
       const file_url = uploadRes?.file_url || uploadRes?.url || "";
       if (!file_url) throw new Error(dt.adminUploadLinkErr);
@@ -241,24 +246,22 @@ export default function Admin() {
         setUploadingPdf(false);
         toast.success(dt.adminPdfUploaded);
 
-        Promise.race([
-          inspectPdfFileForBook(file),
-          new Promise((resolve) => setTimeout(() => resolve({ numPages: 0, outline: [] }), 4500)),
-        ])
+        Promise.resolve(tocExtractionPromise)
           .then((extractedMeta) => {
             if (!extractedMeta) return;
+            const foundOutline = Array.isArray(extractedMeta.outline) ? extractedMeta.outline : [];
             setForm((prev) => ({
               ...prev,
-              toc: Array.isArray(extractedMeta.outline) ? extractedMeta.outline : prev.toc || [],
+              toc: foundOutline.length > 0 ? foundOutline : prev.toc || [],
               pages_count:
                 prev.pages_count ||
                 (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : ""),
             }));
-            if (extractedMeta.outline?.length > 0) {
+            if (foundOutline.length > 0) {
               toast.success(
                 (dt.adminTocExtracted || "").replace(
                   "{count}",
-                  String(extractedMeta.outline.length)
+                  String(foundOutline.length)
                 )
               );
             }

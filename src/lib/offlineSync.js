@@ -40,6 +40,72 @@ async function runWithConcurrency(items, workerFn, concurrency = 4) {
   await Promise.all(workers);
 }
 
+function shouldSaveData() {
+  try {
+    const conn = typeof navigator !== "undefined" ? navigator.connection : null;
+    return Boolean(conn && conn.saveData);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeOfflineTitleKey(str) {
+  return String(str || "")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/\.pdf$/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+async function cacheImageUrlSilently(url) {
+  if (!url || typeof url !== "string" || url.startsWith("blob:") || url.startsWith("data:")) {
+    return false;
+  }
+  if (!isOnline()) return false;
+  try {
+    const existing = await db.getCachedImage(url);
+    if (existing?.blob && existing.blob.size > 0) return false;
+  } catch {}
+  try {
+    let res = await fetch(url).catch(() => null);
+    if ((!res || !res.ok) && /^https?:\/\//i.test(url)) {
+      res = await fetch(apiUrl(`/api/proxy-image?url=${encodeURIComponent(url)}`)).catch(() => null);
+    }
+    if (res && res.ok) {
+      const blob = await res.blob();
+      if (blob && blob.size > 0) {
+        await db.cacheImage(url, blob);
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export async function warmCatalogImages(items, imageField, concurrency = 3) {
+  if (!Array.isArray(items) || !imageField || !isOnline() || shouldSaveData()) return 0;
+  const urls = Array.from(
+    new Set(
+      items
+        .map((item) => item?.[imageField])
+        .filter((u) => typeof u === "string" && u.length > 0 && !u.startsWith("data:") && !u.startsWith("blob:"))
+    )
+  );
+  if (urls.length === 0) return 0;
+  let cachedCount = 0;
+  await runWithConcurrency(
+    urls,
+    async (url) => {
+      if (!isOnline()) return;
+      const saved = await cacheImageUrlSilently(url);
+      if (saved) cachedCount++;
+    },
+    concurrency
+  );
+  return cachedCount;
+}
+
 const _favReconcileAtByEmail = new Map();
 const FAV_RECONCILE_TTL_MS = 30 * 1000;
 
@@ -105,6 +171,14 @@ export async function syncBooks(onProgress) {
  */
 export async function downloadBookPdf(book, onProgress) {
   if (!book.pdf_url) throw new Error(getCurrentT().offlineErrNoPdf);
+
+  // Always persist book metadata (and cover silently) so downloaded books stay fully readable offline
+  if (book?.id) {
+    db.cacheBooks([book]).catch(() => {});
+  }
+  if (book?.cover_image) {
+    cacheImageUrlSilently(book.cover_image).catch(() => {});
+  }
 
   const normalizedUrl = /^https?:\/\//i.test(book.pdf_url)
     ? normalizeCloudAssetUrl(book.pdf_url, "pdf")
@@ -339,11 +413,14 @@ export async function syncVideos(onProgress) {
  * Get all videos — from fast memory/cache + background sync.
  */
 export async function getVideos() {
+  if (!isOnline()) {
+    return (await db.getCachedVideos()).filter((v) => v && v.visible !== false);
+  }
   try {
     const videos = await entities.Video.list('-sort_order', 1000);
     return (videos || []).filter(v => v.visible !== false);
   } catch (e) {
-    return db.getCachedVideos();
+    return (await db.getCachedVideos()).filter((v) => v && v.visible !== false);
   }
 }
 
@@ -376,11 +453,14 @@ export async function syncVideoChannels(onProgress) {
  * Get video channels — from fast memory/cache + background sync.
  */
 export async function getVideoChannels() {
+  if (!isOnline()) {
+    return (await db.getCachedVideoChannels()).filter((c) => c && c.visible !== false);
+  }
   try {
     const channels = await entities.VideoChannel.list('-sort_order', 1000);
     return (channels || []).filter(c => c.visible !== false);
   } catch (e) {
-    return db.getCachedVideoChannels();
+    return (await db.getCachedVideoChannels()).filter((c) => c && c.visible !== false);
   }
 }
 
@@ -412,11 +492,14 @@ export async function syncSocialChannels() {
  * Get social channels — from fast memory/cache + background sync.
  */
 export async function getSocialChannels() {
+  if (!isOnline()) {
+    return (await db.getCachedSocialChannels()).filter((c) => c && c.visible !== false);
+  }
   try {
     const channels = await entities.SocialChannel.list('-sort_order', 1000);
     return (channels || []).filter(c => c.visible !== false);
   } catch (e) {
-    return db.getCachedSocialChannels();
+    return (await db.getCachedSocialChannels()).filter((c) => c && c.visible !== false);
   }
 }
 
@@ -431,6 +514,9 @@ export async function syncSettings() {
  * Get setting value — from API if online, from cache if offline.
  */
 export async function getSettingValue(key) {
+  if (!isOnline()) {
+    return db.getCachedSetting(key);
+  }
   try {
     const settings = await entities.AppSettings.filter({ setting_key: key });
     if (settings.length > 0) {
@@ -536,6 +622,9 @@ export async function getBooks() {
     (Array.isArray(arr) ? arr : []).filter(
       (b) => b && (!b.status || b.status === "published")
     );
+  if (!isOnline()) {
+    return filterPublished(await db.getCachedBooks());
+  }
   try {
     const list = await entities.Book.list('-created_date', 1000);
     return filterPublished(list);
@@ -561,14 +650,26 @@ export async function getRecentBooks() {
 }
 
 /**
- * Get a single book by id (instant lookup via memory/IndexedDB, fallback to server, and auto-recover pdf_url from cached PDFs if needed).
+ * Get a single book by id (instant lookup via memory/IndexedDB when offline, fallback to server, and auto-recover pdf_url from cached PDFs if needed).
  */
 export async function getBook(id) {
   if (!id) return null;
   let book = null;
-  try {
-    book = await entities.Book.get(id);
-  } catch (e) {}
+  if (!isOnline()) {
+    book = await db.getCachedBook(id).catch(() => null);
+  } else {
+    try {
+      book = await entities.Book.get(id);
+    } catch (e) {}
+    if (book && book.id) {
+      // Preserve locally cached TOC if remote copy omits it, and keep IndexedDB up to date
+      const cachedCopy = await db.getCachedBook(id).catch(() => null);
+      if (cachedCopy?.toc && !book.toc) {
+        book = { ...book, toc: cachedCopy.toc };
+      }
+      db.cacheBooks([book]).catch(() => {});
+    }
+  }
   if (!book) {
     book = await db.getCachedBook(id);
   }
@@ -672,10 +773,24 @@ export async function isPdfDownloaded(pdfUrl, bookId, title) {
  */
 export async function getDownloadedBooks() {
   const metaList = await db.getCachedPdfMetaList();
-  const bookIds = new Set(metaList.map((p) => p.bookId).filter(Boolean));
+  const bookIds = new Set(metaList.map((p) => String(p.bookId || "")).filter(Boolean));
   const urls = new Set(metaList.map((p) => p.url).filter(Boolean));
+  const titleKeys = new Set(
+    metaList.map((p) => normalizeOfflineTitleKey(p.title)).filter(Boolean)
+  );
   const cachedBooks = await db.getCachedBooks();
-  return cachedBooks.filter((b) => bookIds.has(b.id) || (b.pdf_url && urls.has(b.pdf_url)));
+  return cachedBooks.filter((b) => {
+    if (!b) return false;
+    if (b.id && bookIds.has(String(b.id))) return true;
+    if (b.pdf_url && urls.has(b.pdf_url)) return true;
+    if (b.pdf_url && /^https?:\/\//i.test(String(b.pdf_url))) {
+      const norm = normalizeCloudAssetUrl(String(b.pdf_url), "pdf");
+      if (norm && urls.has(norm)) return true;
+    }
+    const tk = normalizeOfflineTitleKey(b.title);
+    if (tk && titleKeys.has(tk)) return true;
+    return false;
+  });
 }
 
 // ─── Full sync ────────────────────────────────────────────────────────────────

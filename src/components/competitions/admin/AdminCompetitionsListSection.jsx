@@ -72,7 +72,7 @@ export default function AdminCompetitionsListSection({
       setItems(res.items || []);
       setPagination(res.pagination || { page: 1, totalPages: 1, total: 0 });
     } catch (err) {
-      setError(err.message || "تعذر تحميل قائمة المسابقات");
+      setError(err.message || "تعذر تحميل المسابقات");
     } finally {
       setLoading(false);
     }
@@ -87,11 +87,11 @@ export default function AdminCompetitionsListSection({
     setBusyId(comp.id);
     try {
       await competitionsApi.admin.updateStatus(comp.id, nextStatus);
-      toast.success(label || `تم تحديث حالة «${comp.title}»`);
+      toast.success(label || "تم تحديث الحالة");
       await load();
       onDataChanged?.();
     } catch (err) {
-      toast.error(err.message || "تعذر تحديث حالة المسابقة");
+      toast.error(err.message || "تعذر تحديث الحالة");
     } finally {
       setBusyId(null);
     }
@@ -101,11 +101,7 @@ export default function AdminCompetitionsListSection({
     setDeleteBusy(true);
     try {
       const res = await competitionsApi.admin.deleteCompetition(comp.id, actionMode);
-      if (actionMode === "archive" || res.archived) {
-        toast.success(`تمت أرشفة «${comp.title}» بنجاح مع الحفاظ على كافة السجلات المرتبطة`);
-      } else {
-        toast.success(`تم حذف «${comp.title}» نهائياً من قاعدة البيانات`);
-      }
+      toast.success(actionMode === "archive" || res.archived ? "تمت الأرشفة" : "تم الحذف");
       setDeleteTarget(null);
       await load();
       onDataChanged?.();
@@ -131,10 +127,8 @@ export default function AdminCompetitionsListSection({
 
   return (
     <div className="space-y-4">
-      {/* Top Action & Filter Toolbar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Unified Mode Switcher (replaces redundant tabs!) */}
+      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-1">
             {[
               { id: "", label: "الكل" },
@@ -171,12 +165,12 @@ export default function AdminCompetitionsListSection({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:opacity-95 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              إضافة مسابقة جديدة
+              إضافة مسابقة
             </button>
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
           <div className="md:col-span-6 relative">
             <Search className="w-4 h-4 text-muted-foreground absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -186,7 +180,7 @@ export default function AdminCompetitionsListSection({
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="بحث بالعنوان، الجهة، المدينة، الموقع، أو المنصة..."
+              placeholder="بحث..."
               className="w-full h-9 pr-9 pl-3 rounded-lg border border-border bg-background text-xs"
             />
           </div>
@@ -198,10 +192,10 @@ export default function AdminCompetitionsListSection({
                 setStatus(e.target.value);
                 setPage(1);
               }}
-              aria-label="تصفية حسب الحالة"
+              aria-label="الحالة"
               className="w-full h-9 px-2.5 rounded-lg border border-border bg-background text-xs"
             >
-              <option value="">جميع الحالات</option>
+              <option value="">كل الحالات</option>
               {Object.entries(STATUS_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -217,10 +211,10 @@ export default function AdminCompetitionsListSection({
                 setCategory(e.target.value);
                 setPage(1);
               }}
-              aria-label="تصفية حسب التصنيف"
+              aria-label="التصنيف"
               className="w-full h-9 px-2.5 rounded-lg border border-border bg-background text-xs"
             >
-              <option value="">جميع التصنيفات</option>
+              <option value="">كل التصنيفات</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.nameAr}
@@ -232,32 +226,27 @@ export default function AdminCompetitionsListSection({
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+        <div className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
           <span>{error}</span>
           <button
             type="button"
             onClick={load}
             className="px-3 py-1 rounded-md border border-rose-500/40 font-bold"
           >
-            إعادة المحاولة
+            إعادة
           </button>
         </div>
       )}
 
       {loading ? (
-        <div className="h-52 rounded-xl border border-border bg-muted/40 animate-pulse" />
+        <div className="h-48 rounded-xl border border-border bg-muted/40 animate-pulse" />
       ) : items.length === 0 ? (
-        <div className="p-12 rounded-xl border border-border bg-card text-center space-y-3">
-          <p className="text-sm font-bold text-foreground">لا توجد مسابقات مطابقة حالياً</p>
-          <p className="text-xs text-muted-foreground">
-            {search || status || category || mode
-              ? "جرّب تعديل معايير البحث أو الفلاتر."
-              : "ابدأ بإضافة أول مسابقة حضورية أو عن بُعد."}
-          </p>
+        <div className="p-10 rounded-xl border border-border bg-card text-center space-y-3">
+          <p className="text-sm font-bold text-foreground">لا توجد مسابقات</p>
           {canCreate && !search && !status && !category && (
             <button
               type="button"
-              onClick={() => onCreate("in_person")}
+              onClick={() => onCreate(mode || "in_person")}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-bold"
             >
               <Plus className="w-4 h-4" />
@@ -272,11 +261,11 @@ export default function AdminCompetitionsListSection({
               <tr>
                 <th className="py-3 px-4 font-bold">المسابقة</th>
                 <th className="py-3 px-3 font-bold">النوع</th>
-                <th className="py-3 px-3 font-bold">الموقع / المنصة</th>
+                <th className="py-3 px-3 font-bold">المكان</th>
                 <th className="py-3 px-3 font-bold">الموعد</th>
-                <th className="py-3 px-3 font-bold">السجلات</th>
+                <th className="py-3 px-3 font-bold">المسجلون</th>
                 <th className="py-3 px-3 font-bold">الحالة</th>
-                <th className="py-3 px-4 font-bold">الإجراءات</th>
+                <th className="py-3 px-4 font-bold">إجراءات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/70">
@@ -287,14 +276,12 @@ export default function AdminCompetitionsListSection({
                 const isArchived = c.status === "archived";
                 return (
                   <tr key={c.id} className="hover:bg-muted/20 transition-colors">
-                    <td className="py-3 px-4 min-w-[200px]">
+                    <td className="py-3 px-4 min-w-[190px]">
                       <p className="font-bold text-foreground">{c.title}</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {c.categoryName} · {c.organizer || "دار التوحيد"}
-                      </p>
+                      <p className="text-[11px] text-muted-foreground">{c.categoryName}</p>
                     </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1 font-semibold">
+                    <td className="py-3 px-3 whitespace-nowrap text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 font-semibold text-foreground">
                         {c.mode === "in_person" ? (
                           <MapPin className="w-3.5 h-3.5 text-primary" />
                         ) : (
@@ -303,17 +290,15 @@ export default function AdminCompetitionsListSection({
                         {MODE_LABELS[c.mode]}
                       </span>
                     </td>
-                    <td className="py-3 px-3 min-w-[150px] text-muted-foreground">
+                    <td className="py-3 px-3 min-w-[140px] text-muted-foreground">
                       {c.mode === "in_person"
                         ? c.inPersonDetails
-                          ? `${c.inPersonDetails.venueName} — ${c.inPersonDetails.city}`
-                          : "غير محدد"
-                        : [c.remoteDetails?.method, c.remoteDetails?.platform]
-                            .filter(Boolean)
-                            .join(" · ") || "عن بُعد"}
+                          ? [c.inPersonDetails.venueName, c.inPersonDetails.city].filter(Boolean).join(" · ")
+                          : "—"
+                        : c.remoteDetails?.platform || "—"}
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap tabular-nums text-muted-foreground">
-                      {c.startAt ? formatArabicDate(c.startAt) : "غير محدد"}
+                      {c.startAt ? formatArabicDate(c.startAt) : "—"}
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap tabular-nums">
                       <div className="flex flex-col gap-0.5">
@@ -342,39 +327,34 @@ export default function AdminCompetitionsListSection({
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
-                        {/* View public page */}
                         <Link
                           to={`/competitions/${c.id}`}
-                          title="معاينة الصفحة"
+                          title="معاينة"
                           className="w-8 h-8 rounded-lg border border-border flex items-center justify-center hover:bg-muted"
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </Link>
 
-                        {/* Edit */}
                         {canEdit && (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => onEdit(c)}
-                            title="تعديل المسابقة"
+                            title="تعديل"
                             className="w-8 h-8 rounded-lg border border-border flex items-center justify-center hover:bg-muted disabled:opacity-40"
                           >
                             <Edit className="w-3.5 h-3.5" />
                           </button>
                         )}
 
-                        {/* Quick Publish / Open / Pause Registration / Unpublish */}
                         {canStatus && !isArchived && (
                           <>
                             {isDraft ? (
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() =>
-                                  applyStatus(c, "published", `تم نشر «${c.title}»`)
-                                }
-                                title="نشر المسابقة"
+                                onClick={() => applyStatus(c, "published", "تم النشر")}
+                                title="نشر"
                                 className="w-8 h-8 rounded-lg border border-primary/40 text-primary flex items-center justify-center hover:bg-primary/10 disabled:opacity-40"
                               >
                                 <PlayCircle className="w-3.5 h-3.5" />
@@ -383,14 +363,8 @@ export default function AdminCompetitionsListSection({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() =>
-                                  applyStatus(
-                                    c,
-                                    "registration_closed",
-                                    `تم إيقاف التسجيل في «${c.title}»`
-                                  )
-                                }
-                                title="إيقاف التسجيل"
+                                onClick={() => applyStatus(c, "registration_closed", "تم إغلاق التسجيل")}
+                                title="إغلاق التسجيل"
                                 className="w-8 h-8 rounded-lg border border-amber-500/40 text-amber-600 flex items-center justify-center hover:bg-amber-500/10 disabled:opacity-40"
                               >
                                 <PauseCircle className="w-3.5 h-3.5" />
@@ -399,13 +373,7 @@ export default function AdminCompetitionsListSection({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() =>
-                                  applyStatus(
-                                    c,
-                                    "registration_open",
-                                    `تم فتح التسجيل في «${c.title}»`
-                                  )
-                                }
+                                onClick={() => applyStatus(c, "registration_open", "تم فتح التسجيل")}
                                 title="فتح التسجيل"
                                 className="w-8 h-8 rounded-lg border border-emerald-500/40 text-emerald-600 flex items-center justify-center hover:bg-emerald-500/10 disabled:opacity-40"
                               >
@@ -417,14 +385,8 @@ export default function AdminCompetitionsListSection({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() =>
-                                  applyStatus(
-                                    c,
-                                    "draft",
-                                    `تم إلغاء نشر «${c.title}» وإعادتها كمسودة`
-                                  )
-                                }
-                                title="إلغاء النشر (إرجاع لمسودة)"
+                                onClick={() => applyStatus(c, "draft", "تم التحويل لمسودة")}
+                                title="إلغاء النشر"
                                 className="w-8 h-8 rounded-lg border border-border text-muted-foreground flex items-center justify-center hover:bg-muted disabled:opacity-40"
                               >
                                 <EyeOff className="w-3.5 h-3.5" />
@@ -434,10 +396,8 @@ export default function AdminCompetitionsListSection({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() =>
-                                applyStatus(c, "archived", `تمت أرشفة «${c.title}»`)
-                              }
-                              title="أرشفة المسابقة"
+                              onClick={() => applyStatus(c, "archived", "تمت الأرشفة")}
+                              title="أرشفة"
                               className="w-8 h-8 rounded-lg border border-border text-muted-foreground flex items-center justify-center hover:bg-muted disabled:opacity-40"
                             >
                               <Archive className="w-3.5 h-3.5" />
@@ -445,13 +405,12 @@ export default function AdminCompetitionsListSection({
                           </>
                         )}
 
-                        {/* Safe Delete / Archive Modal Trigger */}
                         {canDelete && (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => setDeleteTarget(c)}
-                            title="حذف المسابقة"
+                            title="حذف"
                             className="w-8 h-8 rounded-lg border border-rose-500/35 text-rose-600 flex items-center justify-center hover:bg-rose-500/10 disabled:opacity-40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -470,7 +429,7 @@ export default function AdminCompetitionsListSection({
       {pagination.totalPages > 1 && (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span className="tabular-nums">
-            صفحة {pagination.page} من {pagination.totalPages} (إجمالي {pagination.total})
+            {pagination.page} / {pagination.totalPages} ({pagination.total})
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -493,7 +452,6 @@ export default function AdminCompetitionsListSection({
         </div>
       )}
 
-      {/* Relationship-Aware Delete / Archive Confirmation Dialog */}
       {deleteTarget && (
         <div
           className="fixed inset-0 z-[95] bg-black/60 flex items-center justify-center p-4"
@@ -502,33 +460,23 @@ export default function AdminCompetitionsListSection({
           onClick={() => !deleteBusy && setDeleteTarget(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-card border border-border p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-sm rounded-2xl bg-card border border-border p-5 space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-base font-extrabold text-foreground">
-              {hasLinkedData ? "حماية البيانات المرتبطة بالمسابقة" : "تأكيد حذف المسابقة"}
+              {hasLinkedData ? "أرشفة المسابقة" : "حذف المسابقة"}
             </h3>
 
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              المسابقة: <strong className="text-foreground">{deleteTarget.title}</strong>
-            </p>
+            <p className="text-xs text-foreground font-semibold">{deleteTarget.title}</p>
 
-            {hasLinkedData ? (
-              <div className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300 space-y-1.5">
-                <p className="font-bold">تحتوي هذه المسابقة على سجلات مرتبطة لا يمكن حذفها:</p>
-                <p className="tabular-nums">
-                  {targetRelations.registrations} تسجيل · {targetRelations.attendance} حضور ·{" "}
-                  {targetRelations.awards} جائزة · {targetRelations.certificates} شهادة
-                </p>
-                <p>يُوصى بأرشفة المسابقة لإخفائها من الواجهة مع الحفاظ الكامل على سلامة البيانات.</p>
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                لا توجد تسجيلات أو شهادات أو جوائز مرتبطة بهذه المسابقة. يمكنك حذفها نهائياً من قاعدة البيانات أو أرشفتها.
+            {hasLinkedData && (
+              <p className="text-xs text-amber-700 dark:text-amber-300 tabular-nums">
+                مرتبطة بسجلات ({targetRelations.registrations} تسجيل · {targetRelations.attendance} حضور ·{" "}
+                {targetRelations.awards} جائزة · {targetRelations.certificates} شهادة)
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={deleteBusy}
@@ -544,7 +492,7 @@ export default function AdminCompetitionsListSection({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold hover:opacity-95 disabled:opacity-50"
               >
                 <Archive className="w-3.5 h-3.5" />
-                {deleteBusy ? "جارٍ التنفيذ..." : "أرشفة آمنة"}
+                أرشفة
               </button>
               {!hasLinkedData && (
                 <button
@@ -554,7 +502,7 @@ export default function AdminCompetitionsListSection({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-bold hover:opacity-95 disabled:opacity-50"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  {deleteBusy ? "جارٍ الحذف..." : "حذف نهائي"}
+                  حذف
                 </button>
               )}
             </div>

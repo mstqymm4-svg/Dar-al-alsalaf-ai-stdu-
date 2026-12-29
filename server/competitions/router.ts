@@ -1757,6 +1757,225 @@ export function createCompetitionsRouter(deps: CompetitionsRouterDeps) {
   );
 
   // Section 7: Registrations & Participants
+  const ALLOWED_MAP_HOSTS = new Set([
+    'maps.app.goo.gl',
+    'goo.gl',
+    'google.com',
+    'www.google.com',
+    'maps.google.com',
+    'maps.apple.com',
+    'openstreetmap.org',
+    'www.openstreetmap.org',
+  ]);
+
+  const isAllowedMapHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase();
+    return ALLOWED_MAP_HOSTS.has(h) || /^maps\.google\.[a-z.]{2,6}$/.test(h) || /^(?:www\.)?google\.[a-z.]{2,6}$/.test(h);
+  };
+
+  const extractCoordsFromUrl = (rawUrl: string): { lat: number; lng: number } | null => {
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(rawUrl);
+      } catch {
+        return rawUrl;
+      }
+    })();
+    const patterns = [
+      /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+      /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/,
+      /[?&](?:q|ll|query|destination|center|sll)=(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/i,
+      /[?&]mlat=(-?\d{1,2}\.\d+)[^#]*[?&]mlon=(-?\d{1,3}\.\d+)/i,
+      /#map=\d+\/(-?\d{1,2}\.\d+)\/(-?\d{1,3}\.\d+)/,
+    ];
+    for (const re of patterns) {
+      const m = decoded.match(re);
+      if (m) {
+        const lat = Number(m[1]);
+        const lng = Number(m[2]);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+          return { lat, lng };
+        }
+      }
+    }
+    return null;
+  };
+
+  const reverseGeocodeNominatim = async (lat: number, lng: number) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&accept-language=ar,en&addressdetails=1`;
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': 'DarAlTawhid/1.0 (competitions-location-picker)' },
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        name?: string;
+        display_name?: string;
+        address?: Record<string, string>;
+      };
+      const addr = data?.address || {};
+      return {
+        name: cleanText(data?.name || '', 120),
+        country: cleanText(addr.country || '', 100),
+        city: cleanText(addr.city || addr.town || addr.village || addr.state || addr.county || '', 100),
+        address: cleanText(data?.display_name || '', 240),
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  router.get(
+    '/admin/geocode',
+    asyncRoute(async (req, res) => {
+      if (!checkLimit(req, 'geocode', 30, 60_000)) {
+        return res.status(429).json({ ok: false, error: 'محاولات بحث كثيرة، انتظر لحظة' });
+      }
+      const allowed = await store.read(async (db) => Boolean(await getStaff(req, db)));
+      if (!allowed) return res.status(403).json({ ok: false, error: 'غير مصرح' });
+
+      const q = cleanText(req.query.q, 160);
+      if (q.length < 2) return res.json({ ok: true, items: [] });
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=6&addressdetails=1&accept-language=ar,en`;
+        const resp = await fetch(url, {
+          headers: { 'User-Agent': 'DarAlTawhid/1.0 (competitions-location-picker)' },
+          signal: controller.signal,
+        });
+        if (!resp.ok) return res.json({ ok: true, items: [] });
+        const rows = (await resp.json()) as Array<{
+          lat?: string;
+          lon?: string;
+          name?: string;
+          display_name?: string;
+          address?: Record<string, string>;
+        }>;
+        const items = (Array.isArray(rows) ? rows : [])
+          .map((r) => {
+            const lat = Number(r.lat);
+            const lng = Number(r.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            const addr = r.address || {};
+            const city = cleanText(addr.city || addr.town || addr.village || addr.state || addr.county || '', 100);
+            const country = cleanText(addr.country || '', 100);
+            const name = cleanText(r.name || (r.display_name || '').split(',')[0] || '', 120);
+            return {
+              name,
+              city,
+              country,
+              address: cleanText(r.display_name || '', 240),
+              lat: Number(lat.toFixed(6)),
+              lng: Number(lng.toFixed(6)),
+            };
+          })
+          .filter(Boolean);
+        return res.json({ ok: true, items });
+      } catch {
+        return res.json({ ok: true, items: [] });
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  router.get(
+    '/admin/reverse-geocode',
+    asyncRoute(async (req, res) => {
+      if (!checkLimit(req, 'revgeo', 30, 60_000)) {
+        return res.status(429).json({ ok: false, error: 'محاولات كثيرة، انتظر لحظة' });
+      }
+      const allowed = await store.read(async (db) => Boolean(await getStaff(req, db)));
+      if (!allowed) return res.status(403).json({ ok: false, error: 'غير مصرح' });
+
+      const coords = validateCoordinates(req.query.lat, req.query.lng);
+      if (!coords.ok) return res.status(400).json({ ok: false, error: coords.error });
+      const info = await reverseGeocodeNominatim(coords.lat, coords.lng);
+      return res.json({ ok: true, lat: coords.lat, lng: coords.lng, ...(info || {}) });
+    })
+  );
+
+  router.post(
+    '/admin/resolve-map-link',
+    asyncRoute(async (req, res) => {
+      if (!checkLimit(req, 'maplink', 20, 60_000)) {
+        return res.status(429).json({ ok: false, error: 'محاولات كثيرة، انتظر لحظة' });
+      }
+      const allowed = await store.read(async (db) => Boolean(await getStaff(req, db)));
+      if (!allowed) return res.status(403).json({ ok: false, error: 'غير مصرح' });
+
+      const rawUrl = cleanText(req.body?.url, 1000);
+      if (!rawUrl) return res.status(400).json({ ok: false, error: 'الرابط مطلوب' });
+
+      let currentUrl: URL;
+      try {
+        currentUrl = new URL(rawUrl);
+      } catch {
+        return res.status(400).json({ ok: false, error: 'رابط الخريطة غير صالح' });
+      }
+      if ((currentUrl.protocol !== 'https:' && currentUrl.protocol !== 'http:') || !isAllowedMapHost(currentUrl.hostname)) {
+        return res.status(400).json({ ok: false, error: 'يُقبل فقط رابط خرائط Google أو Apple أو OpenStreetMap' });
+      }
+
+      let resolved = currentUrl.href;
+      let coords = extractCoordsFromUrl(resolved);
+
+      if (!coords) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        try {
+          let hops = 0;
+          while (hops < 5 && !coords) {
+            const resp = await fetch(resolved, {
+              method: 'GET',
+              redirect: 'manual',
+              headers: { 'User-Agent': 'DarAlTawhid/1.0' },
+              signal: controller.signal,
+            });
+            const loc = resp.headers.get('location');
+            if (!loc) {
+              if (resp.url && resp.url !== resolved) {
+                resolved = resp.url;
+                coords = extractCoordsFromUrl(resolved);
+              }
+              break;
+            }
+            const nextUrl = new URL(loc, resolved);
+            if ((nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') || !isAllowedMapHost(nextUrl.hostname)) {
+              break;
+            }
+            resolved = nextUrl.href;
+            coords = extractCoordsFromUrl(resolved);
+            hops++;
+          }
+        } catch {
+          // fall through to not-found check
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      if (!coords) {
+        return res.status(422).json({ ok: false, error: 'تعذر استخراج الموقع من الرابط، ابحث بالاسم أو الصق الإحداثيات' });
+      }
+
+      const info = await reverseGeocodeNominatim(coords.lat, coords.lng);
+      return res.json({
+        ok: true,
+        lat: Number(coords.lat.toFixed(6)),
+        lng: Number(coords.lng.toFixed(6)),
+        ...(info || {}),
+      });
+    })
+  );
+
   router.get(
     '/admin/registrations',
     asyncRoute(async (req, res) => {

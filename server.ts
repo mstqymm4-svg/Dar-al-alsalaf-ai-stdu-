@@ -4849,7 +4849,7 @@ async function startServer() {
           if (filePath.endsWith('.mjs')) {
             res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
           }
-          if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.json') {
+          if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.json' || baseName === 'precache-manifest.json') {
             res.setHeader('Cache-Control', 'no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');

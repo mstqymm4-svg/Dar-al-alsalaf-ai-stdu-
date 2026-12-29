@@ -47,6 +47,30 @@ export function getPageAnnotationCount(bookId, pageNumber) {
   return loadPageAnnotations(bookId, pageNumber).length;
 }
 
+export function getAnnotatedPageNumbers(bookId) {
+  const pages = [];
+  try {
+    if (typeof localStorage === "undefined") return pages;
+    const prefix = `${ANNOT_PREFIX}${bookId || "default"}_p`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(prefix)) continue;
+      const pageNum = parseInt(key.slice(prefix.length), 10);
+      if (!Number.isFinite(pageNum) || pageNum < 1) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw || raw === "[]") continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          pages.push(pageNum);
+        }
+      } catch {}
+    }
+    pages.sort((a, b) => a - b);
+  } catch {}
+  return pages;
+}
+
 export function canRedoPageAnnotation(bookId, pageNumber) {
   const stack = redoStacks.get(getStorageKey(bookId, pageNumber));
   return Boolean(stack && stack.length > 0);
@@ -80,9 +104,8 @@ export function redoPageAnnotation(bookId, pageNumber) {
 export function clearPageAnnotations(bookId, pageNumber) {
   const key = getStorageKey(bookId, pageNumber);
   const items = loadPageAnnotations(bookId, pageNumber);
-  if (items.length > 0) {
-    redoStacks.set(key, [...items]);
-  }
+  if (items.length === 0) return false;
+  redoStacks.set(key, [...items]);
   savePageAnnotations(bookId, pageNumber, []);
   return true;
 }
@@ -901,6 +924,7 @@ function PageAnnotationLayer({
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrawing}
         onPointerCancel={finishDrawing}
+        onLostPointerCapture={finishDrawing}
         style={{
           touchAction: isDrawingActive ? "none" : "auto",
         }}

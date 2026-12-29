@@ -128,6 +128,52 @@ export function parseCoordinatePair(raw) {
   return { lat: match[1], lng: match[2] };
 }
 
+export function parseMapLocationInput(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+
+  const pair = parseCoordinatePair(text);
+  if (pair) {
+    return { lat: Number(pair.lat), lng: Number(pair.lng) };
+  }
+
+  if (/^https?:\/\//i.test(text)) {
+    let decoded = text;
+    try {
+      decoded = decodeURIComponent(text);
+    } catch {}
+    const patterns = [
+      /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+      /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/,
+      /[?&](?:q|ll|query|destination|center|sll)=(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/i,
+      /[?&]mlat=(-?\d{1,2}\.\d+)[^#]*[?&]mlon=(-?\d{1,3}\.\d+)/i,
+      /#map=\d+\/(-?\d{1,2}\.\d+)\/(-?\d{1,3}\.\d+)/,
+    ];
+    for (const re of patterns) {
+      const m = decoded.match(re);
+      if (m) {
+        const lat = Number(m[1]);
+        const lng = Number(m[2]);
+        if (
+          Number.isFinite(lat) &&
+          Number.isFinite(lng) &&
+          lat >= -90 &&
+          lat <= 90 &&
+          lng >= -180 &&
+          lng <= 180
+        ) {
+          return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+        }
+      }
+    }
+    if (/maps\.app\.goo\.gl|goo\.gl\/maps|google\.[a-z.]+\/maps|maps\.apple\.com|openstreetmap\.org/i.test(text)) {
+      return { needsServerResolve: true, url: text };
+    }
+  }
+
+  return null;
+}
+
 export function normalizeCoordinateValue(raw) {
   const s = normalizeNumericText(raw).replace(/,/g, ".");
   if (!s) return NaN;
@@ -310,6 +356,10 @@ export const competitionsApi = {
       request(`/admin/venues/${encodeURIComponent(id)}`, { method: "PUT", body: payload }),
     deleteVenue: (id) =>
       request(`/admin/venues/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    geocode: (q) => request(`/admin/geocode${qs({ q })}`),
+    reverseGeocode: (lat, lng) => request(`/admin/reverse-geocode${qs({ lat, lng })}`),
+    resolveMapLink: (url) =>
+      request("/admin/resolve-map-link", { method: "POST", body: { url } }),
     listRegistrations: (params) => request(`/admin/registrations${qs(params)}`),
     reviewRegistration: (id, status, reason = "") =>
       request(`/admin/registrations/${encodeURIComponent(id)}/review`, {

@@ -7,6 +7,7 @@ import {
   History,
   List,
   MapPin,
+  MoreHorizontal,
   Settings,
   Shield,
   Users,
@@ -24,26 +25,21 @@ import AdminNotificationsSection from "./admin/AdminNotificationsSection";
 import AdminSettingsSection from "./admin/AdminSettingsSection";
 import AdminAuditLogsSection from "./admin/AdminAuditLogsSection";
 
-/**
- * Clean, practical 7-section Competitions Manager for Dar Al Tawhid Developer Panel.
- * Eliminates redundant duplicate tabs and stat clutter while keeping every
- * server-authoritative management workflow fully functional.
- */
 const PRIMARY_TABS = [
   { id: "competitions", label: "المسابقات", icon: List, perm: "competitions.view" },
   { id: "venues", label: "المواقع", icon: MapPin, perm: "venues.view" },
   { id: "registrations", label: "التسجيلات", icon: Users, perm: "registrations.view" },
   { id: "attendance", label: "الحضور", icon: ClipboardCheck, perm: "attendance.view" },
-  { id: "awards", label: "الجوائز والشهادات", icon: Award, perm: "awards.view" },
-  { id: "notifications", label: "الإشعارات", icon: Bell, perm: "notifications.view" },
-  { id: "system", label: "التقارير والإدارة", icon: Settings, perm: "overview.view" },
+  { id: "more", label: "المزيد", icon: MoreHorizontal, perm: "overview.view" },
 ];
 
-const SYSTEM_SUB_TABS = [
-  { id: "reports", label: "التقارير والملخص", icon: BarChart3, perm: "reports.view" },
-  { id: "roles", label: "الصلاحيات والمشرفون", icon: Shield, perm: "roles.view" },
+const MORE_SUB_TABS = [
+  { id: "awards", label: "الجوائز", icon: Award, perm: "awards.view" },
+  { id: "notifications", label: "الإشعارات", icon: Bell, perm: "notifications.view" },
+  { id: "reports", label: "التقارير", icon: BarChart3, perm: "reports.view" },
+  { id: "roles", label: "المشرفون", icon: Shield, perm: "roles.view" },
   { id: "settings", label: "الإعدادات", icon: Settings, perm: "settings.view" },
-  { id: "audit", label: "سجل العمليات", icon: History, perm: "audit.view" },
+  { id: "audit", label: "السجل", icon: History, perm: "audit.view" },
 ];
 
 export default function AdminCompetitionsPanel() {
@@ -54,7 +50,7 @@ export default function AdminCompetitionsPanel() {
   const [venuesLoading, setVenuesLoading] = useState(false);
 
   const [tab, setTab] = useState("competitions");
-  const [systemSubTab, setSystemSubTab] = useState("reports");
+  const [moreSubTab, setMoreSubTab] = useState("awards");
 
   const [categories, setCategories] = useState([]);
   const [venues, setVenues] = useState([]);
@@ -82,7 +78,7 @@ export default function AdminCompetitionsPanel() {
       setVenues(venRes?.items || []);
       setCompetitions(cmpRes?.items || []);
     } catch (err) {
-      setRefError(err?.message || "تعذر تحميل البيانات المرجعية للمسابقات والمواقع");
+      setRefError(err?.message || "تعذر تحميل البيانات");
     } finally {
       setVenuesLoading(false);
     }
@@ -101,7 +97,7 @@ export default function AdminCompetitionsPanel() {
         await loadReferenceData();
       } catch (err) {
         if (!active) return;
-        setAuthError(err.message || "ليس لديك صلاحية للوصول إلى إدارة المسابقات");
+        setAuthError(err.message || "ليس لديك صلاحية للوصول");
       } finally {
         if (active) setLoadingRole(false);
       }
@@ -111,19 +107,19 @@ export default function AdminCompetitionsPanel() {
     };
   }, [loadReferenceData]);
 
-  const visibleTabs = useMemo(
-    () =>
-      PRIMARY_TABS.filter((t) =>
-        t.id === "system"
-          ? SYSTEM_SUB_TABS.some((s) => hasPerm(s.perm)) || hasPerm("overview.view")
-          : hasPerm(t.perm)
-      ),
+  const visibleMoreSubTabs = useMemo(
+    () => MORE_SUB_TABS.filter((s) => hasPerm(s.perm)),
     [staff]
   );
 
-  const visibleSystemSubTabs = useMemo(
-    () => SYSTEM_SUB_TABS.filter((s) => hasPerm(s.perm)),
-    [staff]
+  const visibleTabs = useMemo(
+    () =>
+      PRIMARY_TABS.filter((t) =>
+        t.id === "more"
+          ? visibleMoreSubTabs.length > 0 || hasPerm("overview.view")
+          : hasPerm(t.perm)
+      ),
+    [staff, visibleMoreSubTabs]
   );
 
   useEffect(() => {
@@ -134,17 +130,17 @@ export default function AdminCompetitionsPanel() {
   }, [staff, visibleTabs, tab]);
 
   useEffect(() => {
-    if (!staff || visibleSystemSubTabs.length === 0) return;
-    if (!visibleSystemSubTabs.some((s) => s.id === systemSubTab)) {
-      setSystemSubTab(visibleSystemSubTabs[0].id);
+    if (!staff || visibleMoreSubTabs.length === 0) return;
+    if (!visibleMoreSubTabs.some((s) => s.id === moreSubTab)) {
+      setMoreSubTab(visibleMoreSubTabs[0].id);
     }
-  }, [staff, visibleSystemSubTabs, systemSubTab]);
+  }, [staff, visibleMoreSubTabs, moreSubTab]);
 
   if (loadingRole) {
     return (
       <div dir="rtl" className="p-6 space-y-4">
-        <div className="h-10 w-64 rounded-lg bg-muted/50 animate-pulse" />
-        <div className="h-64 rounded-xl bg-muted/40 animate-pulse border border-border" />
+        <div className="h-9 w-48 rounded-lg bg-muted/50 animate-pulse" />
+        <div className="h-56 rounded-xl bg-muted/40 animate-pulse border border-border" />
       </div>
     );
   }
@@ -156,10 +152,7 @@ export default function AdminCompetitionsPanel() {
         className="p-8 rounded-xl border border-rose-500/30 bg-rose-500/10 text-center space-y-3"
       >
         <p className="text-sm font-bold text-rose-700 dark:text-rose-300">
-          {authError || "الوصول مقيّد بالصلاحيات"}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          تُدار المسابقات من قِبل مدير النظام أو المشرفين المعيّنين في قسم الصلاحيات.
+          {authError || "الوصول مقيّد"}
         </p>
         <button
           type="button"
@@ -179,7 +172,7 @@ export default function AdminCompetitionsPanel() {
           }}
           className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:opacity-95"
         >
-          إعادة التحقق من الجلسة
+          إعادة المحاولة
         </button>
       </div>
     );
@@ -199,22 +192,16 @@ export default function AdminCompetitionsPanel() {
   };
 
   return (
-    <div dir="rtl" className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div>
-          <h2 className="text-xl font-extrabold text-foreground">إدارة المسابقات</h2>
-          <p className="text-xs text-muted-foreground">
-            إدارة المسابقات الحضورية وعن بُعد · الصلاحية:{" "}
-            <span className="font-bold text-primary">{staff.roleLabelAr}</span>
-          </p>
-        </div>
+    <div dir="rtl" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+        <h2 className="text-lg font-extrabold text-foreground">إدارة المسابقات</h2>
+        <span className="text-xs text-muted-foreground">{staff.roleLabelAr}</span>
       </div>
 
       {refError && (
         <div
           role="alert"
-          className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between gap-3"
+          className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between gap-3"
         >
           <span>{refError}</span>
           <button
@@ -222,13 +209,13 @@ export default function AdminCompetitionsPanel() {
             onClick={loadReferenceData}
             className="px-3 py-1 rounded-md border border-amber-500/40 font-bold shrink-0"
           >
-            إعادة المحاولة
+            إعادة
           </button>
         </div>
       )}
 
-      {/* Primary Navigation (7 focused tabs — clean on mobile & desktop) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Clean 5-tab bar */}
+      <div className="flex items-center gap-1 p-1 rounded-xl bg-muted/50 border border-border overflow-x-auto">
         {visibleTabs.map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
@@ -241,10 +228,10 @@ export default function AdminCompetitionsPanel() {
                 if (t.id !== "competitions") setFormOpen(false);
                 if (t.id === "venues") loadReferenceData();
               }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
                 active
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "border border-border bg-card text-foreground hover:bg-muted"
+                  ? "bg-background text-foreground shadow-sm border border-border/70"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -256,14 +243,12 @@ export default function AdminCompetitionsPanel() {
 
       {/* Active Workspace */}
       <div>
-        {tab === "competitions" && (
-          formOpen ? (
+        {tab === "competitions" &&
+          (formOpen ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-base font-extrabold text-foreground">
-                  {editingCompetition
-                    ? `تعديل مسابقة: ${editingCompetition.title}`
-                    : "إضافة مسابقة جديدة"}
+                  {editingCompetition ? "تعديل المسابقة" : "إضافة مسابقة"}
                 </h3>
                 <button
                   type="button"
@@ -271,9 +256,9 @@ export default function AdminCompetitionsPanel() {
                     setFormOpen(false);
                     setEditingCompetition(null);
                   }}
-                  className="px-3.5 py-1.5 rounded-lg border border-border text-xs font-bold hover:bg-muted"
+                  className="px-3.5 py-1.5 rounded-lg border border-border text-xs font-bold hover:bg-muted whitespace-nowrap"
                 >
-                  العودة للقائمة
+                  رجوع
                 </button>
               </div>
               <AdminCompetitionFormSection
@@ -317,8 +302,7 @@ export default function AdminCompetitionsPanel() {
                 setTab("attendance");
               }}
             />
-          )
-        )}
+          ))}
 
         {tab === "venues" && (
           <AdminVenuesSection
@@ -347,38 +331,22 @@ export default function AdminCompetitionsPanel() {
           />
         )}
 
-        {tab === "awards" && (
-          <AdminAwardsCertificatesSection
-            competitions={competitions}
-            canManageAwards={hasPerm("awards.manage")}
-            canIssueCert={hasPerm("certificates.issue")}
-            canRevokeCert={hasPerm("certificates.revoke")}
-          />
-        )}
-
-        {tab === "notifications" && (
-          <AdminNotificationsSection
-            competitions={competitions}
-            canManage={hasPerm("notifications.manage")}
-          />
-        )}
-
-        {tab === "system" && (
-          <div className="space-y-5">
-            {visibleSystemSubTabs.length > 0 && (
-              <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-border bg-muted/40 p-1">
-                {visibleSystemSubTabs.map((s) => {
+        {tab === "more" && (
+          <div className="space-y-4">
+            {visibleMoreSubTabs.length > 0 && (
+              <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-border">
+                {visibleMoreSubTabs.map((s) => {
                   const Icon = s.icon;
-                  const active = systemSubTab === s.id;
+                  const active = moreSubTab === s.id;
                   return (
                     <button
                       key={s.id}
                       type="button"
-                      onClick={() => setSystemSubTab(s.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                      onClick={() => setMoreSubTab(s.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 border-b-2 transition-colors ${
                         active
-                          ? "bg-background text-foreground shadow-sm border border-border/70"
-                          : "text-muted-foreground hover:text-foreground"
+                          ? "border-primary text-primary"
+                          : "border-transparent text-muted-foreground hover:text-foreground"
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -389,17 +357,33 @@ export default function AdminCompetitionsPanel() {
               </div>
             )}
 
-            {systemSubTab === "reports" && <AdminReportsSection />}
+            {moreSubTab === "awards" && (
+              <AdminAwardsCertificatesSection
+                competitions={competitions}
+                canManageAwards={hasPerm("awards.manage")}
+                canIssueCert={hasPerm("certificates.issue")}
+                canRevokeCert={hasPerm("certificates.revoke")}
+              />
+            )}
 
-            {systemSubTab === "roles" && (
+            {moreSubTab === "notifications" && (
+              <AdminNotificationsSection
+                competitions={competitions}
+                canManage={hasPerm("notifications.manage")}
+              />
+            )}
+
+            {moreSubTab === "reports" && <AdminReportsSection />}
+
+            {moreSubTab === "roles" && (
               <AdminRolesSection canManage={hasPerm("roles.manage")} />
             )}
 
-            {systemSubTab === "settings" && (
+            {moreSubTab === "settings" && (
               <AdminSettingsSection canManage={hasPerm("settings.manage")} />
             )}
 
-            {systemSubTab === "audit" && <AdminAuditLogsSection />}
+            {moreSubTab === "audit" && <AdminAuditLogsSection />}
           </div>
         )}
       </div>

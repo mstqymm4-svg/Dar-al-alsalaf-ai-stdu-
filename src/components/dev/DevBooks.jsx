@@ -207,6 +207,11 @@ export default function DevBooks() {
         setForm((p) => ({ ...p, title: p.title || derivedTitle }));
       }
 
+      // Extract real TOC/outline in parallel with upload so large books never stall or lose their index
+      const tocExtractionPromise = isPdf
+        ? inspectPdfFileForBook(file).catch(() => ({ numPages: 0, outline: [] }))
+        : null;
+
       // 1. Upload & cache the file immediately so form.pdf_url is set right away (<200ms)
       const uploadRes = await appClient.integrations.Core.UploadFile({
         file,
@@ -264,27 +269,25 @@ export default function DevBooks() {
           toast.success("تم رفع وحفظ ملف PDF بنجاح ✓");
         }
 
-        // 2. Extract authentic original embedded TOC (or [] if none) asynchronously without blocking
-        Promise.race([
-          inspectPdfFileForBook(file),
-          new Promise((resolve) => setTimeout(() => resolve({ numPages: 0, outline: [] }), 4500)),
-        ])
+        // 2. Apply extracted real TOC (embedded outline, clickable links, or printed TOC pages) without clobbering existing TOC
+        Promise.resolve(tocExtractionPromise)
           .then((extractedMeta) => {
             if (!extractedMeta) return;
+            const foundOutline = Array.isArray(extractedMeta.outline) ? extractedMeta.outline : [];
             setForm((p) => ({
               ...p,
-              toc: Array.isArray(extractedMeta.outline) ? extractedMeta.outline : p.toc || [],
+              toc: foundOutline.length > 0 ? foundOutline : p.toc || [],
               pages_count:
                 p.pages_count || (extractedMeta.numPages > 0 ? String(extractedMeta.numPages) : ""),
             }));
-            if (editBook?.id && (extractedMeta.numPages > 0 || extractedMeta.outline?.length > 0)) {
+            if (editBook?.id && (extractedMeta.numPages > 0 || foundOutline.length > 0)) {
               appClient.entities.Book.update(editBook.id, {
-                ...(Array.isArray(extractedMeta.outline) && extractedMeta.outline.length > 0 ? { toc: extractedMeta.outline } : {}),
+                ...(foundOutline.length > 0 ? { toc: foundOutline } : {}),
                 ...(extractedMeta.numPages > 0 ? { pages_count: Number(extractedMeta.numPages) } : {}),
               }).then(() => loadBooks()).catch(() => {});
             }
-            if (extractedMeta.outline?.length > 0) {
-              toast.success(`تم استخراج الفهرس الأصلي للكتاب (${extractedMeta.outline.length} قسم) ✓`);
+            if (foundOutline.length > 0) {
+              toast.success(`تم التعرف على الفهرس والعناوين (${foundOutline.length} عنوان) ✓`);
             }
           })
           .catch(() => {});

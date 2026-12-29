@@ -62,7 +62,24 @@ if ("serviceWorker" in navigator && !isNativeApp) {
     }
   } else {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+      navigator.serviceWorker
+        .register("/sw.js", { updateViaCache: "none" })
+        .then((registration) => {
+          window.addEventListener("online", () => {
+            registration.update().catch(() => {});
+          });
+        })
+        .catch(() => {});
+
+      // Ask the browser to persist IndexedDB & CacheStorage so downloaded books aren't evicted
+      if (navigator.storage && typeof navigator.storage.persist === "function") {
+        navigator.storage.persisted?.()
+          .then((already) => {
+            if (!already) return navigator.storage.persist();
+            return true;
+          })
+          .catch(() => {});
+      }
     });
   }
 }

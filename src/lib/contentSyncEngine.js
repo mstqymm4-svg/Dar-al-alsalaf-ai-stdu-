@@ -61,6 +61,7 @@ async function reconcile({
   getCachedFn,
   deleteFn,
   filterFn = null,
+  imageField = null,
   countMetaKey = null,
 }) {
   const serverItems = await listFn();
@@ -97,6 +98,13 @@ async function reconcile({
   }
 
   if (countMetaKey) await db.setMeta(countMetaKey, visible.length);
+
+  // Fire-and-forget background image warming for offline cards (respects saveData & online check)
+  if (imageField && visible.length > 0 && typeof navigator !== "undefined" && navigator.onLine !== false) {
+    import("@/lib/offlineSync")
+      .then(({ warmCatalogImages }) => warmCatalogImages(visible, imageField, 3))
+      .catch(() => {});
+  }
 
   return { new: newCount, updated: updatedCount, deleted: deletedCount, imagesCached: 0, total: visible.length };
 }

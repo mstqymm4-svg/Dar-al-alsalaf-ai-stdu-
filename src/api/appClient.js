@@ -1238,13 +1238,13 @@ function filterRecords(items, queryObj) {
 function parseBookToc(rawToc) {
   if (!rawToc) return [];
   if (Array.isArray(rawToc)) {
-    return rawToc.filter((x) => x && !x.isAuto).slice(0, 500);
+    return rawToc.filter((x) => x && !x.isAuto).slice(0, 1200);
   }
   if (typeof rawToc === "string") {
     try {
       const parsed = JSON.parse(rawToc);
       return Array.isArray(parsed)
-        ? parsed.filter((x) => x && !x.isAuto).slice(0, 500)
+        ? parsed.filter((x) => x && !x.isAuto).slice(0, 1200)
         : [];
     } catch {
       return [];

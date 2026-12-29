@@ -307,6 +307,9 @@ function syncCachedPdfToServerIfMissing(url, buffer) {
   if (!url || !url.startsWith("firestore://book_files/") || !buffer || buffer.byteLength < 100) {
     return;
   }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return;
+  }
   const authHeaders = getAuthHeaders();
   if (!authHeaders["X-Session-Token"]) return;
   const fileId = url.replace("firestore://book_files/", "").split("/")[0].trim();
@@ -554,6 +557,12 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
 
   if (!loadingTask && !url) {
     throw new Error(getCurrentT().pdfErrNoUrl);
+  }
+
+  if (!loadingTask && typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new Error(
+      "أنت غير متصل بالإنترنت، ولم يتم تنزيل هذا الكتاب مسبقاً للقراءة دون اتصال."
+    );
   }
 
   // 3.Uploaded PDF (firestore://book_files/<fileId>)
@@ -934,76 +943,462 @@ export function releasePdfDocument(url) {
   }
 }
 
+function parseAnyDigits(str) {
+  const mapped = String(str || "")
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+    .trim();
+  const n = parseInt(mapped, 10);
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
+const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const BIDI_CTRL_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const DIGIT_OR_LATIN_ONLY_RE = /^[0-9\u0660-\u0669\u06F0-\u06F9A-Za-z.\-–/:()]+$/;
+
 /**
- * Extracts ONLY the real, authentic embedded outline (Table of Contents) from a PDF.js document.
- * If the PDF does not contain an embedded outline, returns an empty array [] (never fabricates fake chapters).
+ * Normalizes extracted PDF titles so Arabic Presentation Forms reconnect smoothly,
+ * invisible bidi controls disappear, and stray dot leaders/tatweels are cleaned.
  */
-export async function extractRealPdfOutline(pdfDoc) {
-  if (!pdfDoc || typeof pdfDoc.getOutline !== "function") return [];
+function cleanTocTitle(raw) {
+  let s = String(raw || "");
   try {
-    const rawOutline = await pdfDoc.getOutline();
-    if (!Array.isArray(rawOutline) || rawOutline.length === 0) return [];
+    s = s.normalize("NFKC");
+  } catch {}
+  s = s
+    .replace(BIDI_CTRL_RE, "")
+    .replace(/\u0640+/g, "") // tatweel
+    .replace(/[\s.·…•ـ_]{3,}/g, " ")
+    .replace(/\s*\.\s*\.\s*/g, " ")
+    .replace(/^[\-–•·*:،.,]+\s*/, "")
+    .replace(/\s*[\-–•·*:.,]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s;
+}
 
-    const walk = async (items) => {
-      const result = [];
-      for (const it of items) {
-        if (!it) continue;
-        const cleanTitle = String(it.title || "")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!cleanTitle) continue;
+const TOC_HEADER_RE =
+  /(?:^|\s)(?:فهرس(?:\s+المحتويات|\s+الموضوعات|\s+الكتاب|\s+الأبواب|\s+الفصول)?|الفهرس|فهرست|المحتويات|قائمة\s+المحتويات|جدول\s+المحتويات|مضامین|table\s+of\s+contents|contents|index)(?:\s|$|:|：)/i;
 
-        let pageNumber = null;
-        try {
-          if (it.dest) {
-            let dest = it.dest;
-            if (typeof dest === "string") {
-              dest = await pdfDoc.getDestination(dest);
-            }
-            if (Array.isArray(dest) && dest[0] != null) {
-              if (typeof dest[0] === "number") {
-                pageNumber = dest[0] + 1;
-              } else {
-                const idx = await pdfDoc.getPageIndex(dest[0]);
-                if (typeof idx === "number" && idx >= 0) {
-                  pageNumber = idx + 1;
-                }
-              }
-            }
-          }
-        } catch {}
+function getCandidateTocPageNumbers(numPages) {
+  const maxP = Number(numPages) || 0;
+  if (maxP <= 0) return [];
+  const set = new Set();
+  if (maxP <= 70) {
+    for (let p = 1; p <= maxP; p++) set.add(p);
+    return Array.from(set);
+  }
+  const headCount = Math.min(maxP, 25);
+  for (let p = 1; p <= headCount; p++) set.add(p);
+  const tailStart = Math.max(1, maxP - 44);
+  for (let p = tailStart; p <= maxP; p++) set.add(p);
+  return Array.from(set).sort((a, b) => a - b);
+}
 
-        const children =
-          Array.isArray(it.items) && it.items.length > 0
-            ? await walk(it.items)
-            : [];
+async function resolvePdfDestPage(pdfDoc, destInput) {
+  try {
+    let dest = destInput;
+    if (typeof dest === "string") {
+      dest = await pdfDoc.getDestination(dest);
+    }
+    if (Array.isArray(dest) && dest[0] != null) {
+      if (typeof dest[0] === "number") return dest[0] + 1;
+      const idx = await pdfDoc.getPageIndex(dest[0]);
+      if (typeof idx === "number" && idx >= 0) return idx + 1;
+    }
+  } catch {}
+  return null;
+}
 
-        if (!pageNumber && children.length > 0 && children[0]?.pageNumber) {
-          pageNumber = children[0].pageNumber;
+/**
+ * Joins PDF.js positioned text chunks into a coherent line WITHOUT tearing Arabic words apart.
+ * - Uses physical horizontal gap dx to decide when to insert a space between chunks.
+ * - Keeps contiguous digit/Latin runs in ascending x order inside RTL lines so "12" never becomes "21".
+ * - Normalizes Arabic Presentation Forms via NFKC so letters connect cleanly in every font.
+ */
+function joinPositionedItems(items, isRtlLine) {
+  if (!Array.isArray(items) || items.length === 0) return "";
+  const nonEmpty = items.filter((it) => it && typeof it.str === "string" && it.str.length > 0);
+  if (nonEmpty.length === 0) return "";
+
+  const nonSpace = nonEmpty.filter((it) => it.str.trim().length > 0);
+  if (nonSpace.length === 0) return "";
+
+  // Sort by reading direction
+  const sorted = [...nonSpace].sort((a, b) => {
+    if (isRtlLine) {
+      const aRight = a.x + a.w;
+      const bRight = b.x + b.w;
+      return bRight - aRight;
+    }
+    return a.x - b.x;
+  });
+
+  // Inside RTL lines, reverse contiguous pure-digit/Latin chunks back to LTR order ("12" not "21")
+  const ordered = [];
+  if (isRtlLine) {
+    let i = 0;
+    while (i < sorted.length) {
+      if (DIGIT_OR_LATIN_ONLY_RE.test(sorted[i].str.trim())) {
+        const runStart = i;
+        while (i < sorted.length && DIGIT_OR_LATIN_ONLY_RE.test(sorted[i].str.trim())) {
+          i++;
         }
+        const run = sorted.slice(runStart, i).sort((a, b) => a.x - b.x);
+        // Only treat adjacent LTR pieces as one LTR word if they're reasonably close
+        const gapAvg = Math.max(8, run[0]?.h || 11);
+        const groups = [[run[0]]];
+        for (let r = 1; r < run.length; r++) {
+          const prev = run[r - 1];
+          const cur = run[r];
+          const g = cur.x - (prev.x + prev.w);
+          if (g <= gapAvg * 1.1) groups[groups.length - 1].push(cur);
+          else groups.push([cur]);
+        }
+        // Keep groups in descending X (RTL order), items inside each group in ascending X (LTR order)
+        for (let gIdx = groups.length - 1; gIdx >= 0; gIdx--) {
+          for (const item of groups[gIdx]) ordered.push(item);
+        }
+      } else {
+        ordered.push(sorted[i]);
+        i++;
+      }
+    }
+  } else {
+    ordered.push(...sorted);
+  }
 
-        if (pageNumber || children.length > 0) {
-          result.push({
-            title: cleanTitle,
-            pageNumber: pageNumber || null,
-            items: children,
+  let out = "";
+  let prev = null;
+  for (const cur of ordered) {
+    let chunk = cur.str;
+    try {
+      chunk = chunk.normalize("NFKC");
+    } catch {}
+    chunk = chunk.replace(BIDI_CTRL_RE, "").replace(/\u0640+/g, "");
+    const hadLeadingSpace = /^\s/.test(chunk);
+    const trimmedChunk = chunk.trim();
+    if (!trimmedChunk) continue;
+
+    if (!prev) {
+      out = trimmedChunk;
+      prev = { ...cur, hadTrailingSpace: /\s$/.test(chunk) };
+      continue;
+    }
+
+    const refHeight = Math.max(6, Math.min(prev.h || 11, cur.h || 11));
+    // Calculate physical horizontal gap between prev and cur
+    const gap = isRtlLine
+      ? prev.x - (cur.x + cur.w)
+      : cur.x - (prev.x + prev.w);
+
+    const isDotLeader = /^[.·…•ـ_]+$/.test(trimmedChunk);
+    const prevWasDotLeader = /^[.·…•ـ_]+$/.test(out.slice(-2));
+    const hasWidthInfo = (isRtlLine ? cur.w : prev.w) > 0.5;
+    const gapThreshold = hasWidthInfo ? refHeight * 0.24 : refHeight * 0.85;
+    const needSpace =
+      prev.hadTrailingSpace ||
+      hadLeadingSpace ||
+      isDotLeader ||
+      prevWasDotLeader ||
+      gap > gapThreshold ||
+      gap < -refHeight * 2.5; // separate column / jumped far
+
+    // Never add space inside a pure Arabic multi-letter word if PDF.js put tiny kerning gap
+    const prevChar = out[out.length - 1] || "";
+    const curChar = trimmedChunk[0] || "";
+    const bothDigits =
+      /[0-9\u0660-\u0669\u06F0-\u06F9]/.test(prevChar) &&
+      /[0-9\u0660-\u0669\u06F0-\u06F9]/.test(curChar) &&
+      Math.abs(gap) <= refHeight * 0.4;
+
+    if (bothDigits) {
+      out += trimmedChunk;
+    } else if (needSpace && prevChar !== " ") {
+      out += " " + trimmedChunk;
+    } else {
+      out += trimmedChunk;
+    }
+
+    prev = { ...cur, hadTrailingSpace: /\s$/.test(chunk) };
+  }
+
+  return out;
+}
+
+async function extractTextLinesFromPage(page) {
+  const content = await page.getTextContent({ includeMarkedContent: false });
+  const rawItems = Array.isArray(content?.items) ? content.items : [];
+  const rows = [];
+  for (const it of rawItems) {
+    const str = String(it?.str || "");
+    if (!str.length) continue;
+    const tx = Array.isArray(it.transform) ? it.transform : [1, 0, 0, 1, 0, 0];
+    const x = Number(tx[4]) || 0;
+    const y = Number(tx[5]) || 0;
+    const w = Math.max(0, Number(it.width) || 0);
+    const h = Math.max(5, Math.abs(Number(it.height) || Number(tx[3]) || 10));
+    rows.push({ str, x, y, w, h });
+  }
+
+  // Group items that share roughly the same vertical baseline into lines
+  const lines = [];
+  for (const item of rows) {
+    if (!item.str.trim()) continue;
+    let line = lines.find(
+      (l) => Math.abs(l.y - item.y) <= Math.max(5, Math.min(l.h, item.h) * 0.58)
+    );
+    if (!line) {
+      line = { y: item.y, h: item.h, items: [] };
+      lines.push(line);
+    }
+    line.items.push(item);
+  }
+  lines.sort((a, b) => b.y - a.y);
+
+  return {
+    rawItems: rows,
+    lines: lines.map((line) => {
+      const combined = line.items.map((i) => i.str).join("");
+      const isRtlLine = ARABIC_CHAR_RE.test(combined);
+      const text = joinPositionedItems(line.items, isRtlLine)
+        .replace(/\s+/g, " ")
+        .trim();
+      return { y: line.y, h: line.h, text, isRtlLine };
+    }),
+  };
+}
+
+async function extractOutlineFromLinkAnnotations(pdfDoc, candidatePages) {
+  const entries = [];
+  const seen = new Set();
+  const maxPages = Number(pdfDoc?.numPages || 0);
+  const MAX_ENTRIES = 1200;
+
+  for (const p of candidatePages) {
+    try {
+      const page = await pdfDoc.getPage(p);
+      if (!page || typeof page.getAnnotations !== "function") continue;
+      const anns = await page.getAnnotations({ intent: "display" });
+      if (!Array.isArray(anns) || anns.length === 0) continue;
+      const internalLinks = anns.filter(
+        (a) => a && a.subtype === "Link" && a.dest && Array.isArray(a.rect)
+      );
+      if (internalLinks.length < 2) continue;
+
+      const { rawItems } = await extractTextLinesFromPage(page);
+      const sortedLinks = [...internalLinks].sort((a, b) => {
+        const ay = Math.max(a.rect[1], a.rect[3]);
+        const by = Math.max(b.rect[1], b.rect[3]);
+        return by - ay;
+      });
+
+      for (const ann of sortedLinks) {
+        const targetPage = await resolvePdfDestPage(pdfDoc, ann.dest);
+        if (!targetPage || targetPage < 1 || (maxPages > 0 && targetPage > maxPages)) continue;
+        if (targetPage === p) continue;
+
+        const rx1 = Math.min(ann.rect[0], ann.rect[2]) - 8;
+        const rx2 = Math.max(ann.rect[0], ann.rect[2]) + 8;
+        const ry1 = Math.min(ann.rect[1], ann.rect[3]) - 3;
+        const ry2 = Math.max(ann.rect[1], ann.rect[3]) + 3;
+        const linkYCenter = (ry1 + ry2) / 2;
+        const linkH = Math.max(8, ry2 - ry1);
+
+        let overlapping = rawItems.filter((it) => {
+          if (!it.str.trim()) return false;
+          const ix1 = it.x;
+          const ix2 = it.x + it.w;
+          const iyCenter = it.y + it.h * 0.35;
+          return ix2 >= rx1 && ix1 <= rx2 && iyCenter >= ry1 && iyCenter <= ry2;
+        });
+
+        // If the PDF link rect only covers a narrow page-number badge, grab the full baseline line
+        const sampleText = overlapping.map((i) => i.str).join("").trim();
+        if (overlapping.length === 0 || /^[0-9\u0660-\u0669\u06F0-\u06F9.\s]+$/.test(sampleText)) {
+          overlapping = rawItems.filter((it) => {
+            if (!it.str.trim()) return false;
+            const iyCenter = it.y + it.h * 0.35;
+            return Math.abs(iyCenter - linkYCenter) <= linkH * 0.58;
           });
         }
-      }
-      return result;
-    };
+        if (overlapping.length === 0) continue;
 
-    const normalized = await walk(rawOutline);
-    return Array.isArray(normalized) ? normalized : [];
-  } catch {
-    return [];
+        const isRtl = ARABIC_CHAR_RE.test(overlapping.map((i) => i.str).join(""));
+        const rawTitle = joinPositionedItems(overlapping, isRtl)
+          .replace(/\s+[0-9\u0660-\u0669\u06F0-\u06F9]{1,4}\s*$/, "")
+          .replace(/^[0-9\u0660-\u0669\u06F0-\u06F9]{1,4}\s+/, "");
+        const title = cleanTocTitle(rawTitle);
+
+        if (!title || title.length < 2 || /^[0-9\u0660-\u0669\u06F0-\u06F9\s.\-–/]+$/.test(title)) {
+          continue;
+        }
+        const dedupKey = `${targetPage}::${title}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        entries.push({ title: title.slice(0, 160), pageNumber: targetPage, items: [] });
+        if (entries.length >= MAX_ENTRIES) return entries;
+      }
+    } catch {}
   }
+  return entries.length >= 2 ? entries : [];
+}
+
+async function extractOutlineFromPrintedTocPages(pdfDoc, candidatePages) {
+  const maxPages = Number(pdfDoc?.numPages || 0);
+  if (maxPages <= 1) return [];
+  const entries = [];
+  const seen = new Set();
+  const MAX_ENTRIES = 1200;
+
+  // Matches: "Title .... 12", "Title   12", or reversed RTL "12   Title"
+  const trailingNumRe = /^(.+?)\s*(?:[.·…•ـ\-–_]{2,}|\s{1,})([0-9\u0660-\u0669\u06F0-\u06F9]{1,4})\s*$/;
+  const leadingNumRe = /^([0-9\u0660-\u0669\u06F0-\u06F9]{1,4})\s*(?:[.·…•ـ\-–_]{2,}|\s{1,})(.+?)\s*$/;
+
+  let inTocBlock = false;
+  let emptyPagesSinceToc = 0;
+
+  for (const p of candidatePages) {
+    try {
+      const page = await pdfDoc.getPage(p);
+      const { lines } = await extractTextLinesFromPage(page);
+      if (!lines || lines.length === 0) continue;
+
+      const joinedTop = lines.slice(0, 6).map((l) => l.text).join(" ");
+      const hasTocHeading = TOC_HEADER_RE.test(joinedTop);
+
+      const pageCandidates = [];
+      for (const line of lines) {
+        const raw = line.text.trim();
+        if (!raw || raw.length < 4 || raw.length > 180) continue;
+        if (TOC_HEADER_RE.test(raw) && raw.length < 40) continue;
+
+        let title = "";
+        let pageNum = null;
+
+        const mTrail = raw.match(trailingNumRe);
+        if (mTrail) {
+          title = mTrail[1];
+          pageNum = parseAnyDigits(mTrail[2]);
+        } else {
+          const mLead = raw.match(leadingNumRe);
+          if (mLead) {
+            pageNum = parseAnyDigits(mLead[1]);
+            title = mLead[2];
+          }
+        }
+
+        if (!pageNum || pageNum < 1 || pageNum > maxPages) continue;
+        title = cleanTocTitle(title);
+
+        if (title.length < 2 || /^[0-9\u0660-\u0669\u06F0-\u06F9\s.\-–/]+$/.test(title)) {
+          continue;
+        }
+        pageCandidates.push({ title: title.slice(0, 160), pageNumber: pageNum, items: [] });
+      }
+
+      const looksLikeTocPage =
+        (hasTocHeading && pageCandidates.length >= 2) ||
+        (inTocBlock && pageCandidates.length >= 2) ||
+        pageCandidates.length >= 3;
+
+      if (looksLikeTocPage) {
+        inTocBlock = true;
+        emptyPagesSinceToc = 0;
+        for (const entry of pageCandidates) {
+          const key = `${entry.pageNumber}::${entry.title}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          entries.push(entry);
+          if (entries.length >= MAX_ENTRIES) return entries;
+        }
+      } else if (inTocBlock) {
+        emptyPagesSinceToc++;
+        if (emptyPagesSinceToc >= 2) {
+          // Reset block so we can still detect an end-of-book TOC later
+          inTocBlock = false;
+          emptyPagesSinceToc = 0;
+        }
+      }
+    } catch {}
+  }
+
+  return entries.length >= 2 ? entries : [];
+}
+
+/**
+ * Extracts ONLY the real, authentic Table of Contents from a PDF.js document:
+ *  1. Embedded PDF bookmark outline (getOutline)
+ *  2. Internal clickable Link annotations on Table of Contents pages
+ *  3. Printed Table of Contents pages (full start & end ranges) with real headings + page numbers
+ * Never fabricates fake chapter labels.
+ */
+export async function extractRealPdfOutline(pdfDoc) {
+  if (!pdfDoc) return [];
+  // 1. Embedded PDF bookmark outline
+  if (typeof pdfDoc.getOutline === "function") {
+    try {
+      const rawOutline = await pdfDoc.getOutline();
+      if (Array.isArray(rawOutline) && rawOutline.length > 0) {
+        const walk = async (items) => {
+          const result = [];
+          for (const it of items) {
+            if (!it) continue;
+            const title = cleanTocTitle(it.title);
+            if (!title) continue;
+
+            let pageNumber = it.dest ? await resolvePdfDestPage(pdfDoc, it.dest) : null;
+            const children =
+              Array.isArray(it.items) && it.items.length > 0
+                ? await walk(it.items)
+                : [];
+
+            if (!pageNumber && children.length > 0 && children[0]?.pageNumber) {
+              pageNumber = children[0].pageNumber;
+            }
+
+            if (pageNumber || children.length > 0) {
+              result.push({
+                title,
+                pageNumber: pageNumber || null,
+                items: children,
+              });
+            }
+          }
+          return result;
+        };
+
+        const normalized = await walk(rawOutline);
+        if (Array.isArray(normalized) && normalized.length > 0) {
+          return normalized;
+        }
+      }
+    } catch {}
+  }
+
+  // 2 & 3. Fallback: scan start & end pages for clickable TOC links and printed TOC lines, keeping the fuller complete list
+  try {
+    const candidatePages = getCandidateTocPageNumbers(pdfDoc.numPages);
+    if (candidatePages.length > 0) {
+      const [linkedEntries, printedEntries] = await Promise.all([
+        extractOutlineFromLinkAnnotations(pdfDoc, candidatePages),
+        extractOutlineFromPrintedTocPages(pdfDoc, candidatePages),
+      ]);
+      if (linkedEntries.length > 0 && printedEntries.length > linkedEntries.length * 1.6) {
+        return printedEntries;
+      }
+      if (linkedEntries.length > 0) return linkedEntries;
+      if (printedEntries.length > 0) return printedEntries;
+    }
+  } catch {}
+
+  return [];
 }
 
 /**
  * Inspects a local PDF File or ArrayBuffer when adding/uploading a book
  * to extract its real page count (numPages) and authentic original outline (toc).
- * Returns { numPages: number, outline: Array } — outline is [] if no real TOC is embedded.
+ * Returns { numPages: number, outline: Array } — outline is [] if no real TOC is found.
  */
 export async function inspectPdfFileForBook(fileOrBuffer) {
   if (!fileOrBuffer) return { numPages: 0, outline: [] };
@@ -1067,7 +1462,7 @@ export async function inspectPdfFileForBook(fileOrBuffer) {
           } catch {}
         }
         resolve({ numPages: 0, outline: [] });
-      }, 4500);
+      }, 20000);
     });
 
     return await Promise.race([inspectPromise, timeoutPromise]);
