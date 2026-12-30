@@ -89,10 +89,10 @@ export async function uploadPdfToFirebaseStorage(file, { fileId, bytes, onProgre
   }
   const headBytes =
     bytes instanceof Uint8Array
-      ? bytes.subarray(0, 5)
-      : new Uint8Array(await file.slice(0, 64).arrayBuffer());
-  const header = String.fromCharCode(headBytes[0], headBytes[1], headBytes[2], headBytes[3], headBytes[4]);
-  if (header !== "%PDF-") {
+      ? bytes.subarray(0, Math.min(1024, bytes.byteLength))
+      : new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+  const headText = new TextDecoder("latin1").decode(headBytes);
+  if (!headText.includes("%PDF-")) {
     throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
   }
 

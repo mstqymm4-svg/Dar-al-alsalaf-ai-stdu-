@@ -1,10 +1,74 @@
 import { useState, useEffect } from "react";
-import { appClient } from "@/api/appClient";
-import { HardDrive, BookOpen, Image, FileText, RefreshCw, Trash2, Database, ShieldCheck, Loader2, Cloud, CheckCircle2, AlertCircle } from "lucide-react";
+import { appClient, getCloudStorageStatus, ensureAdminServerSession, getAdminUploadHeaders } from "@/api/appClient";
+import { HardDrive, BookOpen, Image, FileText, RefreshCw, Trash2, Database, ShieldCheck, Loader2, Cloud, CheckCircle2, AlertCircle, Settings2, PlugZap, Unlink } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { getStorageEstimate, clearAllCache, formatBytes } from "@/lib/offlineDB";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, IS_NATIVE_APP } from "@/lib/apiBase";
+
+const PROVIDER_DEFS = [
+  {
+    key: "archiveOrg",
+    apiId: "archive_org",
+    title: "Archive.org (IAS3)",
+    meta: "غير محدود · بدون بطاقة · كتب وفيديوهات دائمة",
+    activeText: "مفعّل · حتى 1.9 جيجا/ملف",
+    fields: [
+      { name: "accessKey", label: "S3 Access Key", placeholder: "من archive.org/account/s3.php", secret: true },
+      { name: "secretKey", label: "S3 Secret Key", placeholder: "من archive.org/account/s3.php", secret: true },
+      { name: "itemPrefix", label: "معرّف المجموعة (اختياري)", placeholder: "مثال: dar-al-tawhid-books" },
+    ],
+  },
+  {
+    key: "githubReleases",
+    apiId: "github_releases",
+    title: "GitHub Releases",
+    meta: "حتى 1.9 جيجا/ملف · بدون بطاقة · بث مباشر",
+    activeText: "مفعّل · جاهز للبث",
+    fields: [
+      { name: "repo", label: "المستودع (owner/repo)", placeholder: "مثال: username/library-media" },
+      { name: "token", label: "GitHub Personal Access Token", placeholder: "ghp_... أو github_pat_...", secret: true },
+      { name: "tag", label: "Tag الإصدار (اختياري)", placeholder: "media-assets" },
+    ],
+  },
+  {
+    key: "appwrite",
+    apiId: "appwrite",
+    title: "Appwrite Cloud",
+    meta: "2 جيجابايت مجاني · 5 جيجا باندويث/شهر · بدون بطاقة",
+    activeText: "مفعّل · تقسيم تلقائي 5 ميجا",
+    fields: [
+      { name: "endpoint", label: "Endpoint", placeholder: "https://cloud.appwrite.io/v1" },
+      { name: "projectId", label: "Project ID", placeholder: "معرّف المشروع" },
+      { name: "bucketId", label: "Bucket ID", placeholder: "معرّف حاوية الملفات" },
+      { name: "apiKey", label: "API Key (بصلاحية files.write/read)", placeholder: "standard_...", secret: true },
+    ],
+  },
+  {
+    key: "mega",
+    apiId: "mega",
+    title: "Mega.nz",
+    meta: "20 جيجابايت مجاني · كاش الخادم لتفادي حد التحميل",
+    activeText: "مفعّل · قراءة عبر كاش الخادم",
+    fields: [
+      { name: "email", label: "البريد الإلكتروني لحساب Mega", placeholder: "example@email.com" },
+      { name: "password", label: "كلمة مرور Mega", placeholder: "••••••••", secret: true },
+    ],
+  },
+  {
+    key: "supabase",
+    apiId: "supabase",
+    title: "Supabase Storage",
+    meta: "1 جيجابايت مجاني · تقسيم تلقائي حتى 500 ميجا",
+    activeText: "مفعّل · تقسيم تلقائي",
+    fields: [
+      { name: "url", label: "Project URL", placeholder: "https://xxxx.supabase.co" },
+      { name: "serviceKey", label: "Service Role Key", placeholder: "eyJ...", secret: true },
+      { name: "bucket", label: "اسم الـ Bucket (اختياري)", placeholder: "dar-al-tawhid-media" },
+    ],
+  },
+];
 
 export default function DevStorage() {
   const [books, setBooks] = useState([]);
@@ -14,17 +78,142 @@ export default function DevStorage() {
   const [persisted, setPersisted] = useState(null);
   const [clearing, setClearing] = useState(false);
   const [cloudStatus, setCloudStatus] = useState(null);
+  const [cloudConfig, setCloudConfig] = useState(null);
   const [cloudLoading, setCloudLoading] = useState(false);
+  const [openProvider, setOpenProvider] = useState("");
+  const [formValues, setFormValues] = useState({});
+  const [savingProvider, setSavingProvider] = useState("");
+  const [testingProvider, setTestingProvider] = useState("");
 
   useEffect(() => { loadData(); loadEstimate(); checkPersist(); loadCloudStatus(); }, []);
+
+  const fetchWithAdminRetry = async (path, opts = {}) => {
+    await ensureAdminServerSession(false);
+    let res = await fetch(apiUrl(path), {
+      ...opts,
+      headers: await getAdminUploadHeaders(opts.headers || {}),
+    });
+    if (res.status === 401) {
+      await ensureAdminServerSession(true);
+      res = await fetch(apiUrl(path), {
+        ...opts,
+        headers: await getAdminUploadHeaders(opts.headers || {}),
+      });
+    }
+    return res;
+  };
 
   const loadCloudStatus = async () => {
     setCloudLoading(true);
     try {
-      const res = await fetch(apiUrl("/api/storage/status"));
-      if (res.ok) setCloudStatus(await res.json());
+      const [statusData, cfgRes] = await Promise.all([
+        getCloudStorageStatus(true),
+        fetchWithAdminRetry("/api/storage/config", { cache: "no-store" }).catch(() => null),
+      ]);
+      if (statusData) setCloudStatus(statusData);
+      if (cfgRes && cfgRes.ok) {
+        const cfgJson = await cfgRes.json().catch(() => null);
+        if (cfgJson?.ok && cfgJson?.config) {
+          setCloudConfig(cfgJson.config);
+          setFormValues((prev) => ({
+            archiveOrg: { itemPrefix: cfgJson.config.archiveOrg?.itemPrefix || "", ...(prev.archiveOrg || {}) },
+            githubReleases: { repo: cfgJson.config.githubReleases?.repo || "", tag: cfgJson.config.githubReleases?.tag || "media-assets", ...(prev.githubReleases || {}) },
+            appwrite: {
+              endpoint: cfgJson.config.appwrite?.endpoint || "https://cloud.appwrite.io/v1",
+              projectId: cfgJson.config.appwrite?.projectId || "",
+              bucketId: cfgJson.config.appwrite?.bucketId || "",
+              ...(prev.appwrite || {}),
+            },
+            mega: { email: cfgJson.config.mega?.email || "", ...(prev.mega || {}) },
+            supabase: { url: cfgJson.config.supabase?.url || "", bucket: cfgJson.config.supabase?.bucket || "dar-al-tawhid-media", ...(prev.supabase || {}) },
+          }));
+        }
+      }
     } catch {}
     setCloudLoading(false);
+  };
+
+  const updateProviderField = (provKey, fieldName, val) => {
+    setFormValues((prev) => ({
+      ...prev,
+      [provKey]: { ...(prev[provKey] || {}), [fieldName]: val },
+    }));
+  };
+
+  const handleSaveAndTestProvider = async (prov) => {
+    setSavingProvider(prov.apiId);
+    try {
+      const fields = formValues[prov.key] || {};
+      const res = await fetchWithAdminRetry("/api/storage/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: prov.apiId, fields }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "تعذر حفظ بيانات المزود");
+      }
+      await loadCloudStatus();
+      setTestingProvider(prov.apiId);
+      const testRes = await fetchWithAdminRetry("/api/storage/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: prov.apiId }),
+      });
+      const testData = await testRes.json().catch(() => ({}));
+      if (!testRes.ok || !testData?.ok) {
+        toast.warning(`تم حفظ البيانات، لكن الاختبار أرجع: ${testData?.error || "تحقق من المفاتيح"}`);
+      } else {
+        toast.success(testData.message || `تم ربط ${prov.title} بنجاح ✓`);
+        setOpenProvider("");
+      }
+    } catch (err) {
+      toast.error(err?.message || "تعذر حفظ بيانات المزود");
+    } finally {
+      setSavingProvider("");
+      setTestingProvider("");
+    }
+  };
+
+  const handleTestOnly = async (prov) => {
+    setTestingProvider(prov.apiId);
+    try {
+      const testRes = await fetchWithAdminRetry("/api/storage/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: prov.apiId }),
+      });
+      const testData = await testRes.json().catch(() => ({}));
+      if (!testRes.ok || !testData?.ok) {
+        toast.error(testData?.error || "فشل الاتصال بالمزود");
+      } else {
+        toast.success(testData.message || "الاتصال يعمل ✓");
+      }
+    } catch (err) {
+      toast.error(err?.message || "فشل اختبار الاتصال");
+    } finally {
+      setTestingProvider("");
+    }
+  };
+
+  const handleUnlinkProvider = async (prov) => {
+    setSavingProvider(prov.apiId);
+    try {
+      const res = await fetchWithAdminRetry("/api/storage/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: prov.apiId, clear: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || "تعذر فصل المزود");
+      setFormValues((prev) => ({ ...prev, [prov.key]: {} }));
+      await loadCloudStatus();
+      toast.success(`تم مسح مفاتيح ${prov.title}`);
+    } catch (err) {
+      toast.error(err?.message || "تعذر فصل المزود");
+    } finally {
+      setSavingProvider("");
+    }
   };
 
   const loadData = async () => {
@@ -40,16 +229,58 @@ export default function DevStorage() {
     setEstLoading(false);
   };
 
+  const isInIframe = () => {
+    try {
+      return typeof window !== "undefined" && window.self !== window.top;
+    } catch {
+      return true;
+    }
+  };
+
   const checkPersist = async () => {
-    try { if (navigator.storage?.persisted) setPersisted(await navigator.storage.persisted()); } catch {}
+    if (IS_NATIVE_APP) {
+      setPersisted(true);
+      return;
+    }
+    try {
+      if (navigator.storage?.persisted) {
+        setPersisted(await navigator.storage.persisted());
+      }
+    } catch {}
   };
 
   const requestPersist = async () => {
+    if (IS_NATIVE_APP) {
+      setPersisted(true);
+      toast.success("التخزين الدائم مفعّل تلقائياً داخل التطبيق ✓");
+      return;
+    }
     try {
-      const ok = await navigator.storage?.persist?.();
-      setPersisted(ok);
-      toast.success(ok ? "تم تفعيل التخزين الدائم" : "تعذّر تفعيل التخزين الدائم");
-    } catch { toast.error("تعذّر تفعيل التخزين الدائم"); }
+      if (typeof navigator === "undefined" || !navigator.storage?.persist) {
+        toast.info("المتصفح يحفظ الكتب محلياً في IndexedDB دون دعم واجهة التثبيت الدائم.");
+        return;
+      }
+      let ok = await navigator.storage.persisted?.();
+      if (!ok) {
+        ok = await navigator.storage.persist();
+      }
+      if (!ok && !isInIframe() && typeof Notification !== "undefined" && Notification.permission === "default") {
+        const perm = await Notification.requestPermission().catch(() => "denied");
+        if (perm === "granted") {
+          ok = await navigator.storage.persist();
+        }
+      }
+      setPersisted(Boolean(ok));
+      if (ok) {
+        toast.success("تم تفعيل التخزين الدائم ✓");
+      } else if (isInIframe()) {
+        toast.info("المتصفح يمنع تفعيل التخزين الدائم داخل نافذة المعاينة؛ افتح التطبيق في تبويب مستقل أو ثبّته كتطبيق PWA.");
+      } else {
+        toast.info("لتفعيل التخزين الدائم في المتصفح ثبّت التطبيق من قائمة المتصفح (إضافة للشاشة الرئيسية)؛ الكتب محفوظة حالياً بأمان.");
+      }
+    } catch {
+      toast.info("تعذّر طلب التخزين الدائم من المتصفح، والكتب محفوظة محلياً في IndexedDB.");
+    }
   };
 
   const handleClear = async () => {
@@ -100,80 +331,111 @@ export default function DevStorage() {
         </div>
 
         <div className="space-y-2 text-xs tabular-nums">
-          {[
-            {
-              key: "archiveOrg",
-              title: "Archive.org (IAS3)",
-              meta: "غير محدود · بدون بطاقة · كتب وفيديوهات دائمة",
-              enabled: Boolean(cloudStatus?.providers?.archiveOrg),
-              activeText: "مفعّل · حتى 1.9 جيجا/ملف",
-              envHint: "ARCHIVE_S3_ACCESS_KEY + ARCHIVE_S3_SECRET_KEY",
-            },
-            {
-              key: "githubReleases",
-              title: "GitHub Releases",
-              meta: "حتى 1.9 جيجا/ملف · بدون بطاقة · بث مباشر",
-              enabled: Boolean(cloudStatus?.providers?.githubReleases),
-              activeText: "مفعّل · جاهز للبث",
-              envHint: "GITHUB_STORAGE_TOKEN + GITHUB_STORAGE_REPO",
-            },
-            {
-              key: "appwrite",
-              title: "Appwrite Cloud",
-              meta: "2 جيجابايت مجاني · 5 جيجا باندويث/شهر · بدون بطاقة",
-              enabled: Boolean(cloudStatus?.providers?.appwrite),
-              activeText: "مفعّل · تقسيم تلقائي 5 ميجا",
-              envHint: "APPWRITE_ENDPOINT + APPWRITE_PROJECT_ID + APPWRITE_API_KEY + APPWRITE_BUCKET_ID",
-            },
-            {
-              key: "mega",
-              title: "Mega.nz",
-              meta: "20 جيجابايت مجاني · كاش الخادم لتفادي حد التحميل",
-              enabled: Boolean(cloudStatus?.providers?.mega),
-              activeText: "مفعّل · قراءة عبر كاش الخادم",
-              envHint: "MEGA_EMAIL + MEGA_PASSWORD",
-            },
-            {
-              key: "supabase",
-              title: "Supabase Storage",
-              meta: "1 جيجابايت مجاني · تقسيم تلقائي حتى 500 ميجا",
-              enabled: Boolean(cloudStatus?.providers?.supabase),
-              activeText: `مفعّل · حتى ${Math.round((cloudStatus?.limits?.supabaseMultipartMaxBytes || 524288000) / (1024 * 1024))} ميجا`,
-              envHint: "SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY",
-            },
-          ].map((prov) => (
-            <div key={prov.key} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
-              <div className="flex items-start gap-2 min-w-0">
-                {prov.enabled ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
-                )}
-                <div className="min-w-0">
-                  <div className="font-semibold text-foreground">{prov.title}</div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {prov.meta}
-                    {!prov.enabled && (
-                      <>
-                        {" · "}
-                        <span dir="ltr" className="font-mono text-[10px]">{prov.envHint}</span>
-                      </>
+          {PROVIDER_DEFS.map((prov) => {
+            const enabled = Boolean(cloudStatus?.providers?.[prov.key]);
+            const isOpen = openProvider === prov.apiId;
+            const isBusy = savingProvider === prov.apiId || testingProvider === prov.apiId;
+            const cfgItem = cloudConfig?.[prov.key] || {};
+            const baseActiveText =
+              prov.key === "supabase"
+                ? `مفعّل · حتى ${Math.round((cloudStatus?.limits?.supabaseMultipartMaxBytes || 524288000) / (1024 * 1024))} ميجا`
+                : prov.activeText;
+            const activeText = cfgItem.viaRenderBridge ? `${baseActiveText} (Render)` : baseActiveText;
+            return (
+              <div key={prov.key} className="rounded-xl bg-muted/40 border border-border overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    {enabled ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
                     )}
+                    <div className="min-w-0">
+                      <div className="font-semibold text-foreground">{prov.title}</div>
+                      <div className="text-[11px] text-muted-foreground">{prov.meta}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className={`text-[11px] font-bold ${enabled ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}`}>
+                      {enabled ? activeText : "غير مربوط"}
+                    </span>
+                    {enabled && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isBusy}
+                        onClick={() => handleTestOnly(prov)}
+                        className="h-7 px-2 text-[11px] gap-1 rounded-lg"
+                      >
+                        <PlugZap className="w-3 h-3" /> فحص
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={enabled ? "outline" : "default"}
+                      onClick={() => setOpenProvider(isOpen ? "" : prov.apiId)}
+                      className="h-7 px-2.5 text-[11px] gap-1 rounded-lg"
+                    >
+                      <Settings2 className="w-3 h-3" /> {isOpen ? "إغلاق" : enabled ? "تعديل" : "ربط"}
+                    </Button>
                   </div>
                 </div>
+
+                {isOpen && (
+                  <div className="p-3 pt-2 border-t border-border bg-background/60 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {prov.fields.map((f) => (
+                        <div key={f.name} className="space-y-1">
+                          <label className="text-[11px] font-semibold text-muted-foreground block">{f.label}</label>
+                          <Input
+                            type={f.secret ? "password" : "text"}
+                            dir="ltr"
+                            value={formValues[prov.key]?.[f.name] ?? ""}
+                            onChange={(e) => updateProviderField(prov.key, f.name, e.target.value)}
+                            placeholder={f.secret && (cfgItem.hasKeys || cfgItem.hasToken || cfgItem.hasKey || cfgItem.hasPassword) ? "محفوظ (اتركه فارغاً للإبقاء أو اكتب الجديد)" : f.placeholder}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleSaveAndTestProvider(prov)}
+                        className="h-8 text-xs font-bold gap-1.5 rounded-lg"
+                      >
+                        {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        حفظ واختبار الاتصال
+                      </Button>
+                      {enabled && !cfgItem.fromEnv && !cfgItem.viaRenderBridge && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => handleUnlinkProvider(prov)}
+                          className="h-8 text-xs gap-1 rounded-lg text-destructive hover:text-destructive"
+                        >
+                          <Unlink className="w-3.5 h-3.5" /> فصل
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-              <span className={`text-[11px] font-bold shrink-0 ${prov.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}`}>
-                {prov.enabled ? prov.activeText : "غير مربوط"}
-              </span>
-            </div>
-          ))}
+            );
+          })}
 
           <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span className="font-semibold">كتب PDF داخل Firestore المجاني + تعديلات المطور</span>
+              <span className="font-semibold">كتب PDF داخل Firestore المجاني + الخادم المحلي</span>
             </div>
-            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل · حتى 15 ميجا/كتاب</span>
+            <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">مفعّل · حتى 150 ميجا</span>
           </div>
 
           <div className="flex items-center justify-between p-2.5 rounded-xl bg-muted/40 border border-border">
@@ -184,12 +446,6 @@ export default function DevStorage() {
             <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">يعمل تلقائياً</span>
           </div>
         </div>
-
-        {!(cloudStatus?.providers?.archiveOrg || cloudStatus?.providers?.githubReleases || cloudStatus?.providers?.appwrite || cloudStatus?.providers?.mega || cloudStatus?.providers?.supabase) && (
-          <p className="text-[11px] text-muted-foreground leading-relaxed bg-muted/50 border border-border rounded-xl p-3">
-            لتفعيل الرفع المجاني غير المحدود بدون بطاقة بنكية: أضف مفاتيح أي مزوّد تفضّله من القائمة أعلاه في إعدادات البيئة (Environment Variables) على Render، وسيتعرّف عليه التطبيق فوراً ويختار الأفضل تلقائياً.
-          </p>
-        )}
       </div>
 
       {/* Device storage management (offline) */}

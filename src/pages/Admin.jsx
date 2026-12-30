@@ -229,7 +229,7 @@ export default function Admin() {
           ? inspectPdfFileForBook(file).catch(() => ({ numPages: 0, outline: [] }))
           : null;
 
-      const uploadRes = await appClient.integrations.Core.UploadFile({ file });
+      const uploadRes = await appClient.integrations.Core.UploadFile({ file, forcePdf: type !== "cover" });
       const file_url = uploadRes?.file_url || uploadRes?.url || "";
       if (!file_url) throw new Error(dt.adminUploadLinkErr);
 

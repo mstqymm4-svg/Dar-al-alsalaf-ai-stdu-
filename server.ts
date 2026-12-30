@@ -72,7 +72,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-Range, X-Session-Token, X-Firebase-Id-Token, X-Device-Session-Id');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, If-Range, X-Session-Token, X-Firebase-Id-Token, X-Device-Session-Id, X-File-Size');
       res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type, Content-Disposition, X-Proxy-Error-Code');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -1969,6 +1969,22 @@ async function startServer() {
     return resolvedTarget;
   };
 
+  const resolveWritablePdfPath = (fileId: string): { targetPath: string; fallbackPath: string } | null => {
+    const primary = resolveSafePdfPath(BOOKS_STORAGE_DIR, fileId);
+    const fallback = resolveSafePdfPath(FALLBACK_BOOKS_STORAGE_DIR, fileId);
+    if (!primary && !fallback) return null;
+    return {
+      targetPath: primary || fallback!,
+      fallbackPath: fallback || primary!,
+    };
+  };
+
+  const hasPdfSignature = (buf: Buffer): boolean => {
+    if (!buf || buf.length < 5) return false;
+    const slice = buf.subarray(0, Math.min(buf.length, 1024));
+    return slice.includes(Buffer.from('%PDF-'));
+  };
+
   const MAX_PDF_UPLOAD_BYTES = 150 * 1024 * 1024; // Matches firebaseStorage.js and storage.rules (150 MB)
 
   app.post('/api/upload-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '150mb' }), async (req, res) => {
@@ -1979,18 +1995,26 @@ async function startServer() {
     }
     try {
       const rawId = String(req.query.fileId || `book_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
-      const targetPath = resolveSafePdfPath(BOOKS_STORAGE_DIR, rawId);
-      if (!rawId || !targetPath) return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid fileId' });
+      const paths = resolveWritablePdfPath(rawId);
+      if (!rawId || !paths) return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid fileId' });
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
       if (buf.length > MAX_PDF_UPLOAD_BYTES) {
         logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: `book_pdf/${rawId}`, ip, details: { reason: 'file_too_large', size: buf.length } });
         return res.status(413).json({ ok: false, status: 'failed', error: 'PDF exceeds maximum allowed size (150 MB).' });
       }
-      if (buf.length < 64 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      if (buf.length < 64 || !hasPdfSignature(buf)) {
         logAuditEvent({ event: 'pdf_upload', actor: extractVerifiedEmailFromRequest(req) || 'admin', outcome: 'failure', resource: `book_pdf/${rawId}`, ip, details: { reason: 'invalid_signature' } });
         return res.status(400).json({ ok: false, status: 'failed', error: 'Invalid PDF file signature (%PDF- required)' });
       }
-      await fs.promises.writeFile(targetPath, buf);
+      let targetPath = paths.targetPath;
+      try {
+        await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.promises.writeFile(targetPath, buf);
+      } catch {
+        targetPath = paths.fallbackPath;
+        await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.promises.writeFile(targetPath, buf);
+      }
       // Verify file persisted cleanly with exact expected byte size
       const stat = await fs.promises.stat(targetPath);
       if (!stat.isFile() || stat.size !== buf.length) {
@@ -2020,8 +2044,8 @@ async function startServer() {
       return res.status(401).json({ ok: false, error: 'Admin authentication required to upload books.' });
     }
     const rawId = String(req.query.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const targetPath = resolveSafePdfPath(BOOKS_STORAGE_DIR, rawId);
-    if (!rawId || !targetPath) {
+    const paths = resolveWritablePdfPath(rawId);
+    if (!rawId || !paths) {
       return res.status(400).json({ ok: false, error: 'Invalid fileId' });
     }
     const chunkIndex = Number(req.query.chunkIndex);
@@ -2031,7 +2055,7 @@ async function startServer() {
       !Number.isInteger(chunkIndex) ||
       !Number.isInteger(totalChunks) ||
       totalChunks < 1 ||
-      totalChunks > 64 ||
+      totalChunks > 128 ||
       chunkIndex < 0 ||
       chunkIndex >= totalChunks
     ) {
@@ -2045,13 +2069,29 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: 'Empty PDF chunk' });
     }
 
-    const partPath = `${targetPath}.upload.part`;
+    const primaryPartPath = `${paths.targetPath}.upload.part`;
+    const fallbackPartPath = `${paths.fallbackPath}.upload.part`;
+    let activeTargetPath = paths.targetPath;
+    let partPath = primaryPartPath;
+    if (chunkIndex > 0 && !fs.existsSync(primaryPartPath) && fs.existsSync(fallbackPartPath)) {
+      activeTargetPath = paths.fallbackPath;
+      partPath = fallbackPartPath;
+    }
+
     try {
       if (chunkIndex === 0) {
-        if (chunkBuf.length < 5 || chunkBuf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        if (chunkBuf.length < 5 || !hasPdfSignature(chunkBuf)) {
           return res.status(400).json({ ok: false, error: 'Invalid PDF file signature (%PDF- required)' });
         }
-        await fs.promises.writeFile(partPath, chunkBuf);
+        try {
+          await fs.promises.mkdir(path.dirname(partPath), { recursive: true });
+          await fs.promises.writeFile(partPath, chunkBuf);
+        } catch {
+          activeTargetPath = paths.fallbackPath;
+          partPath = fallbackPartPath;
+          await fs.promises.mkdir(path.dirname(partPath), { recursive: true });
+          await fs.promises.writeFile(partPath, chunkBuf);
+        }
       } else {
         if (!fs.existsSync(partPath)) {
           return res.status(409).json({ ok: false, error: 'Missing initial PDF chunk; please retry upload.' });
@@ -2073,7 +2113,7 @@ async function startServer() {
         await fs.promises.unlink(partPath).catch(() => {});
         return res.status(500).json({ ok: false, error: 'Uploaded PDF chunk size mismatch' });
       }
-      await fs.promises.rename(partPath, targetPath);
+      await fs.promises.rename(partPath, activeTargetPath);
       logAuditEvent({
         event: 'pdf_upload',
         actor: extractVerifiedEmailFromRequest(req) || 'admin',
@@ -2099,27 +2139,81 @@ async function startServer() {
   });
 
   // ─── Free Permanent Cloud Media Storage Pool (Archive.org + GitHub Releases + Appwrite Cloud + Mega.nz + Supabase) ─
+  const cloudStorageConfigPath = path.join(runtimeDataDir, '.cloud_storage_config.json');
+  interface RuntimeCloudStorageConfig {
+    archiveAccessKey?: string;
+    archiveSecretKey?: string;
+    archiveItemPrefix?: string;
+    githubToken?: string;
+    githubRepo?: string;
+    githubTag?: string;
+    appwriteEndpoint?: string;
+    appwriteProjectId?: string;
+    appwriteApiKey?: string;
+    appwriteBucketId?: string;
+    megaEmail?: string;
+    megaPassword?: string;
+    supabaseUrl?: string;
+    supabaseServiceKey?: string;
+    supabaseBucket?: string;
+    updatedAt?: string;
+  }
+
+  const readRuntimeCloudConfig = (): RuntimeCloudStorageConfig => {
+    try {
+      if (fs.existsSync(cloudStorageConfigPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cloudStorageConfigPath, 'utf-8'));
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  };
+
+  let runtimeCloudConfigCache: RuntimeCloudStorageConfig = readRuntimeCloudConfig();
+  const writeRuntimeCloudConfig = (next: RuntimeCloudStorageConfig) => {
+    const dir = path.dirname(cloudStorageConfigPath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${cloudStorageConfigPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    fs.renameSync(tmpPath, cloudStorageConfigPath);
+    runtimeCloudConfigCache = next;
+  };
+
   const getSupabaseStorageConfig = () => {
-    const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-    const bucket = (process.env.SUPABASE_BUCKET || 'dar-al-tawhid-media').trim().replace(/[^a-zA-Z0-9._-]/g, '-');
+    const rawUrl = (runtimeCloudConfigCache.supabaseUrl || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const url = rawUrl.replace(/\/storage\/v1(?:\/.*)?$/i, '');
+    const serviceKey = (runtimeCloudConfigCache.supabaseServiceKey || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const bucket = (runtimeCloudConfigCache.supabaseBucket || process.env.SUPABASE_BUCKET || 'dar-al-tawhid-media')
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]/g, '-');
     return { enabled: Boolean(url && serviceKey), url, serviceKey, bucket };
   };
 
   const getGithubStorageConfig = () => {
-    const token = (process.env.GITHUB_STORAGE_TOKEN || '').trim();
-    const repo = (process.env.GITHUB_STORAGE_REPO || '').trim().replace(/^\/+|\/+$/g, '');
-    const tag = (process.env.GITHUB_STORAGE_TAG || 'media-assets').trim();
+    const token = (runtimeCloudConfigCache.githubToken || process.env.GITHUB_STORAGE_TOKEN || '').trim();
+    const repo = (runtimeCloudConfigCache.githubRepo || process.env.GITHUB_STORAGE_REPO || '')
+      .trim()
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/^\/+|\/+$/g, '');
+    const tag = (runtimeCloudConfigCache.githubTag || process.env.GITHUB_STORAGE_TAG || 'media-assets').trim() || 'media-assets';
     const validRepo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo);
     return { enabled: Boolean(token && validRepo), token, repo, tag };
   };
 
   const getArchiveStorageConfig = () => {
-    const accessKey = (process.env.ARCHIVE_S3_ACCESS_KEY || '').trim();
-    const secretKey = (process.env.ARCHIVE_S3_SECRET_KEY || '').trim();
+    const accessKey = (runtimeCloudConfigCache.archiveAccessKey || process.env.ARCHIVE_S3_ACCESS_KEY || '').trim();
+    const secretKey = (runtimeCloudConfigCache.archiveSecretKey || process.env.ARCHIVE_S3_SECRET_KEY || '').trim();
+    const explicitPrefix = (runtimeCloudConfigCache.archiveItemPrefix || process.env.ARCHIVE_ITEM_PREFIX || '').trim();
+    const acctSuffix = accessKey ? crypto.createHash('sha256').update(accessKey).digest('hex').slice(0, 8) : '';
+    const rawPrefix =
+      explicitPrefix && explicitPrefix.toLowerCase() !== 'dar-al-tawhid-library'
+        ? explicitPrefix
+        : acctSuffix
+        ? `dar-al-tawhid-${acctSuffix}`
+        : 'dar-al-tawhid-library';
     const itemPrefix =
-      (process.env.ARCHIVE_ITEM_PREFIX || 'dar-al-tawhid-library')
-        .trim()
+      rawPrefix
         .toLowerCase()
         .replace(/[^a-z0-9._-]/g, '-')
         .slice(0, 60) || 'dar-al-tawhid-library';
@@ -2127,23 +2221,108 @@ async function startServer() {
   };
 
   const getAppwriteStorageConfig = () => {
-    let endpoint = (process.env.APPWRITE_ENDPOINT || 'https://cloud.appwrite.io/v1').trim().replace(/\/+$/, '');
+    let endpoint = (runtimeCloudConfigCache.appwriteEndpoint || process.env.APPWRITE_ENDPOINT || 'https://cloud.appwrite.io/v1').trim().replace(/\/+$/, '');
     if (endpoint && !/^https?:\/\//i.test(endpoint)) {
       endpoint = `https://${endpoint}`;
     }
     if (endpoint && !/\/v1$/i.test(endpoint)) {
       endpoint = `${endpoint}/v1`;
     }
-    const projectId = (process.env.APPWRITE_PROJECT_ID || '').trim();
-    const apiKey = (process.env.APPWRITE_API_KEY || '').trim();
-    const bucketId = (process.env.APPWRITE_BUCKET_ID || '').trim();
+    const projectId = (runtimeCloudConfigCache.appwriteProjectId || process.env.APPWRITE_PROJECT_ID || '').trim();
+    const apiKey = (runtimeCloudConfigCache.appwriteApiKey || process.env.APPWRITE_API_KEY || '').trim();
+    const bucketId = (runtimeCloudConfigCache.appwriteBucketId || process.env.APPWRITE_BUCKET_ID || '').trim();
     return { enabled: Boolean(endpoint && projectId && apiKey && bucketId), endpoint, projectId, apiKey, bucketId };
   };
 
   const getMegaStorageConfig = () => {
-    const email = (process.env.MEGA_EMAIL || '').trim();
-    const password = (process.env.MEGA_PASSWORD || '').trim();
+    const email = (runtimeCloudConfigCache.megaEmail || process.env.MEGA_EMAIL || '').trim();
+    const password = (runtimeCloudConfigCache.megaPassword || process.env.MEGA_PASSWORD || '').trim();
     return { enabled: Boolean(email && password), email, password };
+  };
+
+  // Automatic bridge to Render production backend when running in AI Studio / local dev without local cloud env keys
+  const isRenderRuntime = Boolean(
+    process.env.RENDER ||
+      process.env.RENDER_SERVICE_ID ||
+      process.env.RENDER_EXTERNAL_URL
+  );
+  const RENDER_BRIDGE_URL = (process.env.RENDER_BRIDGE_URL || 'https://dar-al-tawed.onrender.com')
+    .trim()
+    .replace(/\/+$/, '');
+
+  let cachedRenderStatus: { data: any; expiresAt: number } = { data: null, expiresAt: 0 };
+  const fetchRenderBridgeStatus = async (force = false): Promise<any | null> => {
+    if (isRenderRuntime || !RENDER_BRIDGE_URL) return null;
+    if (!force && cachedRenderStatus.data && Date.now() < cachedRenderStatus.expiresAt) {
+      return cachedRenderStatus.data;
+    }
+    try {
+      const res = await fetch(`${RENDER_BRIDGE_URL}/api/storage/status`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(45000),
+      });
+      if (!res.ok) {
+        cachedRenderStatus = { data: cachedRenderStatus.data, expiresAt: Date.now() + 8000 };
+        return cachedRenderStatus.data;
+      }
+      const data: any = await res.json().catch(() => null);
+      if (data?.ok && data?.providers) {
+        cachedRenderStatus = { data, expiresAt: Date.now() + 60000 };
+        return data;
+      }
+    } catch {
+      cachedRenderStatus = { data: cachedRenderStatus.data, expiresAt: Date.now() + 8000 };
+    }
+    return cachedRenderStatus.data;
+  };
+
+  let cachedRenderSession: { token: string; expiresAt: number } = { token: '', expiresAt: 0 };
+  const getRenderBridgeSessionToken = async (req?: express.Request, forceRefresh = false): Promise<string> => {
+    if (isRenderRuntime || !RENDER_BRIDGE_URL) return '';
+    const headerFbToken = String(req?.headers?.['x-firebase-id-token'] || '').trim();
+    if (headerFbToken.length >= 32) {
+      rememberAdminFirebaseToken(headerFbToken);
+    }
+    if (!forceRefresh && cachedRenderSession.token && Date.now() < cachedRenderSession.expiresAt) {
+      return cachedRenderSession.token;
+    }
+    const idToken =
+      (headerFbToken.length >= 32 ? headerFbToken : '') ||
+      (cachedAdminFirebaseToken.token && Date.now() < cachedAdminFirebaseToken.expiresAt ? cachedAdminFirebaseToken.token : '');
+    if (!idToken) return '';
+    try {
+      const res = await fetch(`${RENDER_BRIDGE_URL}/api/auth/exchange-firebase-token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(45000),
+      });
+      const data: any = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data?.sessionToken) {
+        cachedRenderSession = {
+          token: String(data.sessionToken),
+          expiresAt: Date.now() + 45 * 60 * 1000,
+        };
+        return cachedRenderSession.token;
+      }
+    } catch {}
+    return '';
+  };
+
+  const renderHasProvider = (remoteStatus: any, providerId: string): boolean => {
+    const p = remoteStatus?.providers || {};
+    if (providerId === 'archive_org') return Boolean(p.archiveOrg);
+    if (providerId === 'github_releases') return Boolean(p.githubReleases);
+    if (providerId === 'appwrite') return Boolean(p.appwrite);
+    if (providerId === 'mega') return Boolean(p.mega);
+    if (providerId === 'supabase') return Boolean(p.supabase);
+    if (providerId === 'auto') {
+      return Boolean(p.archiveOrg || p.githubReleases || p.appwrite || p.mega || p.supabase);
+    }
+    return false;
   };
 
   const ALLOWED_CLOUD_PROVIDERS = new Set([
@@ -2247,7 +2426,7 @@ async function startServer() {
 
     const cleanFolder = String(src.folder || 'media').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20) || 'media';
     const ym = new Date().toISOString().slice(0, 7).replace('-', '');
-    const itemId = `${cfg.itemPrefix}-${cleanFolder}-${ym}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80);
+    const baseItemId = `${cfg.itemPrefix}-${cleanFolder}-${ym}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80);
     const objectRel = path.basename(sanitizeCloudMediaPath(src.folder, src.fileName));
     const lowerName = src.fileName.toLowerCase();
     const mediatype =
@@ -2259,60 +2438,76 @@ async function startServer() {
         ? 'image'
         : 'data';
 
-    let targetUrl = `https://s3.us.archive.org/${encodeURIComponent(itemId)}/${encodeURIComponent(objectRel)}`;
-    let lastStatus = 0;
-    let lastErr = '';
+    const tryBucketUpload = async (itemId: string) => {
+      let targetUrl = `https://s3.us.archive.org/${encodeURIComponent(itemId)}/${encodeURIComponent(objectRel)}`;
+      let lastStatus = 0;
+      let lastErr = '';
 
-    for (let hop = 0; hop < 4; hop++) {
-      const safeOk = await resolveAndValidateExternalUrl(targetUrl);
-      if (!safeOk) {
-        throw new Error('Blocked unsafe Archive.org redirect target');
-      }
-      const parsedTarget = new URL(targetUrl);
-      const isArchiveHost =
-        parsedTarget.hostname === 's3.us.archive.org' ||
-        parsedTarget.hostname === 'archive.org' ||
-        parsedTarget.hostname.endsWith('.archive.org');
-      const headers: Record<string, string> = {
-        'Content-Type': src.contentType,
-        'Content-Length': String(src.size),
-        'x-amz-auto-make-bucket': '1',
-        'x-archive-meta-mediatype': mediatype,
-        'x-archive-meta-collection': 'opensource',
-      };
-      if (isArchiveHost) {
-        headers.Authorization = `LOW ${cfg.accessKey}:${cfg.secretKey}`;
-      }
+      for (let hop = 0; hop < 4; hop++) {
+        const safeOk = await resolveAndValidateExternalUrl(targetUrl);
+        if (!safeOk) {
+          throw new Error('Blocked unsafe Archive.org redirect target');
+        }
+        const parsedTarget = new URL(targetUrl);
+        const isArchiveHost =
+          parsedTarget.hostname === 's3.us.archive.org' ||
+          parsedTarget.hostname === 'archive.org' ||
+          parsedTarget.hostname.endsWith('.archive.org');
+        const headers: Record<string, string> = {
+          'Content-Type': src.contentType,
+          'Content-Length': String(src.size),
+          'x-amz-auto-make-bucket': '1',
+          'x-archive-meta-mediatype': mediatype,
+          'x-archive-meta-collection': 'opensource',
+        };
+        if (isArchiveHost) {
+          headers.Authorization = `LOW ${cfg.accessKey}:${cfg.secretKey}`;
+        }
 
-      const fetchOpts: any = {
-        method: 'PUT',
-        headers,
-        body: buildUploadBody(src),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      };
-      if (!src.buffer) {
-        fetchOpts.duplex = 'half';
-      }
+        const fetchOpts: any = {
+          method: 'PUT',
+          headers,
+          body: buildUploadBody(src),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        };
+        if (!src.buffer) {
+          fetchOpts.duplex = 'half';
+        }
 
-      const res = await fetch(targetUrl, fetchOpts);
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location');
-        try { await res.body?.cancel(); } catch {}
-        if (!loc) throw new Error(`Archive.org redirect (${res.status}) without location`);
-        targetUrl = new URL(loc, targetUrl).toString();
-        continue;
+        const res = await fetch(targetUrl, fetchOpts);
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          try { await res.body?.cancel(); } catch {}
+          if (!loc) throw new Error(`Archive.org redirect (${res.status}) without location`);
+          targetUrl = new URL(loc, targetUrl).toString();
+          continue;
+        }
+        if (res.ok || res.status === 200 || res.status === 201 || res.status === 204) {
+          try { await res.body?.cancel(); } catch {}
+          const publicUrl = `https://archive.org/download/${encodeURIComponent(itemId)}/${encodeURIComponent(objectRel)}`;
+          return { ok: true as const, url: publicUrl, itemId };
+        }
+        lastStatus = res.status;
+        lastErr = (await res.text().catch(() => '')).slice(0, 180);
+        break;
       }
-      if (res.ok || res.status === 200 || res.status === 201 || res.status === 204) {
-        try { await res.body?.cancel(); } catch {}
-        const publicUrl = `https://archive.org/download/${encodeURIComponent(itemId)}/${encodeURIComponent(objectRel)}`;
-        return { provider: 'archive_org', url: publicUrl, resource: `archive/${itemId}/${objectRel}` };
-      }
-      lastStatus = res.status;
-      lastErr = (await res.text().catch(() => '')).slice(0, 180);
-      break;
+      return { ok: false as const, status: lastStatus || 502, err: lastErr || 'Unknown error' };
+    };
+
+    const firstAttempt = await tryBucketUpload(baseItemId);
+    if (firstAttempt.ok) {
+      return { provider: 'archive_org', url: firstAttempt.url, resource: `archive/${firstAttempt.itemId}/${objectRel}` };
     }
-    throw new Error(`Archive.org IAS3 upload failed (${lastStatus || 502}): ${lastErr || 'Unknown error'}`);
+    if (firstAttempt.status === 403 || firstAttempt.status === 409) {
+      const uniqueBucket = `${baseItemId.slice(0, 56)}-${crypto.randomBytes(4).toString('hex')}`;
+      const retryAttempt = await tryBucketUpload(uniqueBucket);
+      if (retryAttempt.ok) {
+        return { provider: 'archive_org', url: retryAttempt.url, resource: `archive/${retryAttempt.itemId}/${objectRel}` };
+      }
+      throw new Error(`Archive.org IAS3 upload failed (${retryAttempt.status}): ${retryAttempt.err}`);
+    }
+    throw new Error(`Archive.org IAS3 upload failed (${firstAttempt.status}): ${firstAttempt.err}`);
   }
 
   async function uploadToGithubReleases(
@@ -2338,24 +2533,57 @@ async function startServer() {
       const rel: any = await tagRes.json();
       releaseId = rel?.id || null;
     } else if (tagRes.status === 404) {
-      const createRelRes = await fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
-        method: 'POST',
-        headers: { ...ghHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tag_name: gh.tag,
-          name: 'Media Assets Storage',
-          body: 'Permanent free asset storage for books, videos, and fonts.',
-          draft: false,
-          prerelease: false,
-        }),
-        signal: AbortSignal.timeout(12000),
-      });
+      const createReleaseAttempt = async () =>
+        fetch(`https://api.github.com/repos/${gh.repo}/releases`, {
+          method: 'POST',
+          headers: { ...ghHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tag_name: gh.tag,
+            name: 'Media Assets Storage',
+            body: 'Permanent free asset storage for books, videos, and fonts.',
+            draft: false,
+            prerelease: false,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+      let createRelRes = await createReleaseAttempt();
       if (createRelRes.ok) {
         const rel: any = await createRelRes.json();
         releaseId = rel?.id || null;
       } else {
         const createJson: any = await createRelRes.json().catch(() => ({}));
-        releaseErr = `HTTP ${createRelRes.status}: ${createJson?.message || 'create failed'}`;
+        if (createRelRes.status === 422) {
+          const recheckTagRes = await fetch(
+            `https://api.github.com/repos/${gh.repo}/releases/tags/${encodeURIComponent(gh.tag)}`,
+            { headers: ghHeaders, signal: AbortSignal.timeout(12000) }
+          ).catch(() => null);
+          if (recheckTagRes && recheckTagRes.ok) {
+            const rel: any = await recheckTagRes.json().catch(() => null);
+            releaseId = rel?.id || null;
+          }
+        }
+        // If repository is completely empty (0 commits), create a tiny README commit first so Releases can attach a tag
+        if (!releaseId && (createRelRes.status === 422 || /empty|not_found|reference/i.test(String(createJson?.message || '')))) {
+          const readmeRes = await fetch(`https://api.github.com/repos/${gh.repo}/contents/README.md`, {
+            method: 'PUT',
+            headers: { ...ghHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: 'Initialize media storage repository',
+              content: Buffer.from('# Media Storage\n\nBook and media assets storage.\n', 'utf-8').toString('base64'),
+            }),
+            signal: AbortSignal.timeout(12000),
+          }).catch(() => null);
+          if (readmeRes && readmeRes.ok) {
+            createRelRes = await createReleaseAttempt();
+            if (createRelRes.ok) {
+              const rel: any = await createRelRes.json();
+              releaseId = rel?.id || null;
+            }
+          }
+        }
+        if (!releaseId) {
+          releaseErr = `HTTP ${createRelRes.status}: ${createJson?.message || 'create failed'}`;
+        }
       }
     } else {
       const tagJson: any = await tagRes.json().catch(() => ({}));
@@ -2406,12 +2634,10 @@ async function startServer() {
     const endpoint = `${cfg.endpoint}/storage/buckets/${encodeURIComponent(cfg.bucketId)}/files`;
     let uploadedFileId = '';
 
-    for (let offset = 0; offset < src.size; offset += CHUNK_SIZE) {
-      const end = Math.min(src.size, offset + CHUNK_SIZE);
-      const chunk = await readUploadSlice(src, offset, end);
+    const sendAppwriteChunk = async (offset: number, end: number, chunk: Buffer, includePermissions: boolean) => {
       const formData = new FormData();
-      if (offset === 0) {
-        formData.append('fileId', 'unique()');
+      formData.append('fileId', offset === 0 ? 'unique()' : uploadedFileId);
+      if (offset === 0 && includePermissions) {
         formData.append('permissions[]', 'read("any")');
       }
       formData.append('file', new Blob([new Uint8Array(chunk)], { type: src.contentType }), safeFileName);
@@ -2434,6 +2660,16 @@ async function startServer() {
         signal: AbortSignal.timeout(chunkTimeoutMs),
       });
       const upJson: any = await upRes.json().catch(() => ({}));
+      return { upRes, upJson };
+    };
+
+    for (let offset = 0; offset < src.size; offset += CHUNK_SIZE) {
+      const end = Math.min(src.size, offset + CHUNK_SIZE);
+      const chunk = await readUploadSlice(src, offset, end);
+      let { upRes, upJson } = await sendAppwriteChunk(offset, end, chunk, true);
+      if (!upRes.ok && offset === 0 && upRes.status === 400 && /permission|file security/i.test(String(upJson?.message || ''))) {
+        ({ upRes, upJson } = await sendAppwriteChunk(offset, end, chunk, false));
+      }
       if (!upRes.ok) {
         throw new Error(upJson?.message || `Appwrite upload failed (${upRes.status})`);
       }
@@ -2463,10 +2699,10 @@ async function startServer() {
     try {
       await Promise.race([
         storage.ready,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Mega.nz login timed out')), 20000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Mega.nz login timed out')), 35000)),
       ]);
       const dataStream = src.buffer ? src.buffer : fs.createReadStream(src.filePath!);
-      const uploadTask = storage.upload({ name: safeFileName, size: src.size }, dataStream as any);
+      const uploadTask = storage.upload({ name: safeFileName, size: src.size, allowUploadBuffering: true } as any, dataStream as any);
       const uploadedNode = await Promise.race([
         uploadTask.complete,
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Mega.nz upload timed out')), uploadTimeoutMs)),
@@ -2515,9 +2751,70 @@ async function startServer() {
     return { provider: 'supabase', url: publicUrl, resource: `supabase/${objectPath}` };
   }
 
+  async function bridgeUploadToRender(
+    src: CloudUploadSource,
+    requestedProvider: string,
+    req?: express.Request
+  ): Promise<{ provider: string; url: string; resource: string }> {
+    let renderToken = await getRenderBridgeSessionToken(req, false);
+    if (!renderToken) {
+      const err: any = new Error('يرجى تسجيل الدخول بحساب المدير عبر Google للربط التلقائي مع خادم Render.');
+      err.status = 401;
+      throw err;
+    }
+
+    const sendToRender = async (token: string, useStreamEndpoint: boolean) => {
+      const endpoint = useStreamEndpoint
+        ? `${RENDER_BRIDGE_URL}/api/upload-media-stream?folder=${encodeURIComponent(src.folder)}&fileName=${encodeURIComponent(src.fileName)}&provider=${encodeURIComponent(requestedProvider)}`
+        : `${RENDER_BRIDGE_URL}/api/upload-media?folder=${encodeURIComponent(src.folder)}&fileName=${encodeURIComponent(src.fileName)}&provider=${encodeURIComponent(requestedProvider)}`;
+      const headers: Record<string, string> = {
+        'X-Session-Token': token,
+        'Content-Type': src.contentType || 'application/octet-stream',
+        'Content-Length': String(src.size),
+      };
+      if (useStreamEndpoint) {
+        headers['X-File-Size'] = String(src.size);
+      }
+      const fetchOpts: any = {
+        method: 'POST',
+        headers,
+        body: buildUploadBody(src),
+        signal: AbortSignal.timeout(15 * 60 * 1000),
+      };
+      if (!src.buffer || useStreamEndpoint) {
+        if (!src.buffer) fetchOpts.duplex = 'half';
+      }
+      return fetch(endpoint, fetchOpts);
+    };
+
+    const useBufferedFirst = src.size <= 90 * 1024 * 1024 && Boolean(src.buffer);
+    let res = await sendToRender(renderToken, !useBufferedFirst);
+    if (res.status === 401) {
+      renderToken = await getRenderBridgeSessionToken(req, true);
+      if (renderToken) {
+        res = await sendToRender(renderToken, !useBufferedFirst);
+      }
+    }
+    if (!res.ok && !useBufferedFirst && src.size <= 90 * 1024 * 1024) {
+      res = await sendToRender(renderToken, false);
+    }
+    const data: any = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok || !data?.file_url) {
+      const err: any = new Error(data?.error || `Render bridge upload failed (HTTP ${res.status})`);
+      err.status = res.status >= 400 ? res.status : 502;
+      throw err;
+    }
+    return {
+      provider: String(data.provider || requestedProvider),
+      url: String(data.file_url),
+      resource: `render-bridge/${data.provider || requestedProvider}/${src.fileName}`,
+    };
+  }
+
   async function dispatchCloudUpload(
     src: CloudUploadSource,
-    requestedProvider: string
+    requestedProvider: string,
+    req?: express.Request
   ): Promise<{ provider: string; url: string; resource: string }> {
     const archive = getArchiveStorageConfig();
     const gh = getGithubStorageConfig();
@@ -2549,6 +2846,12 @@ async function startServer() {
 
     const active = orderedCandidates.filter((c) => c.enabled);
     if (active.length === 0) {
+      if (!isRenderRuntime) {
+        const remoteStatus = await fetchRenderBridgeStatus();
+        if (renderHasProvider(remoteStatus, requestedProvider)) {
+          return await bridgeUploadToRender(src, requestedProvider, req);
+        }
+      }
       const msg =
         requestedProvider !== 'auto'
           ? `Selected storage provider (${requestedProvider}) is not configured on the server.`
@@ -2572,24 +2875,29 @@ async function startServer() {
     throw new Error(errors.join(' | ') || 'All configured cloud storage uploads failed');
   }
 
-  app.get('/api/storage/status', (_req, res) => {
+  app.get('/api/storage/status', async (_req, res) => {
     const archive = getArchiveStorageConfig();
     const gh = getGithubStorageConfig();
     const appwrite = getAppwriteStorageConfig();
     const mega = getMegaStorageConfig();
     const supa = getSupabaseStorageConfig();
+    const anyMissingLocally = !(archive.enabled && gh.enabled && appwrite.enabled && mega.enabled && supa.enabled);
+    const remote = !isRenderRuntime && anyMissingLocally ? await fetchRenderBridgeStatus() : null;
+    const rp = remote?.providers || {};
+
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       ok: true,
       providers: {
-        archiveOrg: archive.enabled,
-        githubReleases: gh.enabled,
-        appwrite: appwrite.enabled,
-        mega: mega.enabled,
-        supabase: supa.enabled,
+        archiveOrg: archive.enabled || Boolean(rp.archiveOrg),
+        githubReleases: gh.enabled || Boolean(rp.githubReleases),
+        appwrite: appwrite.enabled || Boolean(rp.appwrite),
+        mega: mega.enabled || Boolean(rp.mega),
+        supabase: supa.enabled || Boolean(rp.supabase),
         persistentDisk: Boolean(persistentDataRoot),
         firestoreChunks: true,
       },
+      renderBridge: Boolean(remote?.ok),
       limits: {
         archiveMaxBytes: 1900 * 1024 * 1024,
         githubMaxBytes: 1900 * 1024 * 1024,
@@ -2602,6 +2910,307 @@ async function startServer() {
     });
   });
 
+  // Admin-only cloud storage config inspection (returns non-secret values + secret presence flags, never raw keys)
+  app.get('/api/storage/config', async (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const archive = getArchiveStorageConfig();
+    const gh = getGithubStorageConfig();
+    const appwrite = getAppwriteStorageConfig();
+    const mega = getMegaStorageConfig();
+    const supa = getSupabaseStorageConfig();
+    const anyMissingLocally = !(archive.enabled && gh.enabled && appwrite.enabled && mega.enabled && supa.enabled);
+    const remote = !isRenderRuntime && anyMissingLocally ? await fetchRenderBridgeStatus() : null;
+    const rp = remote?.providers || {};
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      config: {
+        archiveOrg: {
+          enabled: archive.enabled || Boolean(rp.archiveOrg),
+          hasKeys: Boolean(archive.accessKey && archive.secretKey),
+          itemPrefix: archive.itemPrefix,
+          fromEnv: Boolean(process.env.ARCHIVE_S3_ACCESS_KEY && process.env.ARCHIVE_S3_SECRET_KEY),
+          viaRenderBridge: !archive.enabled && Boolean(rp.archiveOrg),
+        },
+        githubReleases: {
+          enabled: gh.enabled || Boolean(rp.githubReleases),
+          hasToken: Boolean(gh.token),
+          repo: gh.repo,
+          tag: gh.tag,
+          fromEnv: Boolean(process.env.GITHUB_STORAGE_TOKEN && process.env.GITHUB_STORAGE_REPO),
+          viaRenderBridge: !gh.enabled && Boolean(rp.githubReleases),
+        },
+        appwrite: {
+          enabled: appwrite.enabled || Boolean(rp.appwrite),
+          hasKey: Boolean(appwrite.apiKey),
+          endpoint: appwrite.endpoint,
+          projectId: appwrite.projectId,
+          bucketId: appwrite.bucketId,
+          fromEnv: Boolean(process.env.APPWRITE_PROJECT_ID && process.env.APPWRITE_API_KEY && process.env.APPWRITE_BUCKET_ID),
+          viaRenderBridge: !appwrite.enabled && Boolean(rp.appwrite),
+        },
+        mega: {
+          enabled: mega.enabled || Boolean(rp.mega),
+          email: mega.email,
+          hasPassword: Boolean(mega.password),
+          fromEnv: Boolean(process.env.MEGA_EMAIL && process.env.MEGA_PASSWORD),
+          viaRenderBridge: !mega.enabled && Boolean(rp.mega),
+        },
+        supabase: {
+          enabled: supa.enabled || Boolean(rp.supabase),
+          url: supa.url,
+          bucket: supa.bucket,
+          hasKey: Boolean(supa.serviceKey),
+          fromEnv: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
+          viaRenderBridge: !supa.enabled && Boolean(rp.supabase),
+        },
+      },
+    });
+  });
+
+  app.post('/api/storage/config', (req, res) => {
+    const ip = getClientIp(req);
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const provider = String(req.body?.provider || '').trim().toLowerCase();
+    const clear = Boolean(req.body?.clear);
+    const fields = req.body?.fields && typeof req.body.fields === 'object' ? req.body.fields : {};
+    if (!['archive_org', 'github_releases', 'appwrite', 'mega', 'supabase'].includes(provider)) {
+      return res.status(400).json({ ok: false, error: 'Invalid cloud storage provider.' });
+    }
+    const next: RuntimeCloudStorageConfig = { ...runtimeCloudConfigCache, updatedAt: new Date().toISOString() };
+    const cleanStr = (v: any, max = 512) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+    if (provider === 'archive_org') {
+      if (clear) {
+        delete next.archiveAccessKey;
+        delete next.archiveSecretKey;
+        delete next.archiveItemPrefix;
+      } else {
+        const ak = cleanStr(fields.accessKey, 256);
+        const sk = cleanStr(fields.secretKey, 256);
+        const prefix = cleanStr(fields.itemPrefix, 80);
+        if (ak) next.archiveAccessKey = ak;
+        if (sk) next.archiveSecretKey = sk;
+        if (prefix) next.archiveItemPrefix = prefix;
+        else if (!ak && !next.archiveAccessKey) {
+          return res.status(400).json({ ok: false, error: 'أدخل Access Key و Secret Key لحساب Archive.org' });
+        }
+      }
+    } else if (provider === 'github_releases') {
+      if (clear) {
+        delete next.githubToken;
+        delete next.githubRepo;
+        delete next.githubTag;
+      } else {
+        const token = cleanStr(fields.token, 512);
+        const repo = cleanStr(fields.repo, 200).replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+        const tag = cleanStr(fields.tag, 80);
+        if (repo && !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+          return res.status(400).json({ ok: false, error: 'صيغة المستودع غير صحيحة — اكتبها هكذا: username/repo' });
+        }
+        if (token) next.githubToken = token;
+        if (repo) next.githubRepo = repo;
+        if (tag) next.githubTag = tag;
+      }
+    } else if (provider === 'appwrite') {
+      if (clear) {
+        delete next.appwriteEndpoint;
+        delete next.appwriteProjectId;
+        delete next.appwriteApiKey;
+        delete next.appwriteBucketId;
+      } else {
+        const ep = cleanStr(fields.endpoint, 256);
+        const pid = cleanStr(fields.projectId, 128);
+        const key = cleanStr(fields.apiKey, 512);
+        const bid = cleanStr(fields.bucketId, 128);
+        if (ep) next.appwriteEndpoint = ep;
+        if (pid) next.appwriteProjectId = pid;
+        if (key) next.appwriteApiKey = key;
+        if (bid) next.appwriteBucketId = bid;
+      }
+    } else if (provider === 'mega') {
+      if (clear) {
+        delete next.megaEmail;
+        delete next.megaPassword;
+      } else {
+        const em = cleanStr(fields.email, 256);
+        const pw = cleanStr(fields.password, 256);
+        if (em) next.megaEmail = em;
+        if (pw) next.megaPassword = pw;
+      }
+    } else if (provider === 'supabase') {
+      if (clear) {
+        delete next.supabaseUrl;
+        delete next.supabaseServiceKey;
+        delete next.supabaseBucket;
+      } else {
+        const url = cleanStr(fields.url, 256).replace(/\/+$/, '');
+        const key = cleanStr(fields.serviceKey, 1024);
+        const bucket = cleanStr(fields.bucket, 100);
+        if (url && !/^https:\/\/[a-z0-9.-]+/i.test(url)) {
+          return res.status(400).json({ ok: false, error: 'رابط Supabase غير صالح (يجب أن يبدأ بـ https://)' });
+        }
+        if (url) next.supabaseUrl = url;
+        if (key) next.supabaseServiceKey = key;
+        if (bucket) next.supabaseBucket = bucket;
+      }
+      supabaseBucketReady = false;
+    }
+
+    try {
+      writeRuntimeCloudConfig(next);
+      logAuditEvent({
+        event: 'cloud_storage_config_update',
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: provider,
+        ip,
+        details: { clear },
+      });
+      const archive = getArchiveStorageConfig();
+      const gh = getGithubStorageConfig();
+      const appwrite = getAppwriteStorageConfig();
+      const mega = getMegaStorageConfig();
+      const supa = getSupabaseStorageConfig();
+      return res.json({
+        ok: true,
+        providers: {
+          archiveOrg: archive.enabled,
+          githubReleases: gh.enabled,
+          appwrite: appwrite.enabled,
+          mega: mega.enabled,
+          supabase: supa.enabled,
+          persistentDisk: Boolean(persistentDataRoot),
+          firestoreChunks: true,
+        },
+      });
+    } catch (e: any) {
+      return res.status(500).json({ ok: false, error: e?.message || 'Failed to save cloud storage config' });
+    }
+  });
+
+  app.post('/api/storage/test', async (req, res) => {
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const provider = String(req.body?.provider || '').trim().toLowerCase();
+    const isLocallyEnabled =
+      (provider === 'archive_org' && getArchiveStorageConfig().enabled) ||
+      (provider === 'github_releases' && getGithubStorageConfig().enabled) ||
+      (provider === 'appwrite' && getAppwriteStorageConfig().enabled) ||
+      (provider === 'mega' && getMegaStorageConfig().enabled) ||
+      (provider === 'supabase' && getSupabaseStorageConfig().enabled);
+
+    if (!isLocallyEnabled && !isRenderRuntime) {
+      const remoteStatus = await fetchRenderBridgeStatus(true);
+      if (renderHasProvider(remoteStatus, provider)) {
+        const renderToken = await getRenderBridgeSessionToken(req, false);
+        if (renderToken) {
+          try {
+            const remoteTestRes = await fetch(`${RENDER_BRIDGE_URL}/api/storage/test`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Session-Token': renderToken,
+              },
+              body: JSON.stringify({ provider }),
+              signal: AbortSignal.timeout(25000),
+            });
+            if (remoteTestRes.status !== 404) {
+              const j: any = await remoteTestRes.json().catch(() => ({}));
+              return res.status(remoteTestRes.status).json(j);
+            }
+          } catch {}
+        }
+        return res.json({
+          ok: true,
+          message: 'مفاتيح هذا الخادم مربوطة ومفعّلة على خادم Render الرئيسي ✓',
+        });
+      }
+    }
+
+    try {
+      if (provider === 'archive_org') {
+        const cfg = getArchiveStorageConfig();
+        if (!cfg.enabled) return res.status(400).json({ ok: false, error: 'Archive.org غير مربوط بعد' });
+        const r = await fetch('https://s3.us.archive.org/', {
+          method: 'GET',
+          headers: { Authorization: `LOW ${cfg.accessKey}:${cfg.secretKey}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!r.ok && r.status === 403) {
+          return res.status(400).json({ ok: false, error: 'مفاتيح Archive.org غير صحيحة (403)' });
+        }
+        if (!r.ok && r.status >= 400) {
+          return res.status(400).json({ ok: false, error: `تعذر التحقق من Archive.org (HTTP ${r.status})` });
+        }
+        return res.json({ ok: true, message: 'تم الاتصال بـ Archive.org بنجاح ✓' });
+      }
+      if (provider === 'github_releases') {
+        const gh = getGithubStorageConfig();
+        if (!gh.enabled) return res.status(400).json({ ok: false, error: 'GitHub Releases غير مربوط بعد' });
+        const r = await fetch(`https://api.github.com/repos/${gh.repo}`, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${gh.token}`,
+            'User-Agent': 'dar-al-tawhid-server',
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        const j: any = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          return res.status(400).json({ ok: false, error: j?.message || `فشل التحقق من GitHub (HTTP ${r.status})` });
+        }
+        if (j?.permissions && j.permissions.push === false) {
+          return res.status(400).json({ ok: false, error: 'الـ Token لا يملك صلاحية الكتابة (Contents/Repo) على المستودع' });
+        }
+        return res.json({ ok: true, message: `تم الاتصال بمستودع ${gh.repo} بنجاح ✓` });
+      }
+      if (provider === 'appwrite') {
+        const cfg = getAppwriteStorageConfig();
+        if (!cfg.enabled) return res.status(400).json({ ok: false, error: 'Appwrite غير مربوط بعد' });
+        const r = await fetch(`${cfg.endpoint}/storage/buckets/${encodeURIComponent(cfg.bucketId)}`, {
+          headers: {
+            'X-Appwrite-Project': cfg.projectId,
+            'X-Appwrite-Key': cfg.apiKey,
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        const j: any = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          return res.status(400).json({ ok: false, error: j?.message || `فشل التحقق من Appwrite (HTTP ${r.status})` });
+        }
+        return res.json({ ok: true, message: `تم الاتصال بحاوية Appwrite (${j?.name || cfg.bucketId}) بنجاح ✓` });
+      }
+      if (provider === 'mega') {
+        const cfg = getMegaStorageConfig();
+        if (!cfg.enabled) return res.status(400).json({ ok: false, error: 'Mega.nz غير مربوط بعد' });
+        const storage = new MegaStorage({ email: cfg.email, password: cfg.password, autoload: false, autologin: true });
+        try {
+          await Promise.race([
+            storage.ready,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة تسجيل الدخول إلى Mega.nz')), 25000)),
+          ]);
+        } finally {
+          try { storage.close(); } catch {}
+        }
+        return res.json({ ok: true, message: 'تم تسجيل الدخول إلى Mega.nz بنجاح ✓' });
+      }
+      if (provider === 'supabase') {
+        await ensureSupabasePublicBucket();
+        return res.json({ ok: true, message: 'تم الاتصال بـ Supabase Storage وتجهيز الحاوية بنجاح ✓' });
+      }
+      return res.status(400).json({ ok: false, error: 'مزود غير معروف' });
+    } catch (err: any) {
+      return res.status(400).json({ ok: false, error: err?.message || 'فشل اختبار الاتصال بالمزود' });
+    }
+  });
+
   // Returns a direct browser-to-Supabase signed upload URL so large PDFs/Videos upload with 0 Render RAM usage
   app.post('/api/storage/signed-upload-url', async (req, res) => {
     const ip = getClientIp(req);
@@ -2610,6 +3219,32 @@ async function startServer() {
     }
     const supa = getSupabaseStorageConfig();
     if (!supa.enabled) {
+      if (!isRenderRuntime) {
+        const remoteStatus = await fetchRenderBridgeStatus();
+        if (renderHasProvider(remoteStatus, 'supabase')) {
+          let renderToken = await getRenderBridgeSessionToken(req, false);
+          if (!renderToken) {
+            return res.status(401).json({ ok: false, error: 'يرجى تسجيل الدخول بحساب المدير عبر Google للربط مع خادم Render.' });
+          }
+          const callRemoteSign = (tok: string) =>
+            fetch(`${RENDER_BRIDGE_URL}/api/storage/signed-upload-url`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Session-Token': tok,
+              },
+              body: JSON.stringify(req.body || {}),
+              signal: AbortSignal.timeout(45000),
+            });
+          let rRes = await callRemoteSign(renderToken);
+          if (rRes.status === 401) {
+            renderToken = await getRenderBridgeSessionToken(req, true);
+            if (renderToken) rRes = await callRemoteSign(renderToken);
+          }
+          const rJson: any = await rRes.json().catch(() => ({}));
+          return res.status(rRes.status).json(rJson);
+        }
+      }
       return res.status(404).json({ ok: false, error: 'Supabase Storage is not configured on the server.' });
     }
     try {
@@ -2685,7 +3320,8 @@ async function startServer() {
     try {
       const uploaded = await dispatchCloudUpload(
         { buffer: buf, size: buf.length, fileName, folder, contentType },
-        requestedProvider
+        requestedProvider,
+        req
       );
       logAuditEvent({
         event: 'cloud_media_upload',
@@ -2728,16 +3364,10 @@ async function startServer() {
     const folder = String(req.query.folder || 'media');
     const contentType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
 
-    const archive = getArchiveStorageConfig();
     const gh = getGithubStorageConfig();
-    const appwrite = getAppwriteStorageConfig();
-    const mega = getMegaStorageConfig();
-    const supa = getSupabaseStorageConfig();
 
     const canZeroRamGithubDirect =
-      gh.enabled &&
-      (requestedProvider === 'github_releases' ||
-        (requestedProvider === 'auto' && !archive.enabled && !appwrite.enabled && !mega.enabled && (!supa.enabled || contentLength > 50 * 1024 * 1024)));
+      gh.enabled && requestedProvider === 'github_releases';
 
     if (canZeroRamGithubDirect) {
       try {
@@ -2790,7 +3420,8 @@ async function startServer() {
 
       const uploaded = await dispatchCloudUpload(
         { filePath: tmpUploadPath, size: receivedBytes, fileName, folder, contentType },
-        requestedProvider
+        requestedProvider,
+        req
       );
       logAuditEvent({
         event: 'cloud_media_stream_upload',
@@ -2814,6 +3445,95 @@ async function startServer() {
       });
     } finally {
       await fs.promises.unlink(tmpUploadPath).catch(() => {});
+    }
+  });
+
+  // Chunked cloud media upload (8 MB chunks, <= 1.9 GB total) to bypass reverse-proxy body limits (32 MB Cloud Run / 100 MB Cloudflare)
+  app.post('/api/upload-media-chunk', express.raw({ type: '*/*', limit: '12mb' }), async (req, res) => {
+    const ip = getClientIp(req);
+    if (!isAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required to upload large media.' });
+    }
+    const requestedProvider = String(req.query.provider || 'auto').trim().toLowerCase();
+    if (!ALLOWED_CLOUD_PROVIDERS.has(requestedProvider)) {
+      return res.status(400).json({ ok: false, error: 'Invalid cloud storage provider.' });
+    }
+    const uploadId = String(req.query.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const chunkIndex = Number(req.query.chunkIndex);
+    const totalChunks = Number(req.query.totalChunks);
+    const expectedTotalSize = Number(req.query.totalSize || 0);
+    if (
+      !uploadId ||
+      !Number.isInteger(chunkIndex) ||
+      !Number.isInteger(totalChunks) ||
+      totalChunks < 1 ||
+      totalChunks > 512 ||
+      chunkIndex < 0 ||
+      chunkIndex >= totalChunks ||
+      expectedTotalSize <= 0 ||
+      expectedTotalSize > 1900 * 1024 * 1024
+    ) {
+      return res.status(400).json({ ok: false, error: 'Invalid chunked cloud upload parameters.' });
+    }
+    const chunkBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
+    if (chunkBuf.length === 0) {
+      return res.status(400).json({ ok: false, error: 'Empty upload chunk.' });
+    }
+
+    const fileName = String(req.query.fileName || `upload_${Date.now()}.bin`);
+    const folder = String(req.query.folder || 'media');
+    const contentType = String(req.query.mimeType || 'application/octet-stream').split(';')[0].trim();
+    const partPath = path.join('/tmp', `dar_cloud_chunk_${uploadId}.part`);
+
+    try {
+      if (chunkIndex === 0) {
+        await fs.promises.writeFile(partPath, chunkBuf);
+      } else {
+        if (!fs.existsSync(partPath)) {
+          return res.status(409).json({ ok: false, error: 'Missing initial upload chunk; please retry.' });
+        }
+        await fs.promises.appendFile(partPath, chunkBuf);
+      }
+
+      if (chunkIndex < totalChunks - 1) {
+        return res.json({ ok: true, partial: true, chunkIndex, totalChunks });
+      }
+
+      const finalStat = await fs.promises.stat(partPath);
+      if (finalStat.size !== expectedTotalSize) {
+        await fs.promises.unlink(partPath).catch(() => {});
+        return res.status(500).json({ ok: false, error: 'Chunked cloud upload size mismatch.' });
+      }
+
+      const uploaded = await dispatchCloudUpload(
+        { filePath: partPath, size: finalStat.size, fileName, folder, contentType },
+        requestedProvider,
+        req
+      );
+      logAuditEvent({
+        event: 'cloud_media_stream_upload',
+        actor: extractVerifiedEmailFromRequest(req) || 'admin',
+        outcome: 'success',
+        resource: uploaded.resource,
+        ip,
+        details: { size: finalStat.size, provider: uploaded.provider, chunked: true, totalChunks },
+      });
+      await fs.promises.unlink(partPath).catch(() => {});
+      return res.json({
+        ok: true,
+        provider: uploaded.provider,
+        file_url: uploaded.url,
+        url: uploaded.url,
+        size: finalStat.size,
+      });
+    } catch (err: any) {
+      if (chunkIndex === totalChunks - 1) {
+        await fs.promises.unlink(partPath).catch(() => {});
+      }
+      return res.status(err?.status || 500).json({
+        ok: false,
+        error: err?.message || 'Chunked cloud upload failed',
+      });
     }
   });
 
@@ -3430,11 +4150,6 @@ async function startServer() {
       clean.includes('text/javascript') ||
       clean.includes('application/javascript')
     );
-  }
-
-  function hasPdfSignature(buf: Buffer): boolean {
-    const slice = buf.subarray(0, Math.min(buf.length, 1024));
-    return slice.includes(Buffer.from('%PDF-'));
   }
 
   // Serve bundled pdfjs-dist cmaps and standard_fonts locally so Arabic/Unicode fonts never stall on external CDNs

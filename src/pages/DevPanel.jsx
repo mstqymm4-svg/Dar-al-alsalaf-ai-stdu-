@@ -240,11 +240,19 @@ export default function DevPanel() {
       }
     };
     const onOk = () => setCloudSaveWarning("");
+    const onOpenTab = (e) => {
+      const targetTab = String(e?.detail?.tab || "").trim();
+      if (targetTab && TAB_DEFS.some((d) => d.id === targetTab)) {
+        setActiveTab(targetTab);
+      }
+    };
     window.addEventListener("dau_cloud_save_warning", onWarn);
     window.addEventListener("dau_cloud_save_ok", onOk);
+    window.addEventListener("dau_open_dev_tab", onOpenTab);
     return () => {
       window.removeEventListener("dau_cloud_save_warning", onWarn);
       window.removeEventListener("dau_cloud_save_ok", onOk);
+      window.removeEventListener("dau_open_dev_tab", onOpenTab);
     };
   }, []);
 

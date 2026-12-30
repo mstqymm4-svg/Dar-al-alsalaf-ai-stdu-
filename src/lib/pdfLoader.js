@@ -467,8 +467,8 @@ export async function loadPdfDocument(rawUrl, _metadata = {}) {
     activeDocuments.delete(url);
   }
 
-  // Dedupe concurrent in-flight loads of the exact same URL
-  if (url && inFlightDocumentLoads.has(url)) {
+  // Dedupe concurrent in-flight loads of the exact same URL (bypass on explicit user retry)
+  if (url && !_metadata?.forceRetry && inFlightDocumentLoads.has(url)) {
     return inFlightDocumentLoads.get(url);
   }
 
@@ -629,7 +629,8 @@ async function _loadPdfDocumentInternal(url, _metadata = {}) {
     if (!loadingTask) {
       const cloudBuffer = await fetchFirestorePdfBuffer(url, undefined, _metadata, {
         skipIdbCheck: true,
-        skipDiskCheck: Boolean(fileId),
+        skipDiskCheck: Boolean(fileId) && !_metadata?.forceRetry,
+        forceRetry: Boolean(_metadata?.forceRetry),
       });
       loadedRawBuffer = cloudBuffer.slice(0);
       loadingTask = pdfjsLib.getDocument({

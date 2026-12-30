@@ -226,10 +226,12 @@ export default function ProBookViewer({
 
   // PDF Document state
   const [pdfDoc, setPdfDoc] = useState(null);
-  const [totalPages, setTotalPages] = useState(
-    book?.pages_count || book?.page_count || 0
-  );
-  const [currentPage, setCurrentPage] = useState(initialPage || 1);
+  const initialTotalPages = book?.pages_count || book?.page_count || 0;
+  const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [currentPage, setCurrentPage] = useState(() => {
+    const p = Math.max(1, Number(initialPage) || 1);
+    return initialTotalPages > 0 ? Math.min(p, initialTotalPages) : p;
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const parsedInitialOutline = useMemo(
@@ -411,7 +413,7 @@ export default function ProBookViewer({
   }, [bookId]);
 
   // Load PDF Document
-  const initPdf = useCallback(async () => {
+  const initPdf = useCallback(async (forceRetry = false) => {
     if (!pdfUrl && !bookId) {
       setError(t.noPdf || "لا يتوفر رابط ملف PDF لهذا الكتاب.");
       setLoading(false);
@@ -423,6 +425,7 @@ export default function ProBookViewer({
       const doc = await loadPdfDocument(pdfUrl, {
         bookId,
         title: effectiveBook?.title,
+        forceRetry: forceRetry === true,
       });
       setPdfDoc(doc);
       const count =
@@ -1227,7 +1230,7 @@ export default function ProBookViewer({
             <h2 className="font-bold text-sm">{error}</h2>
             <button
               type="button"
-              onClick={initPdf}
+              onClick={() => initPdf(true)}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />

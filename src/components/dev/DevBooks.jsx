@@ -52,11 +52,15 @@ export default function DevBooks() {
     ? (() => { try { return JSON.parse(getSetting("categories")); } catch(e) { return DEFAULT_CATS; } })()
     : DEFAULT_CATS;
 
-  useEffect(() => {
-    loadBooks();
-    getCloudStorageStatus().then((st) => {
+  const refreshCloudProviders = () => {
+    getCloudStorageStatus(true).then((st) => {
       if (st?.providers) setCloudProviders(st.providers);
     }).catch(() => {});
+  };
+
+  useEffect(() => {
+    loadBooks();
+    refreshCloudProviders();
   }, []);
 
   const loadBooks = async () => {
@@ -86,9 +90,10 @@ export default function DevBooks() {
     return [];
   };
 
-  const openAdd = () => { setForm(emptyForm); setEditBook(null); setShowAdd(true); };
+  const openAdd = () => { setForm(emptyForm); setEditBook(null); refreshCloudProviders(); setShowAdd(true); };
   const openEdit = (book) => {
     setEditBook(book);
+    refreshCloudProviders();
     const realToc = parseTocList(book.toc);
     setForm({ title:book.title||"", author:book.author||"", category:book.category||"القرآن وعلومه", description:book.description||"", cover_image:book.cover_image||"", pages_count:book.pages_count||"", language:book.language||"العربية", pdf_url:book.pdf_url||"", toc:realToc, is_featured:book.is_featured||false, rating:book.rating||0, status:book.status||"published" });
     setShowAdd(true);
@@ -215,6 +220,7 @@ export default function DevBooks() {
       // 1. Upload & cache the file immediately so form.pdf_url is set right away (<200ms)
       const uploadRes = await appClient.integrations.Core.UploadFile({
         file,
+        forcePdf: isPdf,
         provider: isPdf ? uploadProvider : "auto",
         onProgress: isPdf
           ? ({ percent, speedText }) => {
@@ -534,31 +540,45 @@ export default function DevBooks() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-xs text-muted-foreground">مزود التخزين السحابي للرفع:</Label>
-                <select
-                  value={uploadProvider}
-                  onChange={(e) => setUploadProvider(e.target.value)}
-                  disabled={pdfUploading}
-                  className="h-7 rounded-lg border border-input bg-background text-foreground px-2 text-xs"
-                >
-                  <option value="auto">تلقائي (الأفضل مجاناً)</option>
-                  <option value="archive_org">
-                    Archive.org — غير محدود {cloudProviders.archiveOrg ? "✓" : ""}
-                  </option>
-                  <option value="github_releases">
-                    GitHub Releases — حتى 1.9 جيجا {cloudProviders.githubReleases ? "✓" : ""}
-                  </option>
-                  <option value="appwrite">
-                    Appwrite Cloud — 2 جيجابايت {cloudProviders.appwrite ? "✓" : ""}
-                  </option>
-                  <option value="mega">
-                    Mega.nz — 20 جيجابايت {cloudProviders.mega ? "✓" : ""}
-                  </option>
-                  <option value="supabase">
-                    Supabase Storage — 1 جيجابايت {cloudProviders.supabase ? "✓" : ""}
-                  </option>
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={uploadProvider}
+                    onChange={(e) => setUploadProvider(e.target.value)}
+                    disabled={pdfUploading}
+                    className="h-7 rounded-lg border border-input bg-background text-foreground px-2 text-xs"
+                  >
+                    <option value="auto">تلقائي (الأفضل مجاناً ✓)</option>
+                    <option value="archive_org">
+                      Archive.org — غير محدود {cloudProviders.archiveOrg ? "✓" : "(غير مربوط)"}
+                    </option>
+                    <option value="github_releases">
+                      GitHub Releases — حتى 1.9 جيجا {cloudProviders.githubReleases ? "✓" : "(غير مربوط)"}
+                    </option>
+                    <option value="appwrite">
+                      Appwrite Cloud — 2 جيجابايت {cloudProviders.appwrite ? "✓" : "(غير مربوط)"}
+                    </option>
+                    <option value="mega">
+                      Mega.nz — 20 جيجابايت {cloudProviders.mega ? "✓" : "(غير مربوط)"}
+                    </option>
+                    <option value="supabase">
+                      Supabase Storage — 1 جيجابايت {cloudProviders.supabase ? "✓" : "(غير مربوط)"}
+                    </option>
+                  </select>
+                  {!(cloudProviders.archiveOrg || cloudProviders.githubReleases || cloudProviders.appwrite || cloudProviders.mega || cloudProviders.supabase) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAdd(false);
+                        window.dispatchEvent(new CustomEvent("dau_open_dev_tab", { detail: { tab: "storage" } }));
+                      }}
+                      className="h-7 px-2 rounded-lg border border-primary/40 bg-primary/10 text-primary text-[11px] font-bold hover:bg-primary/20 transition-colors shrink-0"
+                    >
+                      ربط الخوادم
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="flex gap-2 items-center">
                 <Input

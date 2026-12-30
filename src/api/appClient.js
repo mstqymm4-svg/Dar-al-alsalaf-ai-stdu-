@@ -3058,35 +3058,45 @@ async function exchangeFirebaseTokenForServerSession(fbUser, force = false) {
     if (!force && existing && _lastExchangedUid === fbUser.uid) {
       return existing;
     }
-    const idToken = await fbUser.getIdToken();
+    const idToken = await fbUser.getIdToken(Boolean(force));
     if (!idToken) return "";
     for (const url of getApiCandidateUrls("/api/auth/exchange-firebase-token")) {
-      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({ idToken }),
-          signal: controller ? controller.signal : undefined,
-        });
-        if (timer) clearTimeout(timer);
-        if (!res.ok) continue;
-        const ct = (res.headers.get("content-type") || "").toLowerCase();
-        if (!ct.includes("application/json")) continue;
-        const data = await res.json().catch(() => null);
-        if (data?.ok && data?.sessionToken) {
-          _lastExchangedUid = fbUser.uid;
-          try {
-            localStorage.setItem("dau_session_token", data.sessionToken);
-          } catch {}
-          return data.sessionToken;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 25000) : null;
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ idToken }),
+            signal: controller ? controller.signal : undefined,
+          });
+          if (timer) clearTimeout(timer);
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 2500));
+            continue;
+          }
+          if (!res.ok) break;
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (!ct.includes("application/json")) break;
+          const data = await res.json().catch(() => null);
+          if (data?.ok && data?.sessionToken) {
+            _lastExchangedUid = fbUser.uid;
+            try {
+              localStorage.setItem("dau_session_token", data.sessionToken);
+            } catch {}
+            return data.sessionToken;
+          }
+          break;
+        } catch {
+          if (timer) clearTimeout(timer);
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
         }
-      } catch {
-        if (timer) clearTimeout(timer);
       }
     }
   } catch {}
@@ -3361,6 +3371,9 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {},
 
   let snap;
   try {
+    if (options?.forceRetry) {
+      clearReadQuotaExhausted();
+    }
     if (!canAttemptFirestoreRead()) {
       throw new Error("resource-exhausted: local read quota cooldown");
     }
@@ -3382,7 +3395,7 @@ export async function fetchFirestorePdfBuffer(pdfUrl, onProgress, metadata = {},
       }
     } catch {}
     if (isQuotaExceededError(err)) {
-      throw new Error("تعذر العثور على ملف PDF محلياً. يرجى إعادة رفع ملف PDF للكتاب من لوحة المطور ليتم حفظه على الخادم المحلي مجاناً.");
+      throw new Error("ملف الكتاب غير موجود على الخادم حالياً وتجاوزت قراءات قاعدة البيانات الحد المجاني مؤقتاً. أعد المحاولة لاحقاً، أو أعد رفع الكتاب على تخزين سحابي دائم (Supabase أو Archive.org أو GitHub) حتى لا يُمسح عند إعادة التشغيل.");
     }
     throw err;
   }
@@ -3865,7 +3878,13 @@ export async function deleteFirestorePdfChunks(pdfUrl) {
 }
 
 let _lastVerifiedAdminAt = 0;
-async function ensureAdminServerSession(forceRefresh = false) {
+export async function ensureAdminServerSession(forceRefresh = false) {
+  try {
+    if (typeof auth.authStateReady === "function" && !auth.currentUser) {
+      await Promise.race([auth.authStateReady(), new Promise((r) => setTimeout(r, 3000))]);
+    }
+  } catch {}
+
   if (forceRefresh) {
     _lastVerifiedAdminAt = 0;
     if (auth.currentUser?.emailVerified) {
@@ -3900,11 +3919,22 @@ async function ensureAdminServerSession(forceRefresh = false) {
   return Boolean(getAuthHeaders()["X-Session-Token"]);
 }
 
+export async function getAdminUploadHeaders(extraHeaders = {}) {
+  const hdrs = getAuthHeaders(extraHeaders);
+  try {
+    if (auth.currentUser?.emailVerified && typeof auth.currentUser.getIdToken === "function") {
+      const idToken = await auth.currentUser.getIdToken(false).catch(() => "");
+      if (idToken) hdrs["X-Firebase-Id-Token"] = idToken;
+    }
+  } catch {}
+  return hdrs;
+}
+
 async function requestSupabaseSignedUploadUrl(folder, fileName, contentType) {
   const requestSignedUrl = async () =>
     fetch(apiUrl("/api/storage/signed-upload-url"), {
       method: "POST",
-      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+      headers: await getAdminUploadHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         folder,
         fileName: fileName || `${folder}_${Date.now()}`,
@@ -3984,6 +4014,14 @@ const CLOUD_PROVIDER_LABELS = {
   supabase: "Supabase Storage",
 };
 
+const PROVIDER_STATUS_KEY_MAP = {
+  archive_org: "archiveOrg",
+  github_releases: "githubReleases",
+  appwrite: "appwrite",
+  mega: "mega",
+  supabase: "supabase",
+};
+
 async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferredProvider = "auto") {
   if (!file) return null;
   await ensureAdminServerSession(false);
@@ -3991,8 +4029,10 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
   const providerKey = String(preferredProvider || "auto").trim().toLowerCase() || "auto";
   const SINGLE_SUPA_MAX = 25 * 1024 * 1024;
   const MULTIPART_SLICE_SIZE = 20 * 1024 * 1024;
+  const CHUNKED_CLOUD_THRESHOLD = 16 * 1024 * 1024; // Bypass 32 MB Cloud Run / proxy body limits
+  const CLOUD_CHUNK_SIZE = 8 * 1024 * 1024;
 
-  const status = await getCloudStorageStatus(false);
+  const status = await getCloudStorageStatus(true);
   const activeProviders = status?.providers || {};
   const hasLargeFreePool = Boolean(
     activeProviders.archiveOrg ||
@@ -4001,20 +4041,156 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
       activeProviders.mega
   );
 
+  // If user explicitly picked one of the 5 providers and it's not configured on the server, fail fast with clear Arabic guidance
+  if (providerKey !== "auto" && status?.providers) {
+    const statusProp = PROVIDER_STATUS_KEY_MAP[providerKey];
+    if (statusProp && !activeProviders[statusProp]) {
+      const label = CLOUD_PROVIDER_LABELS[providerKey] || providerKey;
+      const err = new Error(
+        `مزود ${label} غير مربوط بعد — أضف مفاتيحه من تبويب «التخزين» أو اختر «تلقائي».`
+      );
+      err.code = "PROVIDER_NOT_CONFIGURED";
+      throw err;
+    }
+  }
+
+  const uploadViaBufferedXhr = async (targetProvider) => {
+    const label = CLOUD_PROVIDER_LABELS[targetProvider] || CLOUD_PROVIDER_LABELS.auto;
+    const proxyUrl = apiUrl(
+      `/api/upload-media?folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}&provider=${encodeURIComponent(targetProvider)}`
+    );
+    const sendBufferedXhr = async () => {
+      const authHdrs = await getAdminUploadHeaders({ "Content-Type": contentType });
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", proxyUrl, true);
+        Object.entries(authHdrs).forEach(([k, v]) => {
+          if (v) xhr.setRequestHeader(k, String(v));
+        });
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const ratio = ev.loaded / ev.total;
+            const pct = Math.min(93, Math.max(8, Math.round(8 + ratio * 85)));
+            onProgress?.({
+              percent: pct,
+              loaded: ev.loaded,
+              total: ev.total,
+              speedText: ratio >= 0.99 ? `جاري تثبيت الملف في ${label}...` : `جاري الرفع إلى ${label}...`,
+            });
+          }
+        };
+        xhr.onload = () => {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(xhr.responseText || "{}");
+          } catch {}
+          resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, data: parsed });
+        };
+        xhr.onerror = () => reject(new Error("تعذر الاتصال بالخادم للرفع السحابي"));
+        xhr.ontimeout = () => reject(new Error("انتهت مهلة الرفع السحابي"));
+        xhr.timeout = 600000;
+        xhr.send(file);
+      });
+    };
+
+    let res = await sendBufferedXhr();
+    if (res.status === 401 && auth.currentUser?.emailVerified) {
+      await ensureAdminServerSession(true);
+      res = await sendBufferedXhr();
+    }
+    if (res.ok && res.data?.ok && res.data?.file_url) {
+      return {
+        file_url: res.data.file_url,
+        url: res.data.file_url,
+        storage: res.data.provider || targetProvider,
+        verified: true,
+      };
+    }
+    throw new Error(res.data?.error || `تعذر الرفع إلى ${label} (HTTP ${res.status})`);
+  };
+
+  const uploadViaChunkedCloud = async (targetProvider) => {
+    const label = CLOUD_PROVIDER_LABELS[targetProvider] || CLOUD_PROVIDER_LABELS.auto;
+    const totalChunks = Math.max(1, Math.ceil(file.size / CLOUD_CHUNK_SIZE));
+    const uploadId = sanitizeId(`cld_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "cld");
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * CLOUD_CHUNK_SIZE;
+      const end = Math.min(file.size, start + CLOUD_CHUNK_SIZE);
+      const chunkBlob = file.slice(start, end);
+      const chunkUrl = apiUrl(
+        `/api/upload-media-chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${chunkIndex}&totalChunks=${totalChunks}&totalSize=${file.size}&folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}&provider=${encodeURIComponent(targetProvider)}&mimeType=${encodeURIComponent(contentType)}`
+      );
+      const sendChunk = async () =>
+        fetch(chunkUrl, {
+          method: "POST",
+          headers: await getAdminUploadHeaders({ "Content-Type": "application/octet-stream" }),
+          body: chunkBlob,
+        });
+
+      let res = null;
+      let data = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await sendChunk();
+        if (res.status === 401 && auth.currentUser?.emailVerified) {
+          await ensureAdminServerSession(true);
+          res = await sendChunk();
+        }
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        break;
+      }
+      if ((res.status === 404 || res.status === 405 || res.status === 501) && file.size <= 95 * 1024 * 1024) {
+        return await uploadViaBufferedXhr(targetProvider);
+      }
+      data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `تعذر الرفع إلى ${label} (HTTP ${res.status})`);
+      }
+      const pct = Math.min(96, Math.max(8, Math.round(8 + ((chunkIndex + 1) / totalChunks) * 86)));
+      onProgress?.({
+        percent: pct,
+        loaded: end,
+        total: file.size,
+        speedText:
+          chunkIndex === totalChunks - 1
+            ? `جاري التثبيت في ${label}...`
+            : `جاري رفع الجزء ${chunkIndex + 1}/${totalChunks} إلى ${label}...`,
+      });
+      if (chunkIndex === totalChunks - 1 && data?.file_url) {
+        return {
+          file_url: data.file_url,
+          url: data.file_url,
+          storage: data.provider || targetProvider,
+          verified: true,
+        };
+      }
+    }
+    throw new Error(`تعذر إكمال الرفع إلى ${label}`);
+  };
+
   const uploadViaServerPool = async (targetProvider) => {
     const label = CLOUD_PROVIDER_LABELS[targetProvider] || CLOUD_PROVIDER_LABELS.auto;
+
+    // Files > 16 MB use chunked cloud upload so 32 MB / 100 MB proxy limits never block large books
+    if (file.size > CHUNKED_CLOUD_THRESHOLD) {
+      return await uploadViaChunkedCloud(targetProvider);
+    }
+
     const streamUrl = apiUrl(
       `/api/upload-media-stream?folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}&provider=${encodeURIComponent(targetProvider)}`
     );
 
-    const sendStreamXhr = () =>
-      new Promise((resolve, reject) => {
+    const sendStreamXhr = async () => {
+      const authHdrs = await getAdminUploadHeaders({
+        "Content-Type": contentType,
+        "X-File-Size": String(file.size),
+      });
+      return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", streamUrl, true);
-        const authHdrs = getAuthHeaders({
-          "Content-Type": contentType,
-          "X-File-Size": String(file.size),
-        });
         Object.entries(authHdrs).forEach(([k, v]) => {
           if (v) xhr.setRequestHeader(k, String(v));
         });
@@ -4046,52 +4222,37 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
         xhr.timeout = 900000;
         xhr.send(file);
       });
+    };
 
-    let streamRes = await sendStreamXhr();
-    if (streamRes.status === 401 && auth.currentUser?.emailVerified) {
-      await ensureAdminServerSession(true);
+    let streamRes = null;
+    try {
       streamRes = await sendStreamXhr();
-    }
-    if (streamRes.ok && streamRes.data?.ok && streamRes.data?.file_url) {
-      return {
-        file_url: streamRes.data.file_url,
-        url: streamRes.data.file_url,
-        storage: streamRes.data.provider || targetProvider,
-        verified: true,
-      };
-    }
-
-    // Buffered fallback ONLY for small assets (<= 8 MB) when streaming endpoint is unavailable (404/405/501)
-    if (
-      file.size <= 8 * 1024 * 1024 &&
-      (streamRes.status === 404 || streamRes.status === 405 || streamRes.status === 501)
-    ) {
-      const proxyUrl = apiUrl(
-        `/api/upload-media?folder=${encodeURIComponent(folder)}&fileName=${encodeURIComponent(file.name || "asset.bin")}&provider=${encodeURIComponent(targetProvider)}`
-      );
-      const sendProxy = async () =>
-        fetch(proxyUrl, {
-          method: "POST",
-          headers: getAuthHeaders({ "Content-Type": contentType }),
-          body: file,
-        });
-      onProgress?.({ percent: 40, loaded: 0, total: file.size, speedText: `جاري الرفع إلى ${label}...` });
-      let res = await sendProxy();
-      if (res.status === 401 && auth.currentUser?.emailVerified) {
+      if (streamRes.status === 401 && auth.currentUser?.emailVerified) {
         await ensureAdminServerSession(true);
-        res = await sendProxy();
+        streamRes = await sendStreamXhr();
       }
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.ok && data?.file_url) {
+      if (streamRes.ok && streamRes.data?.ok && streamRes.data?.file_url) {
         return {
-          file_url: data.file_url,
-          url: data.file_url,
-          storage: data.provider || targetProvider,
+          file_url: streamRes.data.file_url,
+          url: streamRes.data.file_url,
+          storage: streamRes.data.provider || targetProvider,
           verified: true,
         };
       }
-      if (data?.error) {
-        throw new Error(data.error);
+    } catch (streamErr) {
+      if (file.size <= 95 * 1024 * 1024) {
+        return await uploadViaBufferedXhr(targetProvider);
+      }
+      throw streamErr;
+    }
+
+    // If streaming failed with proxy limit or unavailable (413/404/405/501), try chunked cloud or buffered /api/upload-media
+    if (streamRes.status === 413 || streamRes.status === 404 || streamRes.status === 405 || streamRes.status === 501) {
+      try {
+        return await uploadViaChunkedCloud(targetProvider);
+      } catch {}
+      if (file.size <= 95 * 1024 * 1024) {
+        return await uploadViaBufferedXhr(targetProvider);
       }
     }
 
@@ -4185,15 +4346,21 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
   // Explicit single provider selected by admin
   if (providerKey !== "auto") {
     if (providerKey === "supabase") {
-      return await uploadViaSupabaseDirect();
+      try {
+        return await uploadViaSupabaseDirect();
+      } catch (directErr) {
+        if (file.size <= 48 * 1024 * 1024) {
+          return await uploadViaServerPool("supabase");
+        }
+        throw directErr;
+      }
     }
     return await uploadViaServerPool(providerKey);
   }
 
   const cloudErrors = [];
 
-  // Auto mode: for <= 500 MB when Supabase is enabled and file > 45 MB (or fast direct path),
-  // try server cloud pool first if configured, then always fall back to Supabase direct multipart (0 Render RAM)
+  // Auto mode: try server cloud pool first if any large provider is configured
   if (hasLargeFreePool || !status) {
     try {
       const serverRes = await uploadViaServerPool("auto");
@@ -4220,21 +4387,33 @@ async function uploadFileViaFreeCloudProvider(file, folder, onProgress, preferre
   return cloudErrors.length > 0 ? { file_url: "", errorMessage: cloudErrors.join(" | ") } : null;
 }
 
-async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" }) {
+async function isPdfFileByMagicOrMeta(file) {
+  if (!file) return false;
+  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name || "")) return true;
+  try {
+    const headBuf = await file.slice(0, Math.min(1024, file.size || 0)).arrayBuffer();
+    const headText = new TextDecoder("latin1").decode(new Uint8Array(headBuf));
+    return headText.includes("%PDF-");
+  } catch {
+    return false;
+  }
+}
+
+async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto", forcePdf = false }) {
   if (!file) throw new Error("لم يتم اختيار ملف");
 
   const requestedProvider = String(provider || "auto").trim().toLowerCase() || "auto";
+  const isPdf = Boolean(forcePdf) || (await isPdfFileByMagicOrMeta(file));
 
   // PDF files: Explicit provider OR Free Cloud Pool (when configured) -> Firebase Storage -> Firestore chunks (<=15MB) -> Chunked server disk (<=150MB)
-  if (file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")) {
+  if (isPdf) {
     const fileSize = Number(file.size || 0);
     if (fileSize < 64) {
       throw new Error("ملف PDF فارغ أو تالف");
     }
-    const headerBuf = await file.slice(0, 64).arrayBuffer();
-    const headerBytes = new Uint8Array(headerBuf);
-    const header = String.fromCharCode(headerBytes[0], headerBytes[1], headerBytes[2], headerBytes[3], headerBytes[4]);
-    if (header !== "%PDF-") {
+    const headerBuf = await file.slice(0, Math.min(1024, fileSize)).arrayBuffer();
+    const headerText = new TextDecoder("latin1").decode(new Uint8Array(headerBuf));
+    if (!headerText.includes("%PDF-")) {
       throw new Error("الملف المرفوع ليس ملف PDF صالحاً (%PDF-)");
     }
     if (fileSize > 1900 * 1024 * 1024) {
@@ -4242,7 +4421,10 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
     }
 
     const fileId = sanitizeId(`pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "pdf");
-    const safeFileName = truncStr(file.name || "book.pdf", 300);
+    const safeFileName = truncStr(
+      /\.pdf$/i.test(file.name || "") ? file.name : `${file.name || "book"}.pdf`,
+      300
+    );
 
     onProgress?.({ percent: 5, loaded: 0, total: fileSize, speedText: "جاري التحضير..." });
 
@@ -4270,7 +4452,7 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
     let cloudErrorMsg = "";
     let firebaseErrorMsg = "";
 
-    const storageStatus = await getCloudStorageStatus(false);
+    const storageStatus = await getCloudStorageStatus(true);
     const activeProviders = storageStatus?.providers || {};
     const hasAnyCloudPool = Boolean(
       activeProviders.archiveOrg ||
@@ -4334,11 +4516,11 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
       }
     }
 
-    // 3. Free Spark-tier Firestore chunks (<= 15 MB) + Chunked Server Disk Upload (<= 150 MB, 8 MB chunks bypass 32 MB proxies)
+    // 3. Free Spark-tier Firestore chunks (<= 15 MB) + Chunked Server Disk Upload (<= 150 MB, 4 MB chunks bypass all proxies)
     if (fileSize > 150 * 1024 * 1024) {
       throw new Error(
         cloudErrorMsg ||
-          "لرفع كتب ضخمة (أكبر من 150 ميجابايت حتى 1.9 جيجا) مجاناً: فعّل Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase في إعدادات Render — أو الصق الرابط المباشر."
+          "لرفع كتب ضخمة (أكبر من 150 ميجابايت حتى 1.9 جيجا) مجاناً: اربط أحد الخوادم الخمسة (Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase) من تبويب «التخزين» — أو الصق الرابط المباشر."
       );
     }
 
@@ -4369,25 +4551,39 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
     }
 
     const attemptChunkedServerUpload = async () => {
-      const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks stay well under 32 MB proxy limits & 512 MB RAM
+      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB chunks stay well under all reverse-proxy limits
       const totalChunks = Math.max(1, Math.ceil(fileSize / CHUNK_SIZE));
       await ensureAdminServerSession(false);
 
+      const postWithRetry = async (url, contentTypeHdr, body) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          let res = await fetch(url, {
+            method: "POST",
+            headers: getAuthHeaders({ "Content-Type": contentTypeHdr }),
+            body,
+          });
+          if (res.status === 401 && auth.currentUser?.emailVerified) {
+            await ensureAdminServerSession(true);
+            res = await fetch(url, {
+              method: "POST",
+              headers: getAuthHeaders({ "Content-Type": contentTypeHdr }),
+              body,
+            });
+          }
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          return res;
+        }
+        return null;
+      };
+
       if (totalChunks === 1) {
         const singleUrl = apiUrl(`/api/upload-pdf?fileId=${encodeURIComponent(fileId)}`);
-        const sendOnce = () =>
-          fetch(singleUrl, {
-            method: "POST",
-            headers: getAuthHeaders({ "Content-Type": "application/pdf" }),
-            body: file,
-          });
-        let res = await sendOnce();
-        if (res.status === 401 && auth.currentUser?.emailVerified) {
-          await ensureAdminServerSession(true);
-          res = await sendOnce();
-        }
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const res = await postWithRetry(singleUrl, "application/pdf", file);
+        const data = await res?.json().catch(() => ({}));
+        return { res: res || { ok: false, status: 500 }, data: data || {} };
       }
 
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
@@ -4397,20 +4593,10 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
         const chunkUrl = apiUrl(
           `/api/upload-pdf-chunk?fileId=${encodeURIComponent(fileId)}&chunkIndex=${chunkIndex}&totalChunks=${totalChunks}&totalSize=${fileSize}`
         );
-        const sendChunk = () =>
-          fetch(chunkUrl, {
-            method: "POST",
-            headers: getAuthHeaders({ "Content-Type": "application/octet-stream" }),
-            body: chunkBlob,
-          });
-        let res = await sendChunk();
-        if (res.status === 401 && auth.currentUser?.emailVerified) {
-          await ensureAdminServerSession(true);
-          res = await sendChunk();
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.ok) {
-          return { res, data };
+        const res = await postWithRetry(chunkUrl, "application/octet-stream", chunkBlob);
+        const data = await res?.json().catch(() => ({}));
+        if (!res?.ok || !data?.ok) {
+          return { res: res || { ok: false, status: 500 }, data: data || {} };
         }
         const pct = Math.min(96, Math.max(15, Math.round(15 + ((chunkIndex + 1) / totalChunks) * 80)));
         onProgress?.({
@@ -4446,7 +4632,7 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
       const details = [cloudErrorMsg, serverErrorMsg, firebaseErrorMsg, firestoreErrorMsg].filter(Boolean).join(" — ");
       const sizeHint =
         fileSize > MAX_FREE_FIRESTORE_PDF_BYTES
-          ? " للكتب الكبيرة (أكبر من 15 ميجابايت)، اربط Archive.org أو GitHub Releases أو Appwrite أو Mega أو Supabase في Render — أو الصق الرابط المباشر."
+          ? " للكتب الكبيرة (أكبر من 15 ميجابايت)، اربط أحد الخوادم الخمسة من تبويب «التخزين» — أو الصق الرابط المباشر."
           : "";
       throw new Error((details || "تعذر رفع ملف PDF.") + sizeHint);
     }
@@ -4467,7 +4653,7 @@ async function handleLocalOrCloudUpload({ file, onProgress, provider = "auto" })
         ? undefined
         : cloudErrorMsg
         ? `تم الحفظ على الخادم بعد تعذر السحابة (${cloudErrorMsg.slice(0, 80)}).`
-        : "تم حفظ PDF على الخادم مؤقتاً. للكتب الدائمة الكبيرة مجاناً فعّل Archive.org أو GitHub Releases أو Appwrite أو Mega في Render أو الصق رابطاً مباشراً.",
+        : "تم حفظ PDF على الخادم المحلي. للكتب الدائمة الكبيرة مجاناً اربط أحد الخوادم الخمسة من تبويب «التخزين» أو الصق رابطاً مباشراً.",
     };
   }
 
