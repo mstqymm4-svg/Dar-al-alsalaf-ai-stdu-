@@ -4,11 +4,9 @@ import {
   LayoutDashboard, BookOpen, Type, Palette, Layers, Sliders,
   Navigation, Image, Users, HardDrive, Archive, Activity, Zap, Settings, ChevronRight, Moon, Sun, Menu, X,
   ImagePlay, GalleryHorizontal, Paintbrush, Share2, WifiOff, Wrench, FlaskConical, MessageCircle, Search,
-  Cloud, RefreshCw, Download, Copy, Smartphone, Check, AlertTriangle, Trophy
+  Cloud, RefreshCw, AlertTriangle, Trophy
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import { subscribeToSettings, flushAllPendingSettings, getSaveStatus, onSaveStatus } from "@/lib/settingsStore";
@@ -106,18 +104,6 @@ export default function DevPanel() {
   const [syncingCloud, setSyncingCloud]   = useState(false);
   const [saveStatus, setSaveStatus]       = useState(() => getSaveStatus());
   const [cloudSaveWarning, setCloudSaveWarning] = useState("");
-  const [aabDialogOpen, setAabDialogOpen] = useState(false);
-  const [aabInfo, setAabInfo]             = useState(null);
-  const [aabDownloading, setAabDownloading] = useState(false);
-  const [aabProgress, setAabProgress]     = useState(0);
-  const [aabCopied, setAabCopied]         = useState(false);
-  const [keystoreFile, setKeystoreFile]   = useState(null);
-  const [keystorePass, setKeystorePass]   = useState("");
-  const [keyAlias, setKeyAlias]           = useState("");
-  const [keyPass, setKeyPass]             = useState("");
-  const [resigningAab, setResigningAab]   = useState(false);
-  const [customVersionCode, setCustomVersionCode] = useState("");
-  const [bumpingVersion, setBumpingVersion] = useState(false);
 
   const tabs = useMemo(
     () => TAB_DEFS.map((t) => ({ ...t, label: dt[`tab_${t.id}`] || t.labelFallback || t.id })),
@@ -128,52 +114,6 @@ export default function DevPanel() {
     () => TAB_GROUP_DEFS.map((g) => ({ title: dt[g.titleKey], ids: g.ids })),
     [dt]
   );
-
-  const loadAabInfo = async () => {
-    try {
-      const res = await fetch(apiUrl("/api/aab-info"), {
-        cache: "no-store",
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setAabInfo(data);
-        if (data?.versionCode) {
-          setCustomVersionCode(String(Number(data.versionCode) + 1));
-        }
-      }
-    } catch {}
-  };
-
-  const handleBumpAabVersion = async (targetVersionCode) => {
-    if (bumpingVersion) return;
-    setBumpingVersion(true);
-    try {
-      const nextCode = Number(targetVersionCode || customVersionCode) || ((Number(aabInfo?.versionCode) || 4) + 1);
-      const res = await fetch(apiUrl("/api/update-aab-version"), {
-        method: "POST",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          versionCode: nextCode,
-          versionName: `1.${nextCode}`,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || dt.aabBumpErr);
-      }
-      await loadAabInfo();
-      toast.success(
-        (dt.aabBumpSuccess || "")
-          .replace("{code}", String(data.versionCode))
-          .replace("{name}", String(data.versionName))
-      );
-    } catch (err) {
-      toast.error(err?.message || dt.aabBumpErr);
-    } finally {
-      setBumpingVersion(false);
-    }
-  };
 
   useEffect(() => {
     let active = true;
@@ -215,12 +155,6 @@ export default function DevPanel() {
       unsub();
     };
   }, []);
-
-  useEffect(() => {
-    if (unlocked) {
-      loadAabInfo();
-    }
-  }, [unlocked]);
 
   useEffect(() => {
     const unsub = subscribeToSettings(() => setDarkMode(getThemeState().isDark));
@@ -307,132 +241,6 @@ export default function DevPanel() {
 
   const handleToggleDark = () => {
     setThemeMode(getThemeState().isDark ? "light" : "dark");
-  };
-
-  const getDirectAabUrl = () => {
-    const resolved = apiUrl("/api/download-aab");
-    if (resolved.startsWith("http")) return resolved;
-    return `${window.location.origin}${resolved}`;
-  };
-
-  const handleDownloadAabBlob = async () => {
-    if (aabDownloading) return;
-    setAabDownloading(true);
-    setAabProgress(0);
-    try {
-      const res = await fetch(apiUrl("/api/download-aab"), {
-        cache: "no-store",
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) {
-        throw new Error(dt.aabUnavailableErr);
-      }
-      const contentType = (res.headers.get("content-type") || "").toLowerCase();
-      if (contentType.includes("text/html")) {
-        throw new Error(dt.aabInvalidServerErr);
-      }
-      const contentLength = Number(res.headers.get("content-length") || 0);
-      let blob;
-      if (res.body && typeof res.body.getReader === "function") {
-        const reader = res.body.getReader();
-        const chunks = [];
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.byteLength;
-            if (contentLength > 0) {
-              setAabProgress(Math.min(100, Math.round((received / contentLength) * 100)));
-            }
-          }
-        }
-        blob = new Blob(chunks, { type: "application/octet-stream" });
-      } else {
-        blob = await res.blob();
-      }
-      if (!blob || blob.size < 10000) {
-        throw new Error(dt.aabIncompleteErr);
-      }
-      setAabProgress(100);
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = blobUrl;
-      link.download = "dar-al-tawhid.aab";
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      setTimeout(() => {
-        document.body.removeChild(link);
-        URL.revokeObjectURL(blobUrl);
-      }, 4000);
-      toast.success(dt.aabDownloadStarted);
-    } catch (err) {
-      toast.error(err?.message || dt.aabDownloadFallbackErr);
-    } finally {
-      setAabDownloading(false);
-    }
-  };
-
-  const handleCopyAabUrl = async () => {
-    const url = getDirectAabUrl();
-    try {
-      await navigator.clipboard.writeText(url);
-      setAabCopied(true);
-      toast.success(dt.aabCopyUrlToast);
-      setTimeout(() => setAabCopied(false), 3000);
-    } catch {
-      toast.info(url);
-    }
-  };
-
-  const handleResignAab = async (e) => {
-    e?.preventDefault?.();
-    if (!keystoreFile) {
-      toast.error(dt.aabSelectKeystoreErr);
-      return;
-    }
-    if (!keystorePass.trim()) {
-      toast.error(dt.aabEnterKeystorePassErr);
-      return;
-    }
-    setResigningAab(true);
-    try {
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error(dt.aabReadKeystoreErr));
-        reader.readAsDataURL(keystoreFile);
-      });
-      const res = await fetch(apiUrl("/api/resign-aab"), {
-        method: "POST",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          keystoreBase64: base64,
-          keystorePassword: keystorePass.trim(),
-          keyAlias: keyAlias.trim(),
-          keyPassword: (keyPass || keystorePass).trim(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || dt.aabResignFailed);
-      }
-      await loadAabInfo();
-      if (data.matchesExpectedKey) {
-        toast.success(dt.aabResignSuccess);
-      } else {
-        toast.warning((dt.aabResignShaWarn || "").replace("{sha1}", String(data.sha1 || "")));
-      }
-    } catch (err) {
-      toast.error(err?.message || dt.aabResignFailed);
-    } finally {
-      setKeystorePass("");
-      setKeyPass("");
-      setKeystoreFile(null);
-      setResigningAab(false);
-    }
   };
 
   // ── Lock screen (Firestore / Firebase Admin required on entry) ──
@@ -655,19 +463,6 @@ export default function DevPanel() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => { loadAabInfo(); setAabDialogOpen(true); }}
-              className="h-8 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
-              title={dt.devAabTitleAttr}
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{dt.devAabBtn}</span>
-              {aabInfo?.available && (
-                <span className="text-[10px] opacity-80 hidden md:inline">({aabInfo.sizeMB} MB)</span>
-              )}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
               onClick={handleSyncCloud}
               disabled={syncingCloud}
               className="h-8 text-xs gap-1.5"
@@ -749,258 +544,6 @@ export default function DevPanel() {
           </DevAutoTranslate>
         </div>
       </div>
-
-      {/* AAB Download & Keystore Re-Signing Modal */}
-      <Dialog open={aabDialogOpen} onOpenChange={setAabDialogOpen}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" dir="rtl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Smartphone className="w-5 h-5 text-primary" />
-              {dt.aabModalTitle}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 mt-1">
-            {aabInfo?.available ? (
-              <>
-                <div className="p-3.5 rounded-xl bg-muted/60 border border-border text-xs space-y-1.5">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">{dt.aabFileName}</span>
-                    <span className="font-bold font-mono" dir="ltr">dar-al-tawhid.aab</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">{dt.aabPackageName}</span>
-                    <span className="font-bold font-mono text-primary" dir="ltr">com.daraltawhid.app</span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-muted-foreground">{dt.aabVersionCode}</span>
-                    <span className="font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" dir="ltr">
-                      versionCode {aabInfo.versionCode || 5} (v{aabInfo.versionName || "1.5"})
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">{dt.aabSize}</span>
-                    <span className="font-bold">{aabInfo.sizeMB} MB</span>
-                  </div>
-                  <div className="pt-1.5 border-t border-border/60 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">{dt.aabCurrentSha1}</span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                          aabInfo.matchesExpectedKey
-                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                            : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                        }`}
-                      >
-                        {aabInfo.matchesExpectedKey ? dt.aabMatchesPlay : dt.aabTempKey}
-                      </span>
-                    </div>
-                    <div className="font-mono text-[10px] break-all bg-background/80 p-1.5 rounded border border-border/50" dir="ltr">
-                      {aabInfo.sha1 || dt.aabUnspecified}
-                    </div>
-                    {!aabInfo.matchesExpectedKey && aabInfo.expectedSha1 && (
-                      <div className="space-y-0.5 pt-1">
-                        <span className="text-[10px] text-muted-foreground">{dt.aabExpectedSha1}</span>
-                        <div className="font-mono text-[10px] break-all text-emerald-600 dark:text-emerald-400 bg-emerald-500/5 p-1.5 rounded border border-emerald-500/20" dir="ltr">
-                          {aabInfo.expectedSha1}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 1-Click Version Code Bumper */}
-                <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2 text-xs">
-                  <div className="font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between">
-                    <span>{dt.aabBumpTitle}</span>
-                    <span className="font-mono text-[11px]">
-                      {dt.aabCurrentLabel} {aabInfo.versionCode || 5}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    {dt.aabBumpDesc}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="number"
-                      min={2}
-                      max={999999}
-                      value={customVersionCode}
-                      onChange={(e) => setCustomVersionCode(e.target.value)}
-                      className="h-9 w-28 text-xs font-bold font-mono bg-background text-center"
-                      dir="ltr"
-                    />
-                    <Button
-                      type="button"
-                      disabled={bumpingVersion}
-                      onClick={() => handleBumpAabVersion(customVersionCode)}
-                      className="flex-1 h-9 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold gap-1.5"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${bumpingVersion ? "animate-spin" : ""}`} />
-                      {bumpingVersion
-                        ? dt.aabBumping
-                        : (dt.aabBumpBtn || "").replace(
-                            "{code}",
-                            String(customVersionCode || Number(aabInfo.versionCode || 5) + 1)
-                          )}
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Option A: 1-Click Certificate Download */}
-                <div className="p-3.5 rounded-xl border-2 border-emerald-500/40 bg-emerald-500/10 space-y-2.5 text-xs">
-                  <div className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center justify-between">
-                    <span>{dt.aabResetTitle}</span>
-                  </div>
-                  <div className="text-[11px] text-foreground space-y-1 leading-relaxed bg-background/80 p-2.5 rounded-lg border border-emerald-500/20">
-                    <p className="font-bold text-emerald-700 dark:text-emerald-400">{dt.aabResetWhy}</p>
-                    <p>{dt.aabResetDesc}</p>
-                    <ol className="list-decimal list-inside space-y-1 pt-1 font-medium">
-                      <li>{dt.aabResetStep1}</li>
-                      <li>{dt.aabResetStep2}</li>
-                      <li>{dt.aabResetStep3}</li>
-                      <li>{dt.aabResetStep4}</li>
-                    </ol>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const res = await fetch(apiUrl("/api/download-upload-pem"), {
-                          cache: "no-store",
-                          headers: getAuthHeaders(),
-                        });
-                        if (!res.ok) throw new Error("تعذر تنزيل الشهادة");
-                        const blob = await res.blob();
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = "upload_certificate.pem";
-                        document.body.appendChild(a);
-                        a.click();
-                        setTimeout(() => {
-                          document.body.removeChild(a);
-                          URL.revokeObjectURL(url);
-                        }, 3000);
-                      } catch (err) {
-                        toast.error(err?.message || "تعذر تنزيل الشهادة");
-                      }
-                    }}
-                    className="w-full h-10 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center gap-1.5 text-xs font-bold shadow-sm"
-                  >
-                    <Download className="w-4 h-4" />
-                    {dt.aabDownloadPemBtn}
-                  </button>
-                </div>
-
-                {/* Option B: Upload Original Keystore */}
-                <form onSubmit={handleResignAab} className="p-3.5 rounded-xl border border-primary/30 bg-primary/5 space-y-2.5 text-xs">
-                  <div className="font-bold text-foreground flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-primary" />
-                    {dt.aabResignTitle}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    {dt.aabResignDesc}
-                  </p>
-                  <div className="space-y-2">
-                    <Input
-                      type="file"
-                      onChange={(e) => setKeystoreFile(e.target.files?.[0] || null)}
-                      className="h-9 text-xs bg-background cursor-pointer"
-                    />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <Input
-                        type="password"
-                        placeholder={dt.aabKeystorePassPh}
-                        value={keystorePass}
-                        onChange={(e) => setKeystorePass(e.target.value)}
-                        className="h-9 text-xs bg-background"
-                        dir="ltr"
-                      />
-                      <Input
-                        type="text"
-                        placeholder={dt.aabAliasPh}
-                        value={keyAlias}
-                        onChange={(e) => setKeyAlias(e.target.value)}
-                        className="h-9 text-xs bg-background"
-                        dir="ltr"
-                      />
-                    </div>
-                    <Input
-                      type="password"
-                      placeholder={dt.aabKeyPassPh}
-                      value={keyPass}
-                      onChange={(e) => setKeyPass(e.target.value)}
-                      className="h-9 text-xs bg-background"
-                      dir="ltr"
-                    />
-                  </div>
-                  <Button
-                    type="submit"
-                    disabled={resigningAab || !keystoreFile || !keystorePass.trim()}
-                    variant="secondary"
-                    className="w-full h-9 rounded-lg text-xs font-bold gap-1.5 border border-primary/30"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${resigningAab ? "animate-spin" : ""}`} />
-                    {resigningAab ? dt.aabResigning : dt.aabResignBtn}
-                  </Button>
-                </form>
-
-                {aabDownloading && (
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-muted-foreground">{dt.aabDownloadingText}</span>
-                      <span className="font-bold text-primary tabular-nums">{aabProgress}%</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-muted overflow-hidden">
-                      <div className="h-full bg-primary transition-all duration-200" style={{ width: `${aabProgress}%` }} />
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <Button
-                    onClick={handleDownloadAabBlob}
-                    disabled={aabDownloading}
-                    className="w-full h-11 rounded-xl font-bold gap-2"
-                  >
-                    <Download className="w-4 h-4" />
-                    {aabDownloading
-                      ? (dt.aabDownloadingBtn || "").replace("{progress}", String(aabProgress))
-                      : dt.aabDownloadNowBtn}
-                  </Button>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleDownloadAabBlob}
-                      disabled={aabDownloading}
-                      className="h-9 rounded-xl text-xs font-bold gap-1.5"
-                    >
-                      <Download className="w-3.5 h-3.5 text-primary" />
-                      {dt.aabDownloadBrowserBtn}
-                    </Button>
-
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleCopyAabUrl}
-                      className="h-9 rounded-xl text-xs font-bold gap-1.5"
-                    >
-                      {aabCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                      {aabCopied ? dt.aabCopiedBtn : dt.aabCopyUrlBtn}
-                    </Button>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
-                {dt.aabNotReady}
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
